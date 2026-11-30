@@ -627,7 +627,9 @@ def apply_schedule_decision(project_id: int, run_id: int, decision: str, approve
         if approved and approve_all:
             event = run_event('decision', APPROVE_ALL_TEXT, 'info', action=decision, by=decider_id, approve_all=True)
         else:
-            event = run_event('decision', f"{'Approved' if approved else 'Rejected'} by the schedule owner",
+            # A Test run has no schedule, so its starter decides it, not an owner
+            who = 'the test run starter' if run.schedule_id is None else 'the schedule owner'
+            event = run_event('decision', f"{'Approved' if approved else 'Rejected'} by {who}",
                               'info' if approved else 'warning', action=decision, by=decider_id)
         append_run_events(session, run_id, event)
         if approved and approve_all:
