@@ -28,7 +28,7 @@ from ..utils.run_outcome import (
     tool_name_condition,
     tool_names_by_conversation,
 )
-from ..utils.schedule_runs import run_decider_id, started_owner_id
+from ..utils.schedule_runs import run_decider_ids
 from ..utils.schedule_test_runs import UNDEFINED_COLUMN, error_code
 from ..utils.conversation_utils import (
     get_conversation_details,
@@ -52,9 +52,6 @@ from ..utils.model_defaults import creation_llm_settings, chat_request_default
 # and CLI tools may pass larger values, but anything above this is rejected
 # silently rather than fanning into a heavy GROUP BY.
 LIST_CONVERSATIONS_MAX_LIMIT = 100
-# lean: one owner query per Run History run without a start line (old runs only); a page with more of them
-# than this lists the rest without a decider
-OWNER_FALLBACK_LIMIT = 20
 
 
 def _as_values(value) -> list:
@@ -176,10 +173,9 @@ def _run_deciders(session, run_rows) -> dict[int, int | None]:
 
     A Test run is decided by its starter (`requested_by`, already read). A schedule run that is running or waiting
     is read by one query bounded by the page's run ids, with the same rule as the decision check
-    (`run_decider_id`): a run can pause after the list loaded, so a running run gets its decider too.
+    (`run_decider_ids`): a run can pause after the list loaded, so a running run gets its decider too.
     A failed read leaves the affected runs without a decider (their buttons stay off); it never fails the list.
-    A run without a start line needs one more query for the live owner: each of those reads has its own savepoint,
-    so one failure hides one run, and at most `OWNER_FALLBACK_LIMIT` of them run per page.
+    The runs without a start line get their live owner from one more query for all of them, in the same savepoint.
     """
     deciders = {row.id: row.requested_by for row in run_rows if row.schedule_id is None}
     live_ids = [row.id for row in run_rows if row.schedule_id is not None and row.status in ACTIVE_STATUSES]
@@ -187,7 +183,7 @@ def _run_deciders(session, run_rows) -> dict[int, int | None]:
         return deciders
     try:
         # A failed SELECT aborts the PostgreSQL transaction and every later read of the request would fail
-        # with it: the savepoint rolls back only this read.
+        # with it: the savepoint rolls back only these reads.
         with session.begin_nested():
             live_runs = (
                 session.query(EntityScheduleRun.id, EntityScheduleRun.schedule_id, EntityScheduleRun.requested_by,
@@ -195,22 +191,9 @@ def _run_deciders(session, run_rows) -> dict[int, int | None]:
                 .filter(EntityScheduleRun.id.in_(live_ids))
                 .all()
             )
+            deciders.update(run_decider_ids(session, live_runs))
     except Exception:  # noqa: BLE001 -- the buttons are a convenience: the list of runs must still load
         log.warning('Run History: the decider of %s run(s) was not read', len(live_ids), exc_info=True)
-        return deciders
-    owner_reads = 0
-    for run in live_runs:
-        if started_owner_id(run) is not None:
-            deciders[run.id] = run_decider_id(session, run)  # the start line answers: no query
-            continue
-        if owner_reads >= OWNER_FALLBACK_LIMIT:
-            continue
-        owner_reads += 1
-        try:
-            with session.begin_nested():
-                deciders[run.id] = run_decider_id(session, run)
-        except Exception:  # noqa: BLE001 -- one run without a decider; the other runs keep theirs
-            log.warning('Run History: the decider of run %s was not read', run.id, exc_info=True)
     return deciders
 
 

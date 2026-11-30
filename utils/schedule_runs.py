@@ -301,6 +301,24 @@ def run_decider_id(session, run) -> int | None:
     return _owner_at_start(session, run)
 
 
+def run_decider_ids(session, runs) -> dict[int, int | None]:
+    """`run_decider_id` of many runs, keyed by run id, with one query for the live owners of all of them.
+
+    The same rule as `run_decider_id`. Only a run without a usable start line needs its schedule's owner, and all
+    of those are read together by the schedule ids, so the cost does not grow with the number of runs.
+    """
+    deciders = {run.id: run.requested_by if run.schedule_id is None else started_owner_id(run) for run in runs}
+    schedule_ids = {run.schedule_id for run in runs if run.schedule_id is not None and deciders[run.id] is None}
+    if schedule_ids:
+        owners = dict(session.execute(
+            select(EntitySchedule.id, EntitySchedule.created_by).where(EntitySchedule.id.in_(schedule_ids))
+        ).all())
+        for run in runs:
+            if run.schedule_id is not None and deciders[run.id] is None:
+                deciders[run.id] = owners.get(run.schedule_id)
+    return deciders
+
+
 def schedule_run_actor_id(project_id: int, run_id: int) -> int | None:
     """The user a run acts as (`run_actor_id`), read in its own session; None when the run is gone."""
     with db.get_session(project_id) as session:
