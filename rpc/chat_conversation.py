@@ -174,19 +174,28 @@ def _run_deciders(session, run_rows) -> dict[int, int | None]:
     A Test run is decided by its starter (`requested_by`, already read). A schedule run that is running or waiting
     is read by one query bounded by the page's run ids, with the same rule as the decision check
     (`run_decider_id`): a run can pause after the list loaded, so a running run gets its decider too.
+    A failed read leaves those runs without a decider (their buttons stay off); it never fails the list.
     """
-    deciders = {row[0]: row[6] for row in run_rows if row[2] is None}
-    live_ids = [row[0] for row in run_rows if row[2] is not None and row[4] in ACTIVE_STATUSES]
-    if live_ids:
-        live_runs = (
-            session.query(EntityScheduleRun.id, EntityScheduleRun.schedule_id, EntityScheduleRun.requested_by,
-                          EntityScheduleRun.events)
-            .filter(EntityScheduleRun.id.in_(live_ids))
-            .all()
-        )
-        deciders.update({run.id: run_decider_id(session, run) for run in live_runs})
+    deciders = {row.id: row.requested_by for row in run_rows if row.schedule_id is None}
+    live_ids = [row.id for row in run_rows if row.schedule_id is not None and row.status in ACTIVE_STATUSES]
+    if not live_ids:
+        return deciders
+    try:
+        # A failed SELECT aborts the PostgreSQL transaction and every later read of the request would fail
+        # with it: the savepoint rolls back only these reads.
+        with session.begin_nested():
+            live_runs = (
+                session.query(EntityScheduleRun.id, EntityScheduleRun.schedule_id, EntityScheduleRun.requested_by,
+                              EntityScheduleRun.events)
+                .filter(EntityScheduleRun.id.in_(live_ids))
+                .all()
+            )
+            live_deciders = {run.id: run_decider_id(session, run) for run in live_runs}
+    except Exception:  # noqa: BLE001 -- the buttons are a convenience: the list of runs must still load
+        log.warning('Run History: the decider of %s run(s) was not read', len(live_ids), exc_info=True)
+        return deciders
+    deciders.update(live_deciders)
     return deciders
-
 
 
 # The usage call of the complexity filter: a wide period (usage keeps a bounded window) and a bounded wait. The wait
