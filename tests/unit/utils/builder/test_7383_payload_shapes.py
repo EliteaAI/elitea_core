@@ -78,7 +78,7 @@ class TestCreate:
 
     def test_agent_create_sends_one_base_version(self, service, api):
         result = apply(service, service.propose('agent', 'create', {
-            'name': 'Reviewer', 'instructions': 'Review code.', 'llm_settings': {'model_name': 'm'}}))
+            'name': 'Reviewer', 'description': 'Reviews code.', 'instructions': 'Review code.', 'llm_settings': {'model_name': 'm'}}))
         assert result['status'] == 'applied'
         (op, args), = api.writes
         assert args['name'] == 'Reviewer'
@@ -151,7 +151,8 @@ class TestAgentRename:
         assert api.writes[-1][1]['conversation_starters'][-1] == 'Hi'
 
     def test_create_resolves_text_patches_and_takes_the_default_model(self, service, api):
-        apply(service, service.propose('agent', 'create', {'instructions': {'append': 'Greet users.'}},
+        apply(service, service.propose('agent', 'create', {'description': 'Greets users.',
+                                                                'instructions': {'append': 'Greet users.'}},
                                        entity_name='Greeter'))
         version = api.writes[0][1]['versions'][0]
         assert version['instructions'] == 'Greet users.' and version['llm_settings'] == {}

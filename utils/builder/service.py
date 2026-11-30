@@ -336,6 +336,10 @@ class BuilderService:
                                                                                           'instructions'),
                     'project_context': ('content',)}[entity_type]
         missing = [f for f in required if not fields.get(f)]
+        if not missing and entity_type == 'agent' and not (fields.get('description') or '').strip():
+            # (#7803) the UI requires an agent description; the model writes it, the user isn't asked
+            return _invalid('An agent needs a description; write one from its purpose and propose again.',
+                            [{'field': 'description', 'message': 'required'}])
         if missing:
             return {'status': 'needs_input', 'questions': [
                 {'header': f.replace('_', ' ').capitalize(), 'question': f'What should the {entity_type} {f} be?',
