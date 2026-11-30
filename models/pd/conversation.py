@@ -38,7 +38,7 @@ class ScheduleRunRef(BaseModel):
     trigger: str
     # Who answers the pause of this run: a Test run's starter, or the owner of a running or waiting schedule run.
     # The value comes from the database, so no range check here: a bad id must never fail the whole list.
-    decider_id: int | None = None
+    decider_id: Optional[int] = None
 
 
 class ConversationListExtended(ConversationList):
