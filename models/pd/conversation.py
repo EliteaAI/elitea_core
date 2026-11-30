@@ -36,6 +36,10 @@ class ScheduleRunRef(BaseModel):
     schedule_name: str | None
     status: str
     trigger: str
+    # Who answers the pause of this run: a Test run's starter, or the owner of a running or waiting schedule run.
+    # A response field read from the database, not a request id: no DbId range check, a bad id must never fail
+    # the whole list.
+    decider_id: None | int = None
 
 
 class ConversationListExtended(ConversationList):

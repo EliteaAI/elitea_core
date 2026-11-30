@@ -117,6 +117,13 @@ def test_a_test_run_ref_has_no_schedule(model):
     assert model.ScheduleRunRef(id=1, schedule_id=None, schedule_name=None, status="success", trigger="test")
 
 
+def test_a_run_ref_carries_its_decider_and_defaults_to_none(model):
+    ref = {"id": 1, "schedule_id": None, "schedule_name": None, "status": "waiting_for_approval", "trigger": "test"}
+    assert model.ScheduleRunRef(**ref).decider_id is None
+    assert model.ScheduleRunRef(**ref, decider_id=21).model_dump()["decider_id"] == 21
+    assert model.ScheduleRunRef(**ref, decider_id=None).decider_id is None
+
+
 def test_a_row_without_a_run_record_keeps_the_stored_execution_type(model):
     assert _row(model, {"execution_type": "schedule_manual"}).execution_type == "schedule_manual"
 

@@ -322,8 +322,12 @@ def run_owner_schedule(project_id: int, schedule_id: int, run_id: int, owner_req
     check = run_prerun_check(project_id, loaded.schedule, run_id)
     if not check.ok:
         return
-    # A run an admin started acts as the admin: the log names that account as the admin, not as the owner
-    role = 'admin' if getattr(loaded.schedule, 'run_as_caller', False) else 'schedule owner'
+    # A Test run has no schedule row, so its account is the starter, not an owner. A run an admin started acts as
+    # the admin: the log names that account as the admin, not as the owner
+    if loaded.schedule.id is None:
+        role = 'test run'
+    else:
+        role = 'admin' if getattr(loaded.schedule, 'run_as_caller', False) else 'schedule owner'
     label = _owner_label(check.owner_id, role)
     record_run_events(project_id, run_id, run_event('account', f'Account: {label}'), principal_label=label)
     scope = closed_budget_scope(project_id, check.owner_id)  # fails open (R2.2)

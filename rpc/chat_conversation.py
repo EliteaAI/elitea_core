@@ -12,7 +12,7 @@ from sqlalchemy.orm import selectinload
 
 from ..models.conversation import Conversation
 from ..models.folder import ConversationFolder
-from ..models.entity_schedule import RUN_FORM, EntitySchedule, EntityScheduleRun
+from ..models.entity_schedule import ACTIVE_STATUSES, RUN_FORM, EntitySchedule, EntityScheduleRun
 from ..models.enums.all import ParticipantTypes, SELF_MODELLED_PARTICIPANTS
 from ..models.participants import Participant, ParticipantMapping
 from ..models.pd.conversation import ConversationListExtended, ConversationDetails, ScheduleRunRef, drop_run_keys
@@ -28,6 +28,7 @@ from ..utils.run_outcome import (
     tool_name_condition,
     tool_names_by_conversation,
 )
+from ..utils.schedule_runs import run_decider_id, schedule_owner_ids, schedules_needing_owner
 from ..utils.schedule_test_runs import UNDEFINED_COLUMN, error_code
 from ..utils.conversation_utils import (
     get_conversation_details,
@@ -129,7 +130,8 @@ def _schedule_runs(session, conversations) -> dict[int, dict]:
     # Meta is user-writable: a run counts only when its own conversation_id names this conversation
     run_rows = (
         session.query(EntityScheduleRun.id, EntityScheduleRun.conversation_id, EntityScheduleRun.schedule_id,
-                      EntitySchedule.name, EntityScheduleRun.status, EntityScheduleRun.trigger)
+                      EntitySchedule.name, EntityScheduleRun.status, EntityScheduleRun.trigger,
+                      EntityScheduleRun.requested_by)
         .outerjoin(EntitySchedule, EntitySchedule.id == EntityScheduleRun.schedule_id)
         .filter(EntityScheduleRun.id.in_(set(run_of.values())),
                 EntityScheduleRun.conversation_id.in_(list(run_of)))
@@ -154,16 +156,56 @@ def _schedule_runs(session, conversations) -> dict[int, dict]:
                 raise
             log.warning('Run History: the form column of entity_schedule_runs is missing, '
                         'Test Runs are listed without a name')
+    deciders = _run_deciders(session, run_rows)
     runs = {
         (run_id, conversation_id): ScheduleRunRef(
             id=run_id, schedule_id=schedule_id,
             schedule_name=name if schedule_id is not None else form_names.get(run_id),
-            status=status, trigger=trigger,
+            status=status, trigger=trigger, decider_id=deciders.get(run_id),
         ).model_dump()
-        for run_id, conversation_id, schedule_id, name, status, trigger in run_rows
+        for run_id, conversation_id, schedule_id, name, status, trigger, _requested_by in run_rows
     }
     return {conv_id: runs[(run_id, conv_id)] for conv_id, run_id in run_of.items() if (run_id, conv_id) in runs}
 
+
+def _run_deciders(session, run_rows) -> dict[int, int | None]:
+    """The user who answers the pause of each run row, keyed by run id; an ended schedule run has none.
+
+    A Test run is decided by its starter (`requested_by`, already read). A schedule run that is running or waiting
+    is read by one query bounded by the page's run ids, with the same rule as the decision check
+    (`run_decider_id`, with the owners of `schedule_owner_ids`): a run can pause after the list loaded, so a running run gets its decider too.
+    A failed read leaves the affected runs without a decider (their buttons stay off); it never fails the list.
+    The runs without a start line get their live owner from one more query for all of them, in its own savepoint:
+    when it fails, the runs that have a start line keep their decider.
+    """
+    deciders = {row.id: row.requested_by for row in run_rows if row.schedule_id is None}
+    live_ids = [row.id for row in run_rows if row.schedule_id is not None and row.status in ACTIVE_STATUSES]
+    if not live_ids:
+        return deciders
+    try:
+        # A failed SELECT aborts the PostgreSQL transaction and every later read of the request would fail
+        # with it: each savepoint rolls back only its own read.
+        with session.begin_nested():
+            live_runs = (
+                session.query(EntityScheduleRun.id, EntityScheduleRun.schedule_id, EntityScheduleRun.requested_by,
+                              EntityScheduleRun.events)
+                .filter(EntityScheduleRun.id.in_(live_ids))
+                .all()
+            )
+    except Exception:  # noqa: BLE001 -- the buttons are a convenience: the list of runs must still load
+        log.warning('Run History: the decider of %s run(s) was not read', len(live_ids), exc_info=True)
+        return deciders
+    owners = {}
+    needing_owner = schedules_needing_owner(live_runs)
+    if needing_owner:  # no savepoint when every run has a start line: nothing is read
+        try:
+            with session.begin_nested():
+                owners = schedule_owner_ids(session, needing_owner)
+        except Exception:  # noqa: BLE001 -- same: a run without a start line stays without a decider
+            log.warning('Run History: the live owners of %s schedule(s) were not read', len(needing_owner),
+                        exc_info=True)
+    deciders.update({run.id: run_decider_id(session, run, owners) for run in live_runs})
+    return deciders
 
 
 # The usage call of the complexity filter: a wide period (usage keeps a bounded window) and a bounded wait. The wait
