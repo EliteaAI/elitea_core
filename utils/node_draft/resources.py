@@ -42,8 +42,16 @@ def _params(schema: Optional[dict]) -> Optional[Dict[str, str]]:
     if not isinstance(schema, dict) or 'properties' not in schema:
         return None
     required = set(schema.get('required') or [])
-    return {name: _PARAM_TYPES.get((spec or {}).get('type'), 'str') + ('*' if name in required else '')
+    return {name: _PARAM_TYPES.get(_json_type(spec), 'str') + ('*' if name in required else '')
             for name, spec in (schema.get('properties') or {}).items()}
+
+
+def _json_type(spec) -> Optional[str]:
+    """MCP servers declare nullable params as ``"type": ["string", "null"]``."""
+    kind = spec.get('type') if isinstance(spec, dict) else None
+    if isinstance(kind, list):
+        kind = next((k for k in kind if isinstance(k, str) and k != 'null'), None)
+    return kind if isinstance(kind, str) else None
 
 
 def agent_candidate(row: dict, attached_ids: Set[int]) -> dict:
