@@ -252,22 +252,34 @@ def run_failure_reason(error) -> str:
     return reason
 
 
-def run_owner_id(session, run) -> int | None:
-    """The owner of a run: the caller of a Test Run, else the owner of its schedule; None when the schedule is gone."""
+def run_owner_id(session, run, owners=None) -> int | None:
+    """The owner of a run: the caller of a Test Run, else the owner of its schedule; None when the schedule is gone.
+
+    `owners` (from `schedule_owner_ids`) holds the live owners already read for a whole list of runs: with it the
+    function runs no query.
+    """
     if run.schedule_id is None:
         return run.requested_by
+    if owners is not None:
+        return owners.get(run.schedule_id)
     return session.scalar(select(EntitySchedule.created_by).where(EntitySchedule.id == run.schedule_id))
 
 
-def _owner_at_start(session, run) -> int | None:
+def started_owner_id(run) -> int | None:
+    """The `owner_id` of the start line of the run log; None when the line or the id is missing or not an integer."""
+    started = next((event for event in run.events or []
+                    if isinstance(event, dict) and event.get('kind') == 'started'), None)
+    owner_id = (started or {}).get('owner_id')
+    return owner_id if isinstance(owner_id, int) and not isinstance(owner_id, bool) else None
+
+
+def _owner_at_start(session, run, owners=None) -> int | None:
     """The schedule owner when the run started: `owner_id` of the start line of the run log, else the live owner.
 
     A run with no such line (made before it was written, or when the log write failed) falls back to the live owner.
     """
-    started = next((event for event in run.events or []
-                    if isinstance(event, dict) and event.get('kind') == 'started'), None)
-    owner_id = (started or {}).get('owner_id')
-    return owner_id if isinstance(owner_id, int) and not isinstance(owner_id, bool) else run_owner_id(session, run)
+    owner_id = started_owner_id(run)
+    return owner_id if owner_id is not None else run_owner_id(session, run, owners)
 
 
 def run_actor_id(session, run) -> int | None:
@@ -282,17 +294,33 @@ def run_actor_id(session, run) -> int | None:
     return _owner_at_start(session, run)
 
 
-def run_decider_id(session, run) -> int | None:
+def run_decider_id(session, run, owners=None) -> int | None:
     """The user who approves, rejects or signs in for a run: the schedule owner at the start of the run.
 
     A Change owner moves later runs to the new owner; a run that waits stays with the owner it started under, the
     start line of the run log keeps that id. A run with no such line (made before it was written, or when the log
     write failed) falls back to the live owner. A Test Run has no schedule: its starter decides it.
     An admin's Run now acts as the admin (`run_actor_id`) and is still decided by the owner.
+    `owners` is the result of `schedule_owner_ids` for a list of runs; with it the call runs no query.
     """
     if run.schedule_id is None:
         return run.requested_by
-    return _owner_at_start(session, run)
+    return _owner_at_start(session, run, owners)
+
+
+def schedules_needing_owner(runs) -> set[int]:
+    """The schedule ids of the runs that have no usable start line: only these need a live owner (no query)."""
+    return {run.schedule_id for run in runs if run.schedule_id is not None and started_owner_id(run) is None}
+
+
+def schedule_owner_ids(session, schedule_ids) -> dict[int, int | None]:
+    """The live owners of the schedules, keyed by schedule id, in one query; a schedule that is gone has no key.
+
+    Pass the result to `run_decider_id` as `owners`, with the ids of `schedules_needing_owner`.
+    """
+    return dict(session.execute(
+        select(EntitySchedule.id, EntitySchedule.created_by).where(EntitySchedule.id.in_(schedule_ids))
+    ).all())
 
 
 def schedule_run_actor_id(project_id: int, run_id: int) -> int | None:
@@ -627,7 +655,9 @@ def apply_schedule_decision(project_id: int, run_id: int, decision: str, approve
         if approved and approve_all:
             event = run_event('decision', APPROVE_ALL_TEXT, 'info', action=decision, by=decider_id, approve_all=True)
         else:
-            event = run_event('decision', f"{'Approved' if approved else 'Rejected'} by the schedule owner",
+            # A Test run has no schedule, so its starter decides it, not an owner
+            who = 'the test run starter' if run.schedule_id is None else 'the schedule owner'
+            event = run_event('decision', f"{'Approved' if approved else 'Rejected'} by {who}",
                               'info' if approved else 'warning', action=decision, by=decider_id)
         append_run_events(session, run_id, event)
         if approved and approve_all:
