@@ -39,10 +39,13 @@ class LiveRunQuery(filter_fixtures.RecordingRunQuery):
 class DeciderSession(filter_fixtures.RunSession):
     """The run session plus the decider query and the live owner read; `scalar` is one query too."""
 
-    def __init__(self, run_rows, live_rows=(), live_owner=OWNER, live_error=None, scalar_error=None):
+    def __init__(self, run_rows, live_rows=(), live_owner=OWNER, live_error=None, scalar_error=None,
+                 failing_reads=None):
         super().__init__(run_rows, [])
         self.live_rows, self.live_owner, self.scalars = list(live_rows), live_owner, 0
         self.live_error, self.scalar_error, self.owner_reads = live_error, scalar_error, []
+        # The numbers (1 is the first) of the owner reads that fail; None means every read fails when scalar_error is set
+        self.failing_reads = failing_reads
 
     def query(self, *columns):
         if len(columns) == LIVE_COLUMNS:
@@ -53,7 +56,7 @@ class DeciderSession(filter_fixtures.RunSession):
     def scalar(self, statement):
         self.scalars += 1
         self.owner_reads.append(statement)
-        if self.scalar_error:
+        if self.scalar_error and (self.failing_reads is None or self.scalars in self.failing_reads):
             raise self.scalar_error
         return self.live_owner
 
@@ -68,6 +71,7 @@ def listed(rpc_module):
     real = load_module_with_stubs(filter_fixtures.PLUGIN_ROOT / 'utils' / 'schedule_runs.py',
                                   f'{filter_fixtures.PACKAGE}.utils.schedule_runs')
     rpc_module.run_decider_id = real.run_decider_id
+    rpc_module.started_owner_id = real.started_owner_id
 
     def run(session, conversations):
         return rpc_module._schedule_runs(session, conversations)   # pylint: disable=W0212
@@ -166,8 +170,37 @@ def test_a_failed_owner_read_lists_the_runs_without_a_live_decider(listed, logge
                              scalar_error=OperationalError('SELECT created_by', {}, Exception('connection lost')))
 
     assert listed(session, _conversations(9))[109]['decider_id'] is None
-    assert session.savepoints == ['rolled back']
+    assert session.savepoints == ['released', 'rolled back']   # the batch read stays; only the owner read rolls back
     logged_warnings.assert_called_once()
+
+
+def test_one_failed_owner_read_keeps_the_deciders_of_the_other_runs(listed, logged_warnings):
+    run_rows = [(i, 100 + i, 5, 'Nightly', 'running', 'cron', None) for i in (9, 10, 11)]
+    live_rows = [types.SimpleNamespace(id=9, schedule_id=5, requested_by=None, events=[]),
+                 types.SimpleNamespace(id=10, schedule_id=5, requested_by=None, events=[]),
+                 types.SimpleNamespace(id=11, schedule_id=5, requested_by=None, events=_started(OWNER))]
+    session = DeciderSession(run_rows, live_rows=live_rows, live_owner=NEW_OWNER, failing_reads=[1],
+                             scalar_error=OperationalError('SELECT created_by', {}, Exception('connection lost')))
+
+    runs = listed(session, _conversations(9, 10, 11))
+
+    assert (runs[109]['decider_id'], runs[110]['decider_id'], runs[111]['decider_id']) == (None, NEW_OWNER, OWNER)
+    assert session.savepoints == ['released', 'rolled back', 'released']
+    logged_warnings.assert_called_once()
+
+
+def test_runs_without_a_started_line_beyond_the_limit_get_no_decider(listed, rpc_module):
+    count = rpc_module.OWNER_FALLBACK_LIMIT + 1
+    ids = list(range(1, count + 1))
+    run_rows = [(i, 100 + i, 5, 'Nightly', 'waiting_for_approval', 'cron', None) for i in ids]
+    live_rows = [types.SimpleNamespace(id=i, schedule_id=5, requested_by=None, events=None) for i in ids]
+    session = DeciderSession(run_rows, live_rows=live_rows, live_owner=NEW_OWNER)
+
+    runs = listed(session, _conversations(*ids))
+
+    assert session.scalars == rpc_module.OWNER_FALLBACK_LIMIT
+    assert runs[100 + count - 1]['decider_id'] == NEW_OWNER
+    assert runs[100 + count]['decider_id'] is None
 
 
 def test_a_read_that_works_logs_no_warning(listed, logged_warnings):

@@ -259,15 +259,21 @@ def run_owner_id(session, run) -> int | None:
     return session.scalar(select(EntitySchedule.created_by).where(EntitySchedule.id == run.schedule_id))
 
 
+def started_owner_id(run) -> int | None:
+    """The `owner_id` of the start line of the run log; None when the line or the id is missing or not an integer."""
+    started = next((event for event in run.events or []
+                    if isinstance(event, dict) and event.get('kind') == 'started'), None)
+    owner_id = (started or {}).get('owner_id')
+    return owner_id if isinstance(owner_id, int) and not isinstance(owner_id, bool) else None
+
+
 def _owner_at_start(session, run) -> int | None:
     """The schedule owner when the run started: `owner_id` of the start line of the run log, else the live owner.
 
     A run with no such line (made before it was written, or when the log write failed) falls back to the live owner.
     """
-    started = next((event for event in run.events or []
-                    if isinstance(event, dict) and event.get('kind') == 'started'), None)
-    owner_id = (started or {}).get('owner_id')
-    return owner_id if isinstance(owner_id, int) and not isinstance(owner_id, bool) else run_owner_id(session, run)
+    owner_id = started_owner_id(run)
+    return owner_id if owner_id is not None else run_owner_id(session, run)
 
 
 def run_actor_id(session, run) -> int | None:
