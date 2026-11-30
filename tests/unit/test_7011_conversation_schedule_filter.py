@@ -14,14 +14,14 @@ import types
 from unittest import mock
 
 import pytest
-from pydantic import BaseModel
 from fixtures.helpers import load_module_with_stubs
-from unit.models.test_7011_execution_type import META_SHAPES
+from pydantic import BaseModel
 from sqlalchemy import Boolean, Integer, String, create_engine, select, text
-from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from unit.models.test_7011_execution_type import META_SHAPES
 
 PLUGIN_ROOT = pathlib.Path(__file__).resolve().parents[2]
 PACKAGE = 'plugins.elitea_core'
