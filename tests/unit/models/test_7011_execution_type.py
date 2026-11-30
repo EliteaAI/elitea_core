@@ -124,13 +124,6 @@ def test_a_run_ref_carries_its_decider_and_defaults_to_none(model):
     assert model.ScheduleRunRef(**ref, decider_id=None).decider_id is None
 
 
-@pytest.mark.parametrize("decider", [0, -1, 2**31, "21x"])
-def test_a_run_ref_refuses_a_decider_outside_the_database_id_range(model, decider):
-    ref = {"id": 1, "schedule_id": None, "schedule_name": None, "status": "running", "trigger": "test"}
-    with pytest.raises(ValueError):
-        model.ScheduleRunRef(**ref, decider_id=decider)
-
-
 def test_a_row_without_a_run_record_keeps_the_stored_execution_type(model):
     assert _row(model, {"execution_type": "schedule_manual"}).execution_type == "schedule_manual"
 

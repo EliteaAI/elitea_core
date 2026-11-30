@@ -3,10 +3,14 @@
 `_schedule_runs` is loaded from source with the fakes of `test_7011_conversation_schedule_filter`. The session
 counts its queries, so the test proves the extra read is one query bounded by the running and waiting run ids.
 """
+import sys
 import types
+from unittest import mock
 
 import pytest
+from fixtures.helpers import load_module_with_stubs
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.exc import OperationalError
 from unit import test_7011_conversation_schedule_filter as filter_fixtures
 
 # Bound as a module attribute: pytest finds the fixture here and ruff sees no unused import
@@ -19,8 +23,8 @@ LIVE_COLUMNS = 4  # id, schedule_id, requested_by, events: the second run query
 class LiveRunQuery(filter_fixtures.RecordingRunQuery):
     """The decider query: it keeps the filter it got, so the test can compile it."""
 
-    def __init__(self, columns, rows):
-        super().__init__(columns, rows)
+    def __init__(self, columns, rows, error=None):
+        super().__init__(columns, rows, error)
         self.clauses = []
 
     def filter(self, *clauses):
@@ -35,39 +39,45 @@ class LiveRunQuery(filter_fixtures.RecordingRunQuery):
 class DeciderSession(filter_fixtures.RunSession):
     """The run session plus the decider query and the live owner read; `scalar` is one query too."""
 
-    def __init__(self, run_rows, live_rows=(), live_owner=OWNER):
+    def __init__(self, run_rows, live_rows=(), live_owner=OWNER, live_error=None, scalar_error=None):
         super().__init__(run_rows, [])
         self.live_rows, self.live_owner, self.scalars = list(live_rows), live_owner, 0
+        self.live_error, self.scalar_error, self.owner_reads = live_error, scalar_error, []
 
     def query(self, *columns):
         if len(columns) == LIVE_COLUMNS:
-            self.queries.append(LiveRunQuery(columns, self.live_rows))
+            self.queries.append(LiveRunQuery(columns, self.live_rows, self.live_error))
             return self.queries[-1]
         return super().query(*columns)
 
-    def scalar(self, _statement):
+    def scalar(self, statement):
         self.scalars += 1
+        self.owner_reads.append(statement)
+        if self.scalar_error:
+            raise self.scalar_error
         return self.live_owner
-
-
-def _decider_of(session, run):
-    """The rule of `run_decider_id`, with this session's owner read: a Test run is decided by its starter, a schedule
-    run by the owner its start line names, else by the live owner."""
-    if run.schedule_id is None:
-        return run.requested_by
-    started = next((e for e in run.events or [] if e.get('kind') == 'started'), None)
-    owner_id = (started or {}).get('owner_id')
-    return owner_id if isinstance(owner_id, int) else session.scalar(None)
 
 
 @pytest.fixture
 def listed(rpc_module):
+    """`_schedule_runs` on the real `run_decider_id`: the list and the decision check share one rule."""
     rpc_module.ScheduleRunRef = filter_fixtures.RunRef
-    rpc_module.run_decider_id = _decider_of
+    sys.modules[f'{filter_fixtures.PACKAGE}.models.entity_schedule'].REFUSAL_STREAK = 3
+    for name in ('error_text', 'schedule_claim', 'schedule_timing'):
+        sys.modules[f'{filter_fixtures.PACKAGE}.utils.{name}'] = filter_fixtures.FuzzyModule(name)
+    real = load_module_with_stubs(filter_fixtures.PLUGIN_ROOT / 'utils' / 'schedule_runs.py',
+                                  f'{filter_fixtures.PACKAGE}.utils.schedule_runs')
+    rpc_module.run_decider_id = real.run_decider_id
 
     def run(session, conversations):
         return rpc_module._schedule_runs(session, conversations)   # pylint: disable=W0212
     return run
+
+
+@pytest.fixture
+def logged_warnings(rpc_module):
+    rpc_module.log = mock.MagicMock()
+    return rpc_module.log.warning
 
 
 def _conversations(*run_ids):
@@ -124,6 +134,50 @@ def test_a_run_without_a_started_line_gets_the_live_owner(listed):
                              live_owner=NEW_OWNER)
 
     assert listed(session, _conversations(9))[109]['decider_id'] == NEW_OWNER
+    owner_read = str(session.owner_reads[0].compile(dialect=postgresql.dialect(), compile_kwargs={'literal_binds': True}))
+    assert 'created_by' in owner_read and 'entity_schedules.id = 5' in owner_read
+
+
+@pytest.mark.parametrize('owner_id', ['12', True, None, 1.5, [12]])
+def test_a_start_line_with_a_bad_owner_falls_back_to_the_live_owner(listed, owner_id):
+    session = DeciderSession([(9, 109, 5, 'Nightly', 'running', 'cron', None)],
+                             live_rows=[types.SimpleNamespace(id=9, schedule_id=5, requested_by=None,
+                                                              events=_started(owner_id))],
+                             live_owner=NEW_OWNER)
+
+    assert listed(session, _conversations(9))[109]['decider_id'] == NEW_OWNER
+
+
+def test_a_failed_decider_query_lists_the_runs_without_a_live_decider(listed, logged_warnings):
+    session = DeciderSession([(8, 108, None, None, 'waiting_for_approval', 'test', STARTER),
+                              (9, 109, 5, 'Nightly', 'waiting_for_approval', 'cron', None)],
+                             live_error=OperationalError('SELECT events', {}, Exception('connection lost')))
+
+    runs = listed(session, _conversations(8, 9))
+
+    assert (runs[108]['decider_id'], runs[109]['decider_id']) == (STARTER, None)
+    assert session.savepoints[-1] == 'rolled back'   # the request's own transaction stays usable
+    logged_warnings.assert_called_once()
+
+
+def test_a_failed_owner_read_lists_the_runs_without_a_live_decider(listed, logged_warnings):
+    session = DeciderSession([(9, 109, 5, 'Nightly', 'running', 'cron', None)],
+                             live_rows=[types.SimpleNamespace(id=9, schedule_id=5, requested_by=None, events=[])],
+                             scalar_error=OperationalError('SELECT created_by', {}, Exception('connection lost')))
+
+    assert listed(session, _conversations(9))[109]['decider_id'] is None
+    assert session.savepoints == ['rolled back']
+    logged_warnings.assert_called_once()
+
+
+def test_a_read_that_works_logs_no_warning(listed, logged_warnings):
+    session = DeciderSession([(9, 109, 5, 'Nightly', 'running', 'cron', None)],
+                             live_rows=[types.SimpleNamespace(id=9, schedule_id=5, requested_by=None,
+                                                              events=_started(OWNER))])
+
+    assert listed(session, _conversations(9))[109]['decider_id'] == OWNER
+    assert session.savepoints == ['released']
+    logged_warnings.assert_not_called()
 
 
 def test_a_full_page_costs_two_queries_and_one_more_for_a_run_without_a_started_line(listed):
