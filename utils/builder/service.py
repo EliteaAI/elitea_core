@@ -534,6 +534,13 @@ class BuilderService:
             entity_id = row['entity_id'] if row['op'] != 'create' else response.get('id')
             result['chip'] = {'type': row['entity_type'], 'id': entity_id,
                               'version_id': created_version or row.get('version_id'), 'name': name}
+        elif row['entity_type'] == 'skill' and row['op'] != 'delete':
+            entity_id = row['entity_id'] if row['op'] != 'create' else response.get('id')
+            result['chip'] = {'type': 'skill', 'id': entity_id, 'name': name,
+                              'version_id': (response.get('version_details') or {}).get('id') or row.get('version_id')}
+        elif row['entity_type'] == 'project_context' and row['op'] != 'delete':
+            result['chip'] = {'type': 'project_context', 'id': response.get('id') or row.get('entity_id'),
+                              'version_id': None, 'name': 'Project Context'}
         elif row['op'] == 'call':
             chip = self._linked_entity_chip(row['after'] or {})
             if chip:
