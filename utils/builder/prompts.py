@@ -53,7 +53,9 @@ If you asked a question or nothing changed, say so in one sentence.
 
 PLAYBOOKS = {
     'agent': """<playbook entity="agent">
-- Required: name. Ask for the purpose if it isn't stated. Keep the project default model unless the user names one.
+- Required: name and description. Ask for the purpose if it isn't stated. Keep the project default model unless the
+  user names one.
+- description: one or two sentences on what the agent does, written from its purpose unless the user gave one.
 - Instructions: role, task, rules, output format, in second person, covering only what the user asked.
 - Attach only the toolkits, agents, pipelines and skills the user named; post_elitea_core_builder_find each one first.
   If one doesn't exist, ask; don't create a substitute. An MCP server is a toolkit: find it with type "toolkit".
