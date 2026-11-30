@@ -69,6 +69,7 @@ def listed(rpc_module):
                                   f'{filter_fixtures.PACKAGE}.utils.schedule_runs')
     rpc_module.run_decider_id = real.run_decider_id
     rpc_module.schedule_owner_ids = real.schedule_owner_ids
+    rpc_module.schedules_needing_owner = real.schedules_needing_owner
 
     def run(session, conversations):
         return rpc_module._schedule_runs(session, conversations)   # pylint: disable=W0212
@@ -224,7 +225,8 @@ def test_a_read_that_works_logs_no_warning(listed, logged_warnings):
                                                               events=_started(OWNER))])
 
     assert listed(session, _conversations(9))[109]['decider_id'] == OWNER
-    assert session.savepoints == ['released', 'released']
+    assert session.savepoints == ['released']   # every run has a start line: no owner read, no second savepoint
+    assert session.owner_reads == []
     logged_warnings.assert_not_called()
 
 

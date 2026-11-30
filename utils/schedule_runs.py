@@ -308,15 +308,16 @@ def run_decider_id(session, run, owners=None) -> int | None:
     return _owner_at_start(session, run, owners)
 
 
-def schedule_owner_ids(session, runs) -> dict[int, int | None]:
-    """The live owners of the schedules of the runs that have no usable start line, keyed by schedule id, in one query.
+def schedules_needing_owner(runs) -> set[int]:
+    """The schedule ids of the runs that have no usable start line: only these need a live owner (no query)."""
+    return {run.schedule_id for run in runs if run.schedule_id is not None and started_owner_id(run) is None}
 
-    Pass the result to `run_decider_id` as `owners`. A run with a start line needs no owner, so the cost does not
-    grow with the number of runs; a schedule that is gone has no key.
+
+def schedule_owner_ids(session, schedule_ids) -> dict[int, int | None]:
+    """The live owners of the schedules, keyed by schedule id, in one query; a schedule that is gone has no key.
+
+    Pass the result to `run_decider_id` as `owners`, with the ids of `schedules_needing_owner`.
     """
-    schedule_ids = {run.schedule_id for run in runs if run.schedule_id is not None and started_owner_id(run) is None}
-    if not schedule_ids:
-        return {}
     return dict(session.execute(
         select(EntitySchedule.id, EntitySchedule.created_by).where(EntitySchedule.id.in_(schedule_ids))
     ).all())

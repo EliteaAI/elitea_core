@@ -28,7 +28,7 @@ from ..utils.run_outcome import (
     tool_name_condition,
     tool_names_by_conversation,
 )
-from ..utils.schedule_runs import run_decider_id, schedule_owner_ids
+from ..utils.schedule_runs import run_decider_id, schedule_owner_ids, schedules_needing_owner
 from ..utils.schedule_test_runs import UNDEFINED_COLUMN, error_code
 from ..utils.conversation_utils import (
     get_conversation_details,
@@ -173,7 +173,7 @@ def _run_deciders(session, run_rows) -> dict[int, int | None]:
 
     A Test run is decided by its starter (`requested_by`, already read). A schedule run that is running or waiting
     is read by one query bounded by the page's run ids, with the same rule as the decision check
-    (`run_decider_ids`): a run can pause after the list loaded, so a running run gets its decider too.
+    (`run_decider_id`, with the owners of `schedule_owner_ids`): a run can pause after the list loaded, so a running run gets its decider too.
     A failed read leaves the affected runs without a decider (their buttons stay off); it never fails the list.
     The runs without a start line get their live owner from one more query for all of them, in its own savepoint:
     when it fails, the runs that have a start line keep their decider.
@@ -195,12 +195,15 @@ def _run_deciders(session, run_rows) -> dict[int, int | None]:
     except Exception:  # noqa: BLE001 -- the buttons are a convenience: the list of runs must still load
         log.warning('Run History: the decider of %s run(s) was not read', len(live_ids), exc_info=True)
         return deciders
-    try:
-        with session.begin_nested():
-            owners = schedule_owner_ids(session, live_runs)
-    except Exception:  # noqa: BLE001 -- same: a run without a start line stays without a decider
-        log.warning('Run History: the live owners of %s run(s) were not read', len(live_runs), exc_info=True)
-        owners = {}
+    owners = {}
+    needing_owner = schedules_needing_owner(live_runs)
+    if needing_owner:  # no savepoint when every run has a start line: nothing is read
+        try:
+            with session.begin_nested():
+                owners = schedule_owner_ids(session, needing_owner)
+        except Exception:  # noqa: BLE001 -- same: a run without a start line stays without a decider
+            log.warning('Run History: the live owners of %s schedule(s) were not read', len(needing_owner),
+                        exc_info=True)
     deciders.update({run.id: run_decider_id(session, run, owners) for run in live_runs})
     return deciders
 
