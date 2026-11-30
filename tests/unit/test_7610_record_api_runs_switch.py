@@ -6,6 +6,7 @@ import sys
 import types
 
 import pytest
+import yaml
 
 PLUGIN_ROOT = pathlib.Path(__file__).resolve().parents[2]
 
@@ -29,9 +30,9 @@ def test_the_switch_writes_the_key_predict_reads_and_defaults_off(properties):
 
 
 def test_the_switch_default_matches_the_plugin_config(properties):
-    config = (PLUGIN_ROOT / 'config.yml').read_text()
+    config = yaml.safe_load((PLUGIN_ROOT / 'config.yml').read_text())
 
-    assert '\nrecord_api_runs: false\n' in config
+    assert config['record_api_runs'] is False
     assert properties['record_api_runs']['default'] is False
 
 
