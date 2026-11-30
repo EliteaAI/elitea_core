@@ -36,6 +36,8 @@ class ScheduleRunRef(BaseModel):
     schedule_name: str | None
     status: str
     trigger: str
+    # Who answers the pause of this run: a Test run's starter, or the owner of a running or waiting schedule run
+    decider_id: int | None = None
 
 
 class ConversationListExtended(ConversationList):

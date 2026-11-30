@@ -55,6 +55,8 @@ class EntityScheduleRun(Base):
     status: Mapped[str] = mapped_column(String)
     version_id: Mapped[int] = mapped_column(Integer)
     form: Mapped[dict] = mapped_column(JSONB)
+    requested_by: Mapped[int] = mapped_column(Integer)
+    events: Mapped[list] = mapped_column(JSONB)
 
 
 class EntitySchedule(Base):
@@ -168,7 +170,7 @@ def rpc_module(isolated_sys_modules):
                  'utils.participant_utils', 'utils.chat_feature_flags', 'utils.context_analytics',
                  'utils.exceptions', 'utils.model_defaults', 'utils.chat_usage',
                  'utils.context_window', 'utils.skill_run_history', 'utils.skill_scratch', 'utils.internal_tools',
-                 'utils.running_conversations', 'utils.run_outcome'):
+                 'utils.running_conversations', 'utils.run_outcome', 'utils.schedule_runs'):
         _fuzzy(f'{PACKAGE}.{name}')
     _package(f'{PACKAGE}.models.enums')
     _package(f'{PACKAGE}.models.message_items')
@@ -178,7 +180,8 @@ def rpc_module(isolated_sys_modules):
     sys.modules[f'{PACKAGE}.models.folder'] = types.SimpleNamespace(ConversationFolder=mock.MagicMock())
     sys.modules[f'{PACKAGE}.models.entity_schedule'] = types.SimpleNamespace(
         EntitySchedule=EntitySchedule, EntityScheduleRun=EntityScheduleRun,
-        RUN_FORM=EntityScheduleRun.__table__.c.form, RUN_APPLICATION_ID=None, ACTIVE_STATUSES=())
+        RUN_FORM=EntityScheduleRun.__table__.c.form, RUN_APPLICATION_ID=None,
+        ACTIVE_STATUSES=('running', 'waiting_for_approval'))
     _fuzzy(f'{PACKAGE}.models.pd.entity_schedule')
     # The real module, so the error-code tests below break when its psycopg3 `sqlstate` branch goes
     load_module_with_stubs(PLUGIN_ROOT / 'utils' / 'schedule_test_runs.py', f'{PACKAGE}.utils.schedule_test_runs')
@@ -388,7 +391,7 @@ class RecordingRunQuery:
 
 
 class RunSession:
-    """Session for `_schedule_runs`: the run query has six columns, the form-name query has two."""
+    """Session for `_schedule_runs`: the run query has seven columns, the form-name query has two."""
 
     def __init__(self, run_rows, form_rows, form_error=None):
         self.run_rows, self.form_rows, self.form_error, self.queries = run_rows, form_rows, form_error, []
@@ -405,7 +408,7 @@ class RunSession:
         self.savepoints[-1] = 'released'
 
     def query(self, *columns):
-        if len(columns) == 6:
+        if len(columns) == 7:
             self.queries.append(RecordingRunQuery(columns, self.run_rows))
         else:
             self.queries.append(RecordingRunQuery(columns, self.form_rows, self.form_error))
@@ -418,22 +421,23 @@ class RunRef(BaseModel):
     schedule_name: str | None
     status: str
     trigger: str
+    decider_id: int | None = None
 
 
 def test_a_run_without_a_schedule_is_listed_with_the_name_of_its_form(rpc_module):
     rpc_module.ScheduleRunRef = RunRef
     conversation = types.SimpleNamespace(id=4, meta={'schedule_run_id': 9})
-    session = RunSession([(9, 4, None, 'Draft form name', 'success', 'test')], [(9, 'Draft form name')])
+    session = RunSession([(9, 4, None, 'Draft form name', 'success', 'test', 21)], [(9, 'Draft form name')])
     runs = rpc_module._schedule_runs(session, [conversation])
     assert session.queries[0].outer is True
     assert runs == {4: {'id': 9, 'schedule_id': None, 'schedule_name': 'Draft form name', 'status': 'success',
-                        'trigger': 'test'}}
+                        'trigger': 'test', 'decider_id': 21}}
 
 
 def test_the_run_read_names_no_form_column_when_no_run_is_a_test_run(rpc_module):
     rpc_module.ScheduleRunRef = RunRef
     conversation = types.SimpleNamespace(id=4, meta={'schedule_run_id': 9})
-    session = RunSession([(9, 4, 5, 'Nightly', 'success', 'cron')], [])
+    session = RunSession([(9, 4, 5, 'Nightly', 'success', 'cron', None)], [])
     runs = rpc_module._schedule_runs(session, [conversation])
     assert len(session.queries) == 1
     assert 'form' not in session.queries[0].selected_sql()
@@ -444,7 +448,7 @@ def test_the_form_name_query_reads_only_the_runs_without_a_schedule(rpc_module):
     rpc_module.ScheduleRunRef = RunRef
     conversations = [types.SimpleNamespace(id=4, meta={'schedule_run_id': 9}),
                      types.SimpleNamespace(id=5, meta={'schedule_run_id': 10})]
-    session = RunSession([(9, 4, 5, 'Nightly', 'success', 'cron'), (10, 5, None, None, 'success', 'test')],
+    session = RunSession([(9, 4, 5, 'Nightly', 'success', 'cron', None), (10, 5, None, None, 'success', 'test', 3)],
                          [(10, 'Draft form name')])
     runs = rpc_module._schedule_runs(session, conversations)
     assert len(session.queries) == 2
@@ -489,7 +493,7 @@ def test_error_code_is_none_when_the_error_has_no_code(rpc_module):
 def test_a_psycopg3_missing_form_column_lists_the_test_run_without_a_name(rpc_module):
     rpc_module.ScheduleRunRef = RunRef
     conversation = types.SimpleNamespace(id=4, meta={'schedule_run_id': 9})
-    session = RunSession([(9, 4, None, None, 'success', 'test')], [],
+    session = RunSession([(9, 4, None, None, 'success', 'test', 3)], [],
                          form_error=ProgrammingError('SELECT form', {}, SqlstateOnly('42703')))
     runs = rpc_module._schedule_runs(session, [conversation])
     assert runs[4]['schedule_name'] is None
@@ -501,8 +505,8 @@ def test_a_missing_form_column_lists_the_test_run_without_a_name_and_logs_once(r
     conversations = [types.SimpleNamespace(id=4, meta={'schedule_run_id': 9}),
                      types.SimpleNamespace(id=5, meta={'schedule_run_id': 10}),
                      types.SimpleNamespace(id=6, meta={'schedule_run_id': 11})]
-    session = RunSession([(9, 4, None, None, 'success', 'test'), (10, 5, 5, 'Nightly', 'success', 'cron'),
-                          (11, 6, None, None, 'failed', 'test')], [],
+    session = RunSession([(9, 4, None, None, 'success', 'test', 3), (10, 5, 5, 'Nightly', 'success', 'cron', None),
+                          (11, 6, None, None, 'failed', 'test', 3)], [],
                          form_error=_db_error(ProgrammingError, '42703'))
     runs = rpc_module._schedule_runs(session, conversations)
     assert [runs[4]['schedule_name'], runs[5]['schedule_name'], runs[6]['schedule_name']] == [None, 'Nightly', None]
@@ -516,7 +520,7 @@ def test_a_missing_form_column_lists_the_test_run_without_a_name_and_logs_once(r
 def test_another_error_of_the_form_name_query_still_raises(rpc_module, error):
     rpc_module.ScheduleRunRef = RunRef
     conversation = types.SimpleNamespace(id=4, meta={'schedule_run_id': 9})
-    session = RunSession([(9, 4, None, None, 'success', 'test')], [], form_error=error)
+    session = RunSession([(9, 4, None, None, 'success', 'test', 3)], [], form_error=error)
     with pytest.raises(type(error)):
         rpc_module._schedule_runs(session, [conversation])
     rpc_module.log.warning.assert_not_called()
