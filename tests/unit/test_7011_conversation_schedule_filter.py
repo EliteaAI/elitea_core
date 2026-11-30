@@ -10,6 +10,7 @@ import pathlib
 import re
 import sys
 import types
+from collections import namedtuple
 from unittest import mock
 
 import pytest
@@ -392,13 +393,7 @@ class RecordingRunQuery:
 
 
 # A SQLAlchemy Row reads by name and by position: the fake rows do the same
-class RunRow(tuple):
-    FIELDS = ('id', 'conversation_id', 'schedule_id', 'name', 'status', 'trigger', 'requested_by')
-
-    def __getattr__(self, name):
-        if name not in self.FIELDS:
-            raise AttributeError(name)
-        return self[self.FIELDS.index(name)]
+RunRow = namedtuple('RunRow', 'id conversation_id schedule_id name status trigger requested_by')
 
 
 class RunSession:
@@ -420,7 +415,7 @@ class RunSession:
 
     def query(self, *columns):
         if len(columns) == 7:
-            self.queries.append(RecordingRunQuery(columns, [RunRow(row) for row in self.run_rows]))
+            self.queries.append(RecordingRunQuery(columns, [RunRow(*row) for row in self.run_rows]))
         else:
             self.queries.append(RecordingRunQuery(columns, self.form_rows, self.form_error))
         return self.queries[-1]
