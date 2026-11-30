@@ -34,6 +34,52 @@ from tools import auth  # pylint: disable=E0401
 
 from ..utils.project_access import get_accessible_project
 
+_REDACTED = "<redacted>"
+
+
+def _redact_ui_headers(headers):
+    """Redact static header values while keeping dynamic header type descriptors."""
+    if not isinstance(headers, dict):
+        return headers
+    redacted = {}
+    for header_name, header_data in headers.items():
+        if isinstance(header_data, dict):
+            redacted[header_name] = {
+                key: (value if key == "type" else _REDACTED)
+                for key, value in header_data.items()
+            }
+        else:
+            redacted[header_name] = _REDACTED
+    return redacted
+
+
+def _redact_provider_ui(ui_item):
+    """Copy a provided_ui item with header values redacted for logging."""
+    if not isinstance(ui_item, dict):
+        return ui_item
+    redacted = dict(ui_item)
+    if "headers" in redacted:
+        redacted["headers"] = _redact_ui_headers(redacted["headers"])
+    return redacted
+
+
+def _redact_provider_configuration(config):
+    """Copy a provider configuration dict with header values redacted for logging."""
+    if not isinstance(config, dict):
+        return config
+    redacted = dict(config)
+    provided_ui = redacted.get("provided_ui")
+    if isinstance(provided_ui, list):
+        redacted["provided_ui"] = [_redact_provider_ui(item) for item in provided_ui]
+    elif isinstance(provided_ui, dict):
+        redacted["provided_ui"] = {
+            name: _redact_provider_ui(item)
+            for name, item in provided_ui.items()
+        }
+    if "headers" in redacted:
+        redacted["headers"] = _redact_ui_headers(redacted["headers"])
+    return redacted
+
 
 class Route:  # pylint: disable=E1101,R0903
     """ Route """
@@ -74,13 +120,15 @@ class Route:  # pylint: disable=E1101,R0903
         #
         provider_uis = {}
         #
-        log.debug("Provider configuration: %s", provider.configuration.dict())
-        log.debug("Provider UIs: %s", provider_uis)
+        log.debug("Provider configuration: %s", _redact_provider_configuration(provider.configuration.dict()))
         #
         for ui_item in provider.configuration.dict().get("provided_ui", []):
             provider_uis[ui_item["name"]] = ui_item
         #
-        log.debug("Provider UIs: %s", provider_uis)
+        log.debug(
+            "Provider UIs: %s",
+            {name: _redact_provider_ui(item) for name, item in provider_uis.items()},
+        )
         #
         if ui_name not in provider_uis:
             return "UI not found", 404
