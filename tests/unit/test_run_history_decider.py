@@ -60,14 +60,15 @@ class DeciderSession(filter_fixtures.RunSession):
 
 @pytest.fixture
 def listed(rpc_module):
-    """`_schedule_runs` on the real `run_decider_ids`: the list and the decision check share one rule."""
+    """`_schedule_runs` on the real `run_decider_id`: the list and the decision check share one rule."""
     rpc_module.ScheduleRunRef = filter_fixtures.RunRef
     sys.modules[f'{filter_fixtures.PACKAGE}.models.entity_schedule'].REFUSAL_STREAK = 3
     for name in ('error_text', 'schedule_claim', 'schedule_timing'):
         sys.modules[f'{filter_fixtures.PACKAGE}.utils.{name}'] = filter_fixtures.FuzzyModule(name)
     real = load_module_with_stubs(filter_fixtures.PLUGIN_ROOT / 'utils' / 'schedule_runs.py',
                                   f'{filter_fixtures.PACKAGE}.utils.schedule_runs')
-    rpc_module.run_decider_ids = real.run_decider_ids
+    rpc_module.run_decider_id = real.run_decider_id
+    rpc_module.schedule_owner_ids = real.schedule_owner_ids
 
     def run(session, conversations):
         return rpc_module._schedule_runs(session, conversations)   # pylint: disable=W0212
@@ -172,13 +173,18 @@ def test_a_failed_decider_query_lists_the_runs_without_a_live_decider(listed, lo
     logged_warnings.assert_called_once()
 
 
-def test_a_failed_owner_read_lists_the_runs_without_a_live_decider(listed, logged_warnings):
-    session = DeciderSession([(9, 109, 5, 'Nightly', 'running', 'cron', None)],
-                             live_rows=[types.SimpleNamespace(id=9, schedule_id=5, requested_by=None, events=[])],
+def test_a_failed_owner_read_keeps_the_deciders_of_the_runs_with_a_started_line(listed, logged_warnings):
+    session = DeciderSession([(9, 109, 5, 'Nightly', 'running', 'cron', None),
+                              (10, 110, 5, 'Nightly', 'waiting_for_approval', 'cron', None)],
+                             live_rows=[types.SimpleNamespace(id=9, schedule_id=5, requested_by=None, events=[]),
+                                        types.SimpleNamespace(id=10, schedule_id=5, requested_by=None,
+                                                              events=_started(OWNER))],
                              owner_error=OperationalError('SELECT created_by', {}, Exception('connection lost')))
 
-    assert listed(session, _conversations(9))[109]['decider_id'] is None
-    assert session.savepoints == ['rolled back']   # the request's own transaction stays usable
+    runs = listed(session, _conversations(9, 10))
+
+    assert (runs[109]['decider_id'], runs[110]['decider_id']) == (None, OWNER)
+    assert session.savepoints == ['released', 'rolled back']   # the request's own transaction stays usable
     logged_warnings.assert_called_once()
 
 
@@ -218,7 +224,7 @@ def test_a_read_that_works_logs_no_warning(listed, logged_warnings):
                                                               events=_started(OWNER))])
 
     assert listed(session, _conversations(9))[109]['decider_id'] == OWNER
-    assert session.savepoints == ['released']
+    assert session.savepoints == ['released', 'released']
     logged_warnings.assert_not_called()
 
 

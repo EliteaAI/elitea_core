@@ -252,10 +252,16 @@ def run_failure_reason(error) -> str:
     return reason
 
 
-def run_owner_id(session, run) -> int | None:
-    """The owner of a run: the caller of a Test Run, else the owner of its schedule; None when the schedule is gone."""
+def run_owner_id(session, run, owners=None) -> int | None:
+    """The owner of a run: the caller of a Test Run, else the owner of its schedule; None when the schedule is gone.
+
+    `owners` (from `schedule_owner_ids`) holds the live owners already read for a whole list of runs: with it the
+    function runs no query.
+    """
     if run.schedule_id is None:
         return run.requested_by
+    if owners is not None:
+        return owners.get(run.schedule_id)
     return session.scalar(select(EntitySchedule.created_by).where(EntitySchedule.id == run.schedule_id))
 
 
@@ -267,13 +273,13 @@ def started_owner_id(run) -> int | None:
     return owner_id if isinstance(owner_id, int) and not isinstance(owner_id, bool) else None
 
 
-def _owner_at_start(session, run) -> int | None:
+def _owner_at_start(session, run, owners=None) -> int | None:
     """The schedule owner when the run started: `owner_id` of the start line of the run log, else the live owner.
 
     A run with no such line (made before it was written, or when the log write failed) falls back to the live owner.
     """
     owner_id = started_owner_id(run)
-    return owner_id if owner_id is not None else run_owner_id(session, run)
+    return owner_id if owner_id is not None else run_owner_id(session, run, owners)
 
 
 def run_actor_id(session, run) -> int | None:
@@ -288,35 +294,32 @@ def run_actor_id(session, run) -> int | None:
     return _owner_at_start(session, run)
 
 
-def run_decider_id(session, run) -> int | None:
+def run_decider_id(session, run, owners=None) -> int | None:
     """The user who approves, rejects or signs in for a run: the schedule owner at the start of the run.
 
     A Change owner moves later runs to the new owner; a run that waits stays with the owner it started under, the
     start line of the run log keeps that id. A run with no such line (made before it was written, or when the log
     write failed) falls back to the live owner. A Test Run has no schedule: its starter decides it.
     An admin's Run now acts as the admin (`run_actor_id`) and is still decided by the owner.
+    `owners` is the result of `schedule_owner_ids` for a list of runs; with it the call runs no query.
     """
     if run.schedule_id is None:
         return run.requested_by
-    return _owner_at_start(session, run)
+    return _owner_at_start(session, run, owners)
 
 
-def run_decider_ids(session, runs) -> dict[int, int | None]:
-    """`run_decider_id` of many runs, keyed by run id, with one query for the live owners of all of them.
+def schedule_owner_ids(session, runs) -> dict[int, int | None]:
+    """The live owners of the schedules of the runs that have no usable start line, keyed by schedule id, in one query.
 
-    The same rule as `run_decider_id`. Only a run without a usable start line needs its schedule's owner, and all
-    of those are read together by the schedule ids, so the cost does not grow with the number of runs.
+    Pass the result to `run_decider_id` as `owners`. A run with a start line needs no owner, so the cost does not
+    grow with the number of runs; a schedule that is gone has no key.
     """
-    deciders = {run.id: run.requested_by if run.schedule_id is None else started_owner_id(run) for run in runs}
-    schedule_ids = {run.schedule_id for run in runs if run.schedule_id is not None and deciders[run.id] is None}
-    if schedule_ids:
-        owners = dict(session.execute(
-            select(EntitySchedule.id, EntitySchedule.created_by).where(EntitySchedule.id.in_(schedule_ids))
-        ).all())
-        for run in runs:
-            if run.schedule_id is not None and deciders[run.id] is None:
-                deciders[run.id] = owners.get(run.schedule_id)
-    return deciders
+    schedule_ids = {run.schedule_id for run in runs if run.schedule_id is not None and started_owner_id(run) is None}
+    if not schedule_ids:
+        return {}
+    return dict(session.execute(
+        select(EntitySchedule.id, EntitySchedule.created_by).where(EntitySchedule.id.in_(schedule_ids))
+    ).all())
 
 
 def schedule_run_actor_id(project_id: int, run_id: int) -> int | None:
