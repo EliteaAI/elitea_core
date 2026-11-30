@@ -130,7 +130,9 @@ def test_update_without_instructions_is_not_validated(builder):
 
 
 def test_agents_are_not_validated_as_pipelines(builder):
-    result = _service(builder, Calls(GOOD)).propose('agent', 'create', {'name': 'Bot', 'instructions': BROKEN})
+    # pipeline YAML as an agent's instructions is not checked; the agent still needs a description (#7803)
+    result = _service(builder, Calls(GOOD)).propose('agent', 'create', {
+        'name': 'Bot', 'description': 'Answers questions.', 'instructions': BROKEN})
     assert result['status'] != 'invalid', result
 
 
