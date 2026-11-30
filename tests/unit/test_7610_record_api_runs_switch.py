@@ -1,0 +1,67 @@
+"""#7610 - the record_api_runs switch is set on Admin -> Features -> Run History, and the UI reads it from its config."""
+import importlib.util
+import json
+import pathlib
+import sys
+import types
+
+import pytest
+
+PLUGIN_ROOT = pathlib.Path(__file__).resolve().parents[2]
+
+
+@pytest.fixture(scope='module')
+def properties():
+    return json.loads((PLUGIN_ROOT / 'admin_schema.json').read_text())['properties']
+
+
+def test_the_run_history_section_holds_only_the_switch(properties):
+    assert [key for key, field in properties.items() if field.get('section') == 'run_history'] == ['record_api_runs']
+
+
+def test_the_switch_writes_the_key_predict_reads_and_defaults_off(properties):
+    field = properties['record_api_runs']
+
+    assert field['path'] == 'record_api_runs'  # the key do_predict reads from the descriptor config
+    assert (field['type'], field['default'], field['strict_type']) == ('boolean', False, True)
+    # do_predict reads the live descriptor config on every call, so a save needs no restart
+    assert field['requires_restart'] is False
+
+
+def test_the_switch_default_matches_the_plugin_config(properties):
+    config = (PLUGIN_ROOT / 'config.yml').read_text()
+
+    assert '\nrecord_api_runs: false\n' in config
+    assert properties['record_api_runs']['default'] is False
+
+
+@pytest.fixture
+def ui_config_method(monkeypatch):
+    """get_elitea_ui_config, loaded with no-op pylon decorators; called with a fake module as self."""
+    web = types.SimpleNamespace(method=lambda *_a, **_k: (lambda func: func))
+    tools = types.ModuleType('pylon.core.tools')
+    tools.log = types.SimpleNamespace(warning=lambda *_a, **_k: None)
+    tools.web = web
+    flask = types.ModuleType('flask')
+    flask.url_for = lambda *_a, **_k: '/'  # the default server URL and base URI
+    monkeypatch.setitem(sys.modules, 'flask', flask)
+    monkeypatch.setitem(sys.modules, 'pylon', types.ModuleType('pylon'))
+    monkeypatch.setitem(sys.modules, 'pylon.core', types.ModuleType('pylon.core'))
+    monkeypatch.setitem(sys.modules, 'pylon.core.tools', tools)
+    # The LiteLLM lookup imports tools.context; without it the method falls back to its default
+    monkeypatch.setitem(sys.modules, 'tools', types.ModuleType('tools'))
+    spec = importlib.util.spec_from_file_location('ui_config_7610', PLUGIN_ROOT / 'methods' / 'config.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.Method.get_elitea_ui_config
+
+
+@pytest.mark.parametrize('config, expected', [
+    ({}, False),
+    ({'record_api_runs': False}, False),
+    ({'record_api_runs': True}, True),
+])
+def test_the_ui_config_carries_the_switch(ui_config_method, config, expected):
+    fake = types.SimpleNamespace(descriptor=types.SimpleNamespace(config=config), default_release='latest')
+
+    assert ui_config_method(fake)['record_api_runs'] is expected
