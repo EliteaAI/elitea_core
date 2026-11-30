@@ -5,22 +5,39 @@ line comes from the real run writers on in-memory SQLite (the fixtures of `test_
 """
 import sys
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import pytest
-
 from unit.utils import test_7011_run_starter_agent as starter_fixtures
 from unit.utils import test_7011_schedule_runs_fail as writer_fixtures
-from unit.utils import test_7011_schedule_runs_outcome as outcome_fixtures
 
 # Bound as module attributes: pytest finds the fixtures here and ruff sees no unused import
 world = starter_fixtures.world
 runs = writer_fixtures.runs
 session = writer_fixtures.session
-sent = outcome_fixtures.sent
 
 STARTER = starter_fixtures.OWNER + 1
 SCHEDULE_OWNER = starter_fixtures.OWNER
+NOTICES = "plugins.elitea_core.utils.schedule_notifications"
+
+
+@pytest.fixture(autouse=True)
+def timing(monkeypatch):
+    """The timing module the run writers import: the shared writer fixture finds it only when another suite loaded it
+    first, so this file stands it in and runs alone as well."""
+    stand_in = ModuleType(f"{starter_fixtures.PKG}.utils.schedule_timing")
+    stand_in.DEFAULT_WEBHOOK_MAX_WAITING, stand_in.WEBHOOK_LIMIT_CEILING = 10, 1000
+    stand_in.at_least_one = lambda _section, _key, default, _ceiling: default
+    monkeypatch.setitem(sys.modules, stand_in.__name__, stand_in)
+
+
+@pytest.fixture
+def sent(monkeypatch):
+    """The notice helpers a rejected run calls: they send nothing here."""
+    stand_in = ModuleType(NOTICES)
+    stand_in.notify_schedule_event = lambda *_args, **_kwargs: None
+    stand_in.emit_schedule_run_finished = lambda *_args, **_kwargs: None
+    monkeypatch.setitem(sys.modules, NOTICES, stand_in)
 
 
 @pytest.fixture
