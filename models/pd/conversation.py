@@ -1,6 +1,6 @@
 import re
 from datetime import datetime
-from typing import List, Optional
+from typing import Annotated, List, Optional
 from uuid import UUID
 
 from pydantic import BaseModel, Field, constr, ConfigDict, field_validator, model_validator
@@ -29,6 +29,10 @@ class ConversationList(ConversationBase):
     id: int
 
 
+# The database integer range. schedule_list holds the same type; the tests load this module without it
+DbId = Annotated[int, Field(ge=1, le=2**31 - 1)]
+
+
 class ScheduleRunRef(BaseModel):
     """The run record of a run history row: the schedule is read live, the status stays raw (CR-22, US-38 D6)."""
     id: int
@@ -37,7 +41,7 @@ class ScheduleRunRef(BaseModel):
     status: str
     trigger: str
     # Who answers the pause of this run: a Test run's starter, or the owner of a running or waiting schedule run
-    decider_id: int | None = None
+    decider_id: DbId | None = None
 
 
 class ConversationListExtended(ConversationList):

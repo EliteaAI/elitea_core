@@ -7,7 +7,6 @@ import types
 
 import pytest
 from sqlalchemy.dialects import postgresql
-
 from unit import test_7011_conversation_schedule_filter as filter_fixtures
 
 # Bound as a module attribute: pytest finds the fixture here and ruff sees no unused import
