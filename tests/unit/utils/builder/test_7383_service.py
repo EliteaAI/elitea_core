@@ -148,13 +148,22 @@ class TestProposeApplyAgent:
         assert proposal['status'] == 'needs_input'
         assert proposal['questions'][0]['header'] == 'Name'
 
+    def test_create_without_a_description_is_invalid(self, service, calls):
+        # (#7803) an agent created without a description is required-field-empty in the UI
+        proposal = service.propose('agent', 'create', {'name': 'Review Feedbacks', 'instructions': 'x'})
+        assert proposal['status'] == 'invalid'
+        assert proposal['errors'] == [{'field': 'description', 'message': 'required'}]
+        assert calls.writes == []
+
     def test_create_takes_the_top_level_name(self, service):
-        proposal = service.propose('agent', 'create', {'instructions': 'x'}, entity_name='GitHub PR Reviewer')
+        proposal = service.propose('agent', 'create', {'description': 'd', 'instructions': 'x'},
+                                   entity_name='GitHub PR Reviewer')
         assert proposal['status'] == 'ready'
         assert 'GitHub PR Reviewer' in proposal['summary']
 
     def test_create_applies_without_confirmation(self, service, calls):
-        proposal = service.propose('agent', 'create', {'name': 'Helper', 'instructions': 'Help.'})
+        proposal = service.propose('agent', 'create', {'name': 'Helper', 'description': 'Helps.',
+                                                         'instructions': 'Help.'})
         assert proposal['status'] == 'ready'
         result = service.apply(proposal['changeset_id'])
         assert result['status'] == 'applied'
@@ -184,7 +193,7 @@ class TestDestructive:
         assert service.confirm(proposal['changeset_id'], user_id=6) is False
 
     def test_a_changeset_applies_once(self, service, calls):
-        proposal = service.propose('agent', 'create', {'name': 'Once', 'instructions': 'x'})
+        proposal = service.propose('agent', 'create', {'name': 'Once', 'description': 'd', 'instructions': 'x'})
         service.apply(proposal['changeset_id'])
         assert service.apply(proposal['changeset_id'])['status'] == 'invalid'
         assert len(calls.writes) == 1
@@ -269,9 +278,9 @@ class TestResumeReproposes:
         assert first['changeset_id'] != second['changeset_id']
 
     def test_an_applied_changeset_is_not_reused(self, service):
-        first = service.propose('agent', 'create', {'name': 'Once', 'instructions': 'x'})
+        first = service.propose('agent', 'create', {'name': 'Once', 'description': 'd', 'instructions': 'x'})
         service.apply(first['changeset_id'])
-        second = service.propose('agent', 'create', {'name': 'Once', 'instructions': 'x'})
+        second = service.propose('agent', 'create', {'name': 'Once', 'description': 'd', 'instructions': 'x'})
         assert second['changeset_id'] != first['changeset_id']
 
 
@@ -354,7 +363,7 @@ def test_a_secret_nested_in_an_operation_argument_is_masked(builder, calls):
 
 
 def test_a_create_appends_to_list_fields_as_lists(service, calls):
-    proposal = service.propose('agent', 'create', {'name': 'QA', 'tags': {'append': 'qa'},
+    proposal = service.propose('agent', 'create', {'name': 'QA', 'description': 'd', 'tags': {'append': 'qa'},
                                                    'conversation_starters': {'append': 'Hi'}})
     if proposal['status'] == 'needs_confirmation':
         service.confirm(proposal['changeset_id'], user_id=5)
