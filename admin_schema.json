@@ -1100,6 +1100,16 @@
       "default": "* * * * *",
       "visible_when": { "field": "index_scheduling_enabled", "value": true }
     },
+    "record_api_runs": {
+      "type": "boolean",
+      "title": "Record API and MCP Runs",
+      "description": "Adds a Run History row for every agent and pipeline run started over the REST predict API or MCP, listed for the caller and for project admins (only the caller can open it). This setting applies to the whole environment. Each row stores the run's input (redacted by the input guardrail, first 4000 characters) and its answer as a private chat. Rows are kept until someone deletes them: there is no automatic cleanup yet, so busy integrations such as CI jobs or polling MCP clients add many rows. When disabled, these runs are not recorded and the API and MCP Trigger Type filters show only runs recorded earlier.",
+      "path": "record_api_runs",
+      "section": "run_history",
+      "strict_type": true,
+      "default": false,
+      "requires_restart": false
+    },
     "analytics_enabled": {
       "type": "boolean",
       "title": "Show Analytics",
