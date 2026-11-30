@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Optional
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class ShareLinkExpiry(str, Enum):
@@ -54,6 +54,16 @@ class SharedLinkCreate(BaseModel):
         return self
 
 
+def as_utc(value: Optional[datetime]) -> Optional[datetime]:
+    """Mark a stored naive UTC datetime as UTC, so its JSON form carries the zone.
+
+    Without the zone a browser reads the value as local time and shifts it by the viewer's UTC offset.
+    """
+    if value is None or value.tzinfo is not None:
+        return value
+    return value.replace(tzinfo=timezone.utc)
+
+
 class SharedLinkResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -67,6 +77,8 @@ class SharedLinkResponse(BaseModel):
     is_revoked: bool
     access_count: int
     scope: str
+
+    _utc_dates = field_validator('created_at', 'expires_at')(as_utc)
 
 
 # ──────────────────────────────────────────────
@@ -98,6 +110,8 @@ class SharedMessageGroup(BaseModel):
     is_error: bool = False
     error: Optional[str] = None
 
+    _utc_dates = field_validator('created_at')(as_utc)
+
 
 class SharedConversationView(BaseModel):
     conversation_id: int
@@ -106,3 +120,5 @@ class SharedConversationView(BaseModel):
     expires_at: Optional[datetime]
     scope: str
     messages: list[SharedMessageGroup]
+
+    _utc_dates = field_validator('created_at', 'expires_at')(as_utc)
