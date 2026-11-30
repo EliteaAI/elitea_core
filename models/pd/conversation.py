@@ -1,6 +1,7 @@
 import re
 from datetime import datetime
-from typing import Annotated, List, Optional
+from typing import Annotated
+from typing import List, Optional
 from uuid import UUID
 
 from pydantic import BaseModel, Field, constr, ConfigDict, field_validator, model_validator
