@@ -104,4 +104,9 @@ class Method:  # pylint: disable=E1101,R0903,W0201
             log.warning("Failed to load blocked_toolkits from toolkit_security config: %s", e)
             elitea_ui_config_data["blocked_toolkits"] = []
         #
+        # The Admin switch Features > Run History: while it is off, Run History marks its API and MCP
+        # filter options as not recorded
+        #
+        elitea_ui_config_data["record_api_runs"] = bool(self.descriptor.config.get("record_api_runs", False))
+        #
         return elitea_ui_config_data
