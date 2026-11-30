@@ -3,7 +3,6 @@
 The RPC and the API module are loaded from source with fake neighbours. The RPC runs on a
 recording session over real SQLAlchemy columns, so the test compiles the filters it adds.
 """
-import collections
 import contextlib
 import json
 import os
@@ -393,7 +392,13 @@ class RecordingRunQuery:
 
 
 # A SQLAlchemy Row reads by name and by position: the fake rows do the same
-RunRow = collections.namedtuple('RunRow', 'id conversation_id schedule_id name status trigger requested_by')
+class RunRow(tuple):
+    FIELDS = ('id', 'conversation_id', 'schedule_id', 'name', 'status', 'trigger', 'requested_by')
+
+    def __getattr__(self, name):
+        if name not in self.FIELDS:
+            raise AttributeError(name)
+        return self[self.FIELDS.index(name)]
 
 
 class RunSession:
@@ -415,7 +420,7 @@ class RunSession:
 
     def query(self, *columns):
         if len(columns) == 7:
-            self.queries.append(RecordingRunQuery(columns, [RunRow(*row) for row in self.run_rows]))
+            self.queries.append(RecordingRunQuery(columns, [RunRow(row) for row in self.run_rows]))
         else:
             self.queries.append(RecordingRunQuery(columns, self.form_rows, self.form_error))
         return self.queries[-1]
