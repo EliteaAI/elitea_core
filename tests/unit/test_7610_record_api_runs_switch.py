@@ -16,8 +16,9 @@ def properties():
     return json.loads((PLUGIN_ROOT / 'admin_schema.json').read_text())['properties']
 
 
-def test_the_run_history_section_holds_only_the_switch(properties):
-    assert [key for key, field in properties.items() if field.get('section') == 'run_history'] == ['record_api_runs']
+def test_the_run_history_section_holds_the_switch_and_the_retention(properties):
+    assert [key for key, field in properties.items() if field.get('section') == 'run_history'] == [
+        'record_api_runs', 'record_api_runs_retention_days']
 
 
 def test_the_switch_writes_the_key_predict_reads_and_defaults_off(properties):
@@ -51,8 +52,22 @@ def ui_config_method(monkeypatch):
     monkeypatch.setitem(sys.modules, 'pylon.core.tools', tools)
     # The LiteLLM lookup imports tools.context; without it the method falls back to its default
     monkeypatch.setitem(sys.modules, 'tools', types.ModuleType('tools'))
-    spec = importlib.util.spec_from_file_location('ui_config_7610', PLUGIN_ROOT / 'methods' / 'config.py')
+    # The method imports ..utils.api_run_retention; give it a package with that one pure module
+    for name in ('ui_config_7610', 'ui_config_7610.methods', 'ui_config_7610.utils', 'ui_config_7610.models'):
+        package = types.ModuleType(name)
+        package.__path__ = []
+        monkeypatch.setitem(sys.modules, name, package)
+    for dotted in ('models.conversation', 'models.message_group', 'utils.running_conversations'):
+        monkeypatch.setitem(sys.modules, f'ui_config_7610.{dotted}', types.SimpleNamespace(
+            Conversation=None, ConversationMessageGroup=None, is_live_run=None))
+    retention_spec = importlib.util.spec_from_file_location(
+        'ui_config_7610.utils.api_run_retention', PLUGIN_ROOT / 'utils' / 'api_run_retention.py')
+    retention = importlib.util.module_from_spec(retention_spec)
+    monkeypatch.setitem(sys.modules, retention_spec.name, retention)
+    retention_spec.loader.exec_module(retention)
+    spec = importlib.util.spec_from_file_location('ui_config_7610.methods.config', PLUGIN_ROOT / 'methods' / 'config.py')
     module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, module)
     spec.loader.exec_module(module)
     return module.Method.get_elitea_ui_config
 
@@ -66,3 +81,43 @@ def test_the_ui_config_carries_the_switch(ui_config_method, config, expected):
     fake = types.SimpleNamespace(descriptor=types.SimpleNamespace(config=config), default_release='latest')
 
     assert ui_config_method(fake)['record_api_runs'] is expected
+
+
+@pytest.mark.parametrize('config, expected', [
+    ({}, 30),
+    ({'record_api_runs_retention_days': 7}, 7),
+    ({'record_api_runs_retention_days': 0}, 0),
+    ({'record_api_runs_retention_days': -3}, 0),
+    ({'record_api_runs_retention_days': 'soon'}, 0),
+    ({'record_api_runs_retention_days': 99999}, 3650),
+])
+def test_the_ui_config_carries_the_retention(ui_config_method, config, expected):
+    fake = types.SimpleNamespace(descriptor=types.SimpleNamespace(config=config), default_release='latest')
+
+    assert ui_config_method(fake)['record_api_runs_retention_days'] == expected
+
+
+def test_the_retention_field_matches_the_plugin_config(properties):
+    field = properties['record_api_runs_retention_days']
+    config = yaml.safe_load((PLUGIN_ROOT / 'config.yml').read_text())
+
+    assert field['path'] == 'record_api_runs_retention_days'
+    assert (field['type'], field['default'], field['minimum'], field['maximum']) == ('integer', 30, 0, 3650)
+    assert field['value_schema'] == {'type': 'integer', 'minimum': 0, 'maximum': 3650}
+    assert config['record_api_runs_retention_days'] == field['default']
+    assert field['requires_restart'] is False  # the sweep reads it on every run
+
+
+def test_the_nightly_sweep_is_a_platform_schedule():
+    import ast
+    tree = ast.parse((PLUGIN_ROOT / 'module.py').read_text())
+    rows = [
+        {k.value: v.value for k, v in zip(node.keys, node.values)
+         if isinstance(k, ast.Constant) and isinstance(v, ast.Constant)}
+        for node in ast.walk(tree) if isinstance(node, ast.Dict)
+    ]
+    row = next(r for r in rows if r.get('name') == 'api_run_retention')
+
+    assert (row['rpc_func'], row['cron'], row['active']) == ('elitea_core_sweep_api_runs', '23 3 * * *', True)
+    rpc = (PLUGIN_ROOT / 'rpc' / 'api_run_retention.py').read_text()
+    assert '@web.rpc("elitea_core_sweep_api_runs"' in rpc

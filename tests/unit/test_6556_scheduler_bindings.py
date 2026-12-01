@@ -749,6 +749,7 @@ BOOTSTRAPPED_SCHEDULES = [
     "eval_run_reap",
     "skill_files_sweep",
     "skill_scratch_sweep",
+    "api_run_retention",
     "pat_expiration_check",
     "pipeline_scheduling",
     "eval_auto_run",
