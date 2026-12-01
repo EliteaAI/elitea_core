@@ -31,6 +31,7 @@ SKILL_LEVEL_FIELDS = frozenset({'name', 'description'})
 SKILL_VERSION_FIELDS = frozenset({'instructions', 'tags', 'meta', 'run_settings'})
 SKILL_FIELDS = SKILL_LEVEL_FIELDS | SKILL_VERSION_FIELDS
 PROJECT_CONTEXT_FIELDS = frozenset({'content', 'enabled', 'activation_description'})
+APPLICATION_RELATION_OP = 'patch_elitea_core_application_relation'
 LOOKUP_OPS = {'toolkit': 'list_toolkits', 'model': 'list_models', 'configuration': 'list_configurations'}
 
 
@@ -542,7 +543,7 @@ class BuilderService:
             result['chip'] = {'type': 'project_context', 'id': response.get('id') or row.get('entity_id'),
                               'version_id': None, 'name': 'Project Context'}
         elif row['op'] == 'call':
-            chip = self._linked_entity_chip(row['after'] or {})
+            chip = self._linked_entity_chip(row['after'] or {}, row['entity_id'])
             if chip:
                 result['chip'] = chip
         return result
@@ -561,9 +562,10 @@ class BuilderService:
                     f'version_id as entity_version_id.')
         return None
 
-    def _linked_entity_chip(self, args):
-        """An operation that changed an agent or pipeline version (e.g. linking a toolkit) refreshes its editor."""
-        entity_type = args.get('entity_type')
+    def _linked_entity_chip(self, args, op_id=None):
+        """An operation that changed an agent or pipeline version (e.g. linking a toolkit) refreshes its editor.
+        Linking a sub-agent or pipeline (#7831) sends no entity_type: its entity_* is always the parent agent."""
+        entity_type = 'agent' if op_id == APPLICATION_RELATION_OP else args.get('entity_type')
         entity_id, version_id = args.get('entity_id'), args.get('entity_version_id')
         if entity_type not in ('agent', 'pipeline', 'application') or not entity_id:
             return None
