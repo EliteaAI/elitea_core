@@ -71,7 +71,8 @@ def test_the_author_decides_their_own_api_run(access):
     assert access.check_continue_access(PROJECT, _chat(), _group(), AUTHOR, deciding=True) is None
 
 
-def test_another_member_does_not_see_a_private_run(access):
+def test_another_member_does_not_see_a_private_run(access, monkeypatch):
+    monkeypatch.setattr(access, '_admin_checker', lambda project_id, user_id: lambda: False)
     assert access.check_continue_access(PROJECT, _chat(), _group(), OTHER, deciding=True) == NOT_FOUND
 
 
@@ -80,6 +81,14 @@ def test_a_visible_run_is_still_decided_only_by_the_user_who_started_it(access):
     for chat in (_chat(private=False), _chat(participants=(AUTHOR, OTHER))):
         assert access.check_continue_access(PROJECT, chat, _group(), OTHER, deciding=True) == (
             {'error': 'Only the user who started this run can approve or reject it'}, 403)
+
+
+def test_a_project_admin_reads_the_run_but_may_not_decide_it(access, monkeypatch):
+    monkeypatch.setattr(access, '_admin_checker', lambda project_id, user_id: lambda: user_id == OTHER)
+    assert access.check_continue_access(PROJECT, _chat(), _group(), OTHER, deciding=True) == (
+        {'error': 'Only the user who started this run can approve or reject it'}, 403)
+    # A private chat that is not a run stays hidden from the admin, as its GET is
+    assert access.check_continue_access(PROJECT, _chat(run=False), _group(), OTHER, deciding=True) == NOT_FOUND
 
 
 def test_a_paused_answer_from_another_conversation_is_not_found(access):

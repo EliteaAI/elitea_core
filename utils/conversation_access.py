@@ -150,12 +150,15 @@ def check_continue_access(project_id: int, conversation, paused_group, user_id: 
     """
     if conversation is None or paused_group is None or paused_group.conversation_id != conversation.id:
         return NOT_FOUND
+    meta = conversation.meta or {}
+    owned_run = is_run_conversation(meta) and meta.get('schedule_run_id') is None
     denied = check_post_access(project_id, conversation, user_id)
     if denied:
+        # A project admin can read the run (#6927), so they are told why, not that it is missing
+        if deciding and owned_run and check_read_access(project_id, conversation, user_id) is None:
+            return RUN_DECISION_REFUSED
         return denied
-    meta = conversation.meta or {}
-    if deciding and is_run_conversation(meta) and meta.get('schedule_run_id') is None \
-            and conversation.author_id != user_id:
+    if deciding and owned_run and conversation.author_id != user_id:
         return RUN_DECISION_REFUSED
     return None
 
