@@ -5,8 +5,13 @@ is worked out from data already stored; nothing is written when a run ends (PO d
 
 1. a schedule run record          -> its stored status
 2. the chat has a live task        -> running
-3. the last answer has a failed tool call (trace step is_error), or its group is flagged is_error -> failed
-4. otherwise                       -> success
+3. the last answer waits on a person: a pending HITL card or toolkit sign-in (#7814) -> waiting_for_approval
+4. the last answer was refused by an input guardrail -> blocked
+5. the last answer has a failed tool call (trace step is_error), or its group is flagged is_error -> failed
+6. otherwise                       -> success
+
+A pause is stored on the answer's meta (``hitl_interrupt`` / ``hitl_interrupts``, ``authorization_requests``) and
+removed when it is answered, rejected or expires, so a stored pause is a run still waiting.
 
 A stopped chat run reads success (AC-24a). The display (`run_outcomes`) and the filter (`outcome_condition`) apply
 the same rule, so a filter never lists a run its row would show differently.
@@ -21,6 +26,7 @@ from ..models.message_trace_step import MessageTraceStep
 from .running_conversations import is_live_run
 
 RUNNING = 'running'
+WAITING = 'waiting_for_approval'
 FAILED = 'failed'
 SUCCESS = 'success'
 BLOCKED = 'blocked'
@@ -42,6 +48,27 @@ def _last_answer_blocked_condition():
     return exists().where(
         ConversationMessageGroup.id == _last_group_id_subquery(),
         ConversationMessageGroup.meta['input_guardrail'].isnot(None),
+    ).correlate(Conversation)
+
+
+def _has_pending_pause(meta) -> bool:
+    """The answer meta holds a pause nobody answered yet: a HITL card or a toolkit sign-in."""
+    meta = meta if isinstance(meta, dict) else {}
+    plural = meta.get('hitl_interrupts')
+    return (isinstance(meta.get('hitl_interrupt'), dict)
+            or (isinstance(plural, list) and len(plural) > 0)
+            or bool(meta.get('authorization_requests')))
+
+
+def _last_answer_waiting_condition():
+    """The SQL of `_has_pending_pause` on the conversation's last message group."""
+    meta = ConversationMessageGroup.meta
+    non_empty = lambda key: and_(  # noqa: E731
+        func.jsonb_typeof(meta[key]) == 'array', func.jsonb_array_length(meta[key]) > 0)
+    return exists().where(
+        ConversationMessageGroup.id == _last_group_id_subquery(),
+        or_(func.jsonb_typeof(meta['hitl_interrupt']) == 'object',
+            non_empty('hitl_interrupts'), non_empty('authorization_requests')),
     ).correlate(Conversation)
 
 
@@ -109,18 +136,21 @@ def outcome_condition(outcome: str):
     record_match = _record_status_condition(outcome)
     plain = _without_record_condition()
     not_live = ~_has_live_run_condition()
+    settled = and_(plain, not_live, ~_last_answer_waiting_condition())  # ended: not live, not waiting
     if outcome == RUNNING:
         return or_(record_match, and_(plain, _has_live_run_condition()))
-    if outcome == FAILED:
-        return or_(record_match, and_(plain, not_live, _last_answer_failed_condition()))
+    if outcome == WAITING:
+        return or_(record_match, and_(plain, not_live, _last_answer_waiting_condition()))
     if outcome == BLOCKED:
-        return or_(record_match, and_(plain, not_live, _last_answer_blocked_condition()))
+        return or_(record_match, and_(settled, _last_answer_blocked_condition()))
+    if outcome == FAILED:
+        return or_(record_match, and_(settled, _last_answer_failed_condition()))
     if outcome == SUCCESS:
         return or_(
             record_match,
-            and_(plain, not_live, ~_last_answer_failed_condition(), ~_last_answer_blocked_condition()),
+            and_(settled, ~_last_answer_failed_condition(), ~_last_answer_blocked_condition()),
         )
-    # Any other stored schedule status (skipped, waiting_for_approval) is matched by its record alone
+    # Any other stored schedule status (skipped) is matched by its record alone
     return record_match
 
 
@@ -167,11 +197,13 @@ def run_outcomes(session, conversation_ids, statuses_by_conversation) -> dict[in
 
 
 def _outcome_of_last_group(row) -> str:
-    """The chat rule for the last group: a guardrail block is Blocked, a failure is Failed, else Success."""
+    """The chat rule for the last group: a pause is Waiting, a guardrail block Blocked, a failure Failed, else Success."""
     if row is None:
         return SUCCESS
     _conv_id, meta, failed_call = row
     meta = meta or {}
+    if _has_pending_pause(meta):
+        return WAITING
     if meta.get('input_guardrail') is not None:
         return BLOCKED
     if failed_call or meta.get('is_error') is True:
