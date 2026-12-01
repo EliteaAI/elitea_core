@@ -75,6 +75,7 @@ _META_ALLOWLIST = frozenset({
     'internal_tools',
     'step_limit',
     'icon_meta',
+    'notes',
 })
 
 
@@ -1107,15 +1108,20 @@ def _collect_pipeline_graph(project_id: int, version_dicts: List[dict]) -> dict:
         version = _load_version_with_tools(session, target_id)
         if version is None:
             return None
-        return target_id, version.to_dict(), getattr(version.application, 'name', None)
+        application = version.application
+        return (
+            target_id, version.to_dict(),
+            getattr(application, 'name', None), getattr(application, 'description', None),
+        )
 
-    def build(session, target_id: int, version_dict: dict, app_name: str, depth: int) -> str:
+    def build(session, target_id: int, version_dict: dict, app_name: str, app_description: str, depth: int) -> str:
         if target_id in keys:
             return keys[target_id]
         key = f'n{len(keys) + 1}'
         keys[target_id] = key
         node = {
             'key': key, 'name': app_name or version_dict.get('name') or key,
+            'description': app_description or '',
             'version': version_dict, 'tools': [], 'links': [],
         }
         raw_nodes.append(node)
@@ -1128,7 +1134,7 @@ def _collect_pipeline_graph(project_id: int, version_dicts: List[dict]) -> dict:
             loaded = load(session, tool)
             if loaded is None:
                 continue
-            child_key = build(session, *loaded[:2], loaded[2], depth + 1)
+            child_key = build(session, *loaded, depth + 1)
             node['links'].append({'key': child_key, 'variables': (tool.get('settings') or {}).get('variables') or []})
         return key
 
@@ -1140,7 +1146,7 @@ def _collect_pipeline_graph(project_id: int, version_dicts: List[dict]) -> dict:
             loaded = load(session, tool)
             if loaded is None or loaded[1].get('agent_type') != AgentTypes.pipeline.value:
                 continue
-            key = build(session, loaded[0], loaded[1], loaded[2], 1)
+            key = build(session, *loaded, 1)
             attached.append({'key': key, 'variables': (tool.get('settings') or {}).get('variables') or []})
     return {'attached': attached, 'nodes': raw_nodes}
 
@@ -1152,6 +1158,7 @@ def _snapshot_fork_pipelines(tools: List[dict], project_id: int, user_id: int) -
         nodes.append({
             'key': node['key'],
             'name': node['name'],
+            'description': node.get('description') or '',
             'agent_type': node['version'].get('agent_type'),
             'version': _pipeline_node_content(node['version']),
             'toolkits': _snapshot_fork_toolkits(node['tools'], project_id, user_id),
