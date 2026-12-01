@@ -14,6 +14,9 @@ from ...utils.conversation_utils import create_conversation, get_conversation_de
 from ...utils.skill_participant_utils import SkillParticipantError, validate_skill_participants
 from ...utils.constants import PROMPT_LIB_MODE
 
+# Admins and editors only; viewers hold the Analytics permission but not this one (#7784)
+COMPLEXITY_VIEW_PERMISSION = 'models.monitoring.complexity.view'
+
 
 class PromptLibAPI(api_tools.APIModeHandler):
     @register_openapi(
@@ -105,6 +108,12 @@ class PromptLibAPI(api_tools.APIModeHandler):
         except ValidationError as e:
             first = e.errors()[0]
             return {'code': 'invalid_input', 'error': f"{first['loc'][0]} is not a valid value", 'field': first['loc'][0]}, 400
+
+        if run_filters.complexity and COMPLEXITY_VIEW_PERMISSION not in auth.resolve_permissions(
+                mode=c.DEFAULT_MODE, project_id=project_id):
+            # Which runs are High or Extreme is complexity data (#7784): denied like the usage analytics, never
+            # ignored, because an ignored filter would answer every run as a match
+            return {'error': 'Permission denied.'}, 403
 
         entity_project_id = request.args.get('entity_meta_project_id', type=int)
         if run_filters.complexity and (entity_meta_id is None or entity_project_id is None):
