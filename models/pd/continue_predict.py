@@ -1,7 +1,7 @@
 from uuid import UUID
 from typing import Optional, List, Dict, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, conint, model_validator
+from pydantic import BaseModel, ConfigDict, Field, conint, field_validator, model_validator
 
 
 class ContinuePredictPayload(BaseModel):
@@ -20,7 +20,8 @@ class ContinuePredictPayload(BaseModel):
         None, description="HITL decision. Required when hitl_resume is true. apply / cancel answer an Elitea Builder "
                           "Changes card (#7383); created / cancel answer a credential form (#7228).")
     hitl_value: Optional[str | Dict[str, Any]] = Field(
-        None, description="Edited text for 'edit', the user's note for 'block_with_comment', the answers object for a clarifying-question 'answer', or {reference_id} for a credential form's 'created'.")
+        None, validate_default=True,
+        description="Edited text for 'edit', the user's note for 'block_with_comment', the answers object for a clarifying-question 'answer', or {reference_id} for a credential form's 'created'.")
     hitl_decisions: Optional[List[Dict[str, Any]]] = Field(
         None, description="Per-child HITL decisions for a parallel sub-agent resume.")
     approve_all: bool = Field(
@@ -69,13 +70,17 @@ class ContinuePredictPayload(BaseModel):
             raise ValueError("approve_all is valid only with hitl_resume and hitl_action approve")
         return self
 
-    @model_validator(mode='after')
-    def require_hitl_value_for_text_actions(self):
+    @field_validator('hitl_value')
+    @classmethod
+    def require_hitl_value_for_text_actions(cls, value, info):
         # 'edit' needs the replacement text; 'block_with_comment' needs the note.
         # Without this the resume proceeds silently on a downstream fallback.
-        if self.hitl_action in ("edit", "block_with_comment") and not self.hitl_value:
-            raise ValueError(f"hitl_value is required when hitl_action is '{self.hitl_action}'")
-        return self
+        # A field validator puts "hitl_value" in the error `loc`, so the client sees which field to fix.
+        # `hitl_action` is declared first; an invalid action is absent from `info.data`.
+        action = info.data.get("hitl_action")
+        if action in ("edit", "block_with_comment") and not value:
+            raise ValueError(f"hitl_value is required when hitl_action is '{action}'")
+        return value
 
 
 class CredentialFormValue(BaseModel):

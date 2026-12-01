@@ -10,6 +10,7 @@ Run via:
 """
 import ast
 import builtins
+import json
 import pathlib
 import sys
 import types
@@ -293,9 +294,8 @@ def test_el_7011_r2_1_a_refused_later_guard_leaves_the_run_waiting():
     assert body.index('if expired_child:') < parent_apply < body.index('Conversation.uuid == parsed.conversation_uuid')
 
 
-@pytest.fixture
-def post(monkeypatch):
-    """`PromptLibAPI.post` on stubbed plugin modules; set `rpc.result` to what the RPC returns."""
+def _load_post(monkeypatch, rpc, payload, request, conversation_uuid='c-1'):
+    """`PromptLibAPI.post` on stubbed plugin modules, with `payload` as the request model."""
     def decorator(*_, **__):
         return lambda func: func
 
@@ -306,15 +306,8 @@ def post(monkeypatch):
     tools.db = types.SimpleNamespace()
     tools.config = types.SimpleNamespace(ADMINISTRATION_MODE='administration', DEFAULT_MODE='default')
     tools.register_openapi = decorator
-    rpc = types.SimpleNamespace(result=None, approve_all=False, sent=[])
-    payload = types.SimpleNamespace(model_validate=lambda raw: types.SimpleNamespace(
-        conversation_uuid='c-1', message_id='m-1', mcp_auth_resume=False, hitl_resume=True,
-        hitl_action='approve', hitl_value=None, hitl_decisions=None, mcp_auth_action=None,
-        approve_all=rpc.approve_all,
-        mcp_auth_decisions=None, authorization_request_id=None, user_input=None, thread_id=None,
-        await_task_timeout=-1))
     stubs = {
-        'flask': types.SimpleNamespace(request=types.SimpleNamespace(json={})),
+        'flask': types.SimpleNamespace(request=request),
         'tools': tools,
         'pylon.core.tools': types.SimpleNamespace(log=types.SimpleNamespace(error=print)),
         'plugins.elitea_core.models.conversation': types.SimpleNamespace(Conversation=None),
@@ -341,7 +334,100 @@ def post(monkeypatch):
     handler = module.PromptLibAPI()
     handler.module = types.SimpleNamespace(
         chat_continue_predict_sio=lambda **kwargs: (rpc.sent.append(kwargs), rpc.result)[1])
-    return rpc, lambda: handler.post(PROJECT_ID, 'c-1')
+    return lambda: handler.post(PROJECT_ID, conversation_uuid)
+
+
+@pytest.fixture
+def post(monkeypatch):
+    """`PromptLibAPI.post` on stubbed plugin modules; set `rpc.result` to what the RPC returns."""
+    rpc = types.SimpleNamespace(result=None, approve_all=False, sent=[])
+    payload = types.SimpleNamespace(model_validate=lambda raw: types.SimpleNamespace(
+        conversation_uuid='c-1', message_id='m-1', mcp_auth_resume=False, hitl_resume=True,
+        hitl_action='approve', hitl_value=None, hitl_decisions=None, mcp_auth_action=None,
+        approve_all=rpc.approve_all,
+        mcp_auth_decisions=None, authorization_request_id=None, user_input=None, thread_id=None,
+        await_task_timeout=-1))
+    return rpc, _load_post(monkeypatch, rpc, payload, types.SimpleNamespace(json={}))
+
+
+@pytest.fixture
+def post_real_model(monkeypatch):
+    """`PromptLibAPI.post` with the real request model; the test sets `request.json` and `rpc.result`."""
+    model = load_module_with_stubs(
+        PLUGIN_ROOT / 'models' / 'pd' / 'continue_predict.py', 'plugins.elitea_core.models.pd.continue_predict_real')
+    rpc = types.SimpleNamespace(result={'error': 'rpc must not run', 'status': 500}, sent=[])
+    request = types.SimpleNamespace(json=None)
+    return rpc, request, _load_post(
+        monkeypatch, rpc, model.ContinuePredictPayload, request, '550e8400-e29b-41d4-a716-446655440000')
+
+
+RESUME_BODY = {'message_id': 'a1b2c3d4-e29b-41d4-a716-446655440000', 'hitl_resume': True, 'await_task_timeout': -1}
+
+
+@pytest.mark.parametrize('value', [{}, {'hitl_value': ''}], ids=['missing', 'empty'])
+@pytest.mark.parametrize('action', ['edit', 'block_with_comment'])
+def test_rest_answers_400_naming_hitl_value_when_a_text_action_has_no_value(post_real_model, action, value):
+    rpc, request, call = post_real_model
+    request.json = {**RESUME_BODY, 'hitl_action': action, **value}
+
+    body, status = call()
+
+    assert status == 400
+    assert json.loads(json.dumps(body)) == {'detail': 'Validation failed', 'errors': [{
+        'type': 'value_error', 'loc': ['hitl_value'],
+        'msg': f"Value error, hitl_value is required when hitl_action is '{action}'"}]}
+    assert rpc.sent == []
+
+
+@pytest.mark.parametrize('values', [
+    {'hitl_action': 'approve', 'await_task_timeout': 301},
+    {'hitl_action': 'approve', 'mcp_auth_resume': True},
+    {'hitl_resume': True},
+    {'hitl_resume': False, 'mcp_auth_resume': True},
+    {'hitl_action': 'reject', 'approve_all': True},
+], ids=['timeout-over-cap', 'both-resumes', 'resume-without-action', 'sign-in-without-action', 'approve-all-with-reject'])
+def test_rest_answers_a_json_400_for_every_model_rule(post_real_model, values):
+    rpc, request, call = post_real_model
+    request.json = {**RESUME_BODY, **values}
+
+    body, status = call()
+
+    assert status == 400
+    assert json.loads(json.dumps(body))['detail'] == 'Validation failed'
+    assert all(set(error) == {'type', 'loc', 'msg'} for error in body['errors'])
+    assert rpc.sent == []
+
+
+@pytest.mark.parametrize('raw', [None, [1], 'text', 5], ids=['null', 'list', 'string', 'number'])
+def test_rest_answers_400_for_a_body_that_is_not_an_object(post_real_model, raw):
+    rpc, request, call = post_real_model
+    request.json = raw
+
+    body, status = call()
+
+    assert status == 400
+    assert [error['loc'] for error in json.loads(json.dumps(body))['errors']] == [['message_id']]
+    assert rpc.sent == []
+
+
+def test_rest_passes_the_403_of_a_non_decider_when_the_value_is_given(post_real_model):
+    rpc, request, call = post_real_model
+    request.json = {**RESUME_BODY, 'hitl_action': 'block_with_comment', 'hitl_value': 'no'}
+    rpc.result = {'error': REFUSED_TEXT, 'status': 403}
+
+    assert call() == ({'error': REFUSED_TEXT}, 403)
+    assert rpc.sent[0]['data']['hitl_value'] == 'no'
+
+
+@pytest.mark.parametrize('action', ['approve', 'reject'])
+def test_rest_sends_approve_and_reject_without_a_value_to_the_decision(post_real_model, action):
+    rpc, request, call = post_real_model
+    request.json = {**RESUME_BODY, 'hitl_action': action}
+    rpc.result = {'stopped': True}
+
+    assert call() == ({'stopped': True}, 200)
+    assert rpc.sent[0]['data']['hitl_action'] == action
+    assert rpc.sent[0]['data']['hitl_value'] is None
 
 
 @pytest.mark.parametrize('status', [400, 403, 409])
