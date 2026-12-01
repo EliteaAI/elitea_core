@@ -1,7 +1,14 @@
+from typing import Any, Dict, List, Literal, Optional
 from uuid import UUID
-from typing import Optional, List, Dict, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, conint, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    conint,
+    field_validator,
+    model_validator,
+)
 
 
 class ContinuePredictPayload(BaseModel):
