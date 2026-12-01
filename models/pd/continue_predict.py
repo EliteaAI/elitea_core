@@ -1,7 +1,14 @@
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, conint, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    conint,
+    field_validator,
+    model_validator,
+)
 
 
 class ContinuePredictPayload(BaseModel):
@@ -15,14 +22,13 @@ class ContinuePredictPayload(BaseModel):
         ..., description="UUID of the paused response message to resume (from the HITL interrupt).")
     hitl_resume: bool = Field(
         True, description="Whether this request resumes a HITL interrupt.")
-    hitl_action: Optional[Literal["approve", "reject", "edit", "block_with_comment", "answer", "apply", "cancel",
-                                  "created"]] = Field(
+    hitl_action: Literal["approve", "reject", "edit", "block_with_comment", "answer", "apply", "cancel", "created"] | None = Field(
         None, description="HITL decision. Required when hitl_resume is true. apply / cancel answer an Elitea Builder "
                           "Changes card (#7383); created / cancel answer a credential form (#7228).")
-    hitl_value: Optional[str | Dict[str, Any]] = Field(
+    hitl_value: str | dict[str, Any] | None = Field(
         None, validate_default=True,
         description="Edited text for 'edit', the user's note for 'block_with_comment', the answers object for a clarifying-question 'answer', or {reference_id} for a credential form's 'created'.")
-    hitl_decisions: Optional[List[Dict[str, Any]]] = Field(
+    hitl_decisions: list[dict[str, Any]] | None = Field(
         None, description="Per-child HITL decisions for a parallel sub-agent resume.")
     approve_all: bool = Field(
         False, description="Only for a scheduled run: with hitl_action approve, the run asks no more "
@@ -30,15 +36,15 @@ class ContinuePredictPayload(BaseModel):
                            "and only while the project allows Run without asking.")
     mcp_auth_resume: bool = Field(
         False, description="Whether this request resumes a durable Toolkit authorization interrupt.")
-    mcp_auth_action: Optional[Literal["authorize", "skip"]] = Field(
+    mcp_auth_action: Literal["authorize", "skip"] | None = Field(
         None, description="Toolkit authorization decision. Required when mcp_auth_resume is true.")
-    mcp_auth_decisions: Optional[List[Dict[str, Any]]] = Field(
+    mcp_auth_decisions: list[dict[str, Any]] | None = Field(
         None, description="Per-request Toolkit authorization decisions for a durable child resume.")
-    authorization_request_id: Optional[str] = Field(
+    authorization_request_id: str | None = Field(
         None, description="Exact durable Toolkit authorization request being resolved.")
-    user_input: Optional[str] = Field(
+    user_input: str | None = Field(
         None, description="Optional input to use instead of the default 'continue'.")
-    thread_id: Optional[str] = Field(
+    thread_id: str | None = Field(
         None, description="Explicit thread id; falls back to the paused message's meta when omitted.")
     await_task_timeout: conint(ge=-1, le=300) = 30  # type: ignore
 
