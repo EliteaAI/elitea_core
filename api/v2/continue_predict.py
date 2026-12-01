@@ -67,12 +67,20 @@ class PromptLibAPI(api_tools.APIModeHandler):
     )
     @api_tools.endpoint_metrics
     def post(self, project_id: int, conversation_uuid: str):
-        raw = dict(request.json)
+        body = request.json
+        # A body that is not a JSON object is read as empty, so the model answers 400 for the missing fields.
+        raw = dict(body) if isinstance(body, dict) else {}
         raw['conversation_uuid'] = conversation_uuid
         try:
             parsed = ContinuePredictPayload.model_validate(raw)
         except ValidationError as e:
-            return {"detail": "Validation failed", "errors": e.errors()}, 400
+            # Drop `ctx`: it holds the ValueError, which is not JSON serializable.
+            # Drop `input`: the reply must not echo the request.
+            # Drop `url`: the client does not need it.
+            return {
+                "detail": "Validation failed",
+                "errors": e.errors(include_url=False, include_context=False, include_input=False),
+            }, 400
 
         data = {
             "project_id": project_id,

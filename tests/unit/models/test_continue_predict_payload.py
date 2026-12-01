@@ -51,17 +51,35 @@ class TestContinuePredictPayload:
         assert payload_model.model_validate(_base(hitl_action=action)).hitl_action == action
 
     @pytest.mark.parametrize("action", ["edit", "block_with_comment"])
-    def test_text_actions_require_value(self, payload_model, action):
-        # without hitl_value -> rejected
-        with pytest.raises(ValidationError):
-            payload_model.model_validate(_base(hitl_action=action))
-        # with hitl_value -> ok
+    @pytest.mark.parametrize(
+        "missing", [{}, {"hitl_value": ""}, {"hitl_value": None}], ids=["missing", "empty", "null"])
+    def test_text_actions_require_value_and_name_the_field(self, payload_model, action, missing):
+        # without hitl_value (missing, empty or null) -> rejected, and the error names the field
+        with pytest.raises(ValidationError) as caught:
+            payload_model.model_validate(_base(hitl_action=action, **missing))
+        errors = caught.value.errors(include_url=False, include_context=False, include_input=False)
+        assert errors == [{
+            "type": "value_error", "loc": ("hitl_value",),
+            "msg": f"Value error, hitl_value is required when hitl_action is '{action}'"}]
+
+    @pytest.mark.parametrize("action", ["edit", "block_with_comment"])
+    def test_text_actions_accept_a_value(self, payload_model, action):
         m = payload_model.model_validate(_base(hitl_action=action, hitl_value="some text"))
         assert m.hitl_value == "some text"
 
     def test_invalid_action_rejected(self, payload_model):
         with pytest.raises(ValidationError):
             payload_model.model_validate(_base(hitl_action="foo"))
+
+    def test_an_invalid_action_reports_only_the_action_field(self, payload_model):
+        with pytest.raises(ValidationError) as caught:
+            payload_model.model_validate(_base(hitl_action="foo"))
+        assert [error["loc"] for error in caught.value.errors()] == [("hitl_action",)]
+
+    @pytest.mark.parametrize("value", [{"answers": {}}, {"reference_id": "x"}, "text"])
+    def test_other_actions_take_any_value_or_none(self, payload_model, value):
+        assert payload_model.model_validate(_base(hitl_action="answer", hitl_value=value)).hitl_value == value
+        assert payload_model.model_validate(_base(hitl_action="answer")).hitl_value is None
 
     def test_hitl_action_required_when_resuming(self, payload_model):
         with pytest.raises(ValidationError):
