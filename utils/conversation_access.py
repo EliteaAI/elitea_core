@@ -132,6 +132,34 @@ def check_post_access(project_id: int, conversation, user_id: int):
     return NOT_FOUND
 
 
+RUN_DECISION_REFUSED = ({'error': 'Only the user who started this run can approve or reject it'}, 403)
+
+
+def check_continue_access(project_id: int, conversation, paused_group, user_id: int, deciding: bool):
+    """May the caller continue this paused answer (#7808)? None when yes, else the ``(error, status)`` to refuse.
+
+    The resumed run acts as the user it started as and uses their credentials, so:
+    - the paused answer must belong to the conversation the request names;
+    - the caller must be able to post to the conversation (author, participant, or a public chat), as for a new
+      message (``check_post_access``); a chat the caller cannot see answers "not found";
+    - a run without a schedule record (an API, MCP or skill run: one participant, no ``schedule_run_id``) is
+      decided only by the user who started it. A project admin reads every run (#6927) but must not act as its
+      caller. A schedule run keeps its own owner rule (``_check_schedule_decision``), checked before this.
+
+    ``deciding``: the request answers a HITL card or a sign-in pause; a plain "continue" keeps the post rule.
+    """
+    if conversation is None or paused_group is None or paused_group.conversation_id != conversation.id:
+        return NOT_FOUND
+    denied = check_post_access(project_id, conversation, user_id)
+    if denied:
+        return denied
+    meta = conversation.meta or {}
+    if deciding and is_run_conversation(meta) and meta.get('schedule_run_id') is None \
+            and conversation.author_id != user_id:
+        return RUN_DECISION_REFUSED
+    return None
+
+
 def check_owner(conversation, user_id: int, project_id: int | None = None):
     # Deleting the chat and filing it in a folder stay with the owner (#7757)
     if conversation.author_id == user_id:

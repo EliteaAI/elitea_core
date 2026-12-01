@@ -740,6 +740,8 @@ def _continue_predict(schedule_meta, events, allowed=True, **request):
         'token_limit_continuation': False, **request})
     owner = types.SimpleNamespace(
         is_chat_run_stopped=lambda _id: False, _continue_child_resume=lambda *_, **__: None,
+        # #7808 access is covered by test_7808_continue_access; the caller here may continue the chat
+        _continue_access_refusal=lambda *_: None,
         _offer_supervised_decision=lambda *_: None, finalize_timed_out_response=lambda *_, **__: None,
         context=types.SimpleNamespace(sio=MagicMock(), rpc_manager=types.SimpleNamespace(call=calls)))
     namespace = {name: MagicMock() for name in used}
