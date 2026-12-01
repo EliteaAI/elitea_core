@@ -1,6 +1,7 @@
 
 from pylon.core.tools import web, log
 from tools import db, serialize, rpc_tools
+from sqlalchemy.orm import noload
 from sqlalchemy.orm.attributes import flag_modified
 
 from ..models.participants import Participant
@@ -331,7 +332,9 @@ class Event:
         # log.debug(f'chat_message_stream_partial_save {payload=}')
 
         with db.get_session(payload['response_metadata']['chat_project_id']) as session:
-            msg_group: ConversationMessageGroup = session.query(ConversationMessageGroup).filter(
+            msg_group: ConversationMessageGroup = session.query(ConversationMessageGroup).options(
+                noload(ConversationMessageGroup.sent_to),
+            ).filter(
                 ConversationMessageGroup.uuid == payload['message_id']
             ).with_for_update(of=ConversationMessageGroup).first()
             if msg_group:
@@ -349,7 +352,6 @@ class Event:
                 flag_modified(msg_group, 'meta')
                 session.add(msg_group)
                 session.commit()
-                session.refresh(msg_group)
 
     @web.event('applications_predict_task_id')
     def applications_predict_task_id(self, context, event, payload):

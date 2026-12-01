@@ -176,6 +176,10 @@ def update_message_group_meta(
 
     msg_group.meta = new_meta
 
+    # Partial saves without context_info change nothing on the conversation; skip its lazy load.
+    if partial and not response_meta.get('context_info'):
+        return msg_group
+
     # Update conversation meta with context analytics
     conversation = msg_group.conversation
     if conversation:
