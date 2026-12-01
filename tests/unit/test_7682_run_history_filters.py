@@ -5,6 +5,9 @@ rule in utils/run_outcome.py (AC-24, AC-25). The model is loaded from source; no
 """
 import importlib.util
 import pathlib
+import sys
+import types
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -86,26 +89,76 @@ def test_twenty_values_are_allowed(schedule_list):
 
 # --- AC-24 / AC-25: the derived run outcome rule, as a plain function ----------------------------------------
 
-def _derive(has_record_status, is_running, last_answer_failed):
+def _derive(has_record_status, is_running, last_answer_failed, waiting=False):
     """The rule in utils/run_outcome.py, restated without SQL so it can be checked in isolation."""
     if has_record_status is not None:
         return has_record_status
     if is_running:
         return 'running'
+    if waiting:  # #7814: a pause nobody answered yet
+        return 'waiting_for_approval'
     if last_answer_failed:
         return 'failed'
     return 'success'
 
 
-@pytest.mark.parametrize(('record', 'running', 'failed', 'expected'), [
-    ('skipped', False, False, 'skipped'),   # a schedule record wins over the chat rules
-    ('failed', True, False, 'failed'),      # even while a record says failed, a live task does not override it
-    (None, True, True, 'running'),          # a live task beats a failed earlier answer
-    (None, False, True, 'failed'),          # the last answer has a failed tool call
-    (None, False, False, 'success'),        # a normal chat run, and a stopped one (AC-24a)
+@pytest.mark.parametrize(('record', 'running', 'failed', 'waiting', 'expected'), [
+    ('skipped', False, False, False, 'skipped'),   # a schedule record wins over the chat rules
+    ('failed', True, False, False, 'failed'),      # even while a record says failed, a live task does not override it
+    (None, True, True, False, 'running'),          # a live task beats a failed earlier answer
+    (None, True, False, True, 'running'),          # a resumed run streams again: running, not waiting
+    (None, False, True, True, 'waiting_for_approval'),  # a pause after a failed call still waits on a person
+    (None, False, True, False, 'failed'),          # the last answer has a failed tool call
+    (None, False, False, False, 'success'),        # a normal chat run, and a stopped one (AC-24a)
 ])
-def test_the_outcome_rule_order(record, running, failed, expected):
-    assert _derive(record, running, failed) == expected
+def test_the_outcome_rule_order(record, running, failed, waiting, expected):
+    assert _derive(record, running, failed, waiting) == expected
+
+
+@pytest.fixture(scope='module')
+def outcome_module():
+    """utils/run_outcome.py with its model imports faked: only the pure display rule is exercised."""
+    import importlib.util
+    package = 'run_outcome_7814_unit'
+    saved = {k: sys.modules.get(k) for k in [package, f'{package}.utils', f'{package}.models']}
+    for name in (package, f'{package}.utils', f'{package}.models'):
+        mod = types.ModuleType(name)
+        mod.__path__ = []
+        sys.modules[name] = mod
+    fakes = {
+        'models.conversation': {'Conversation': MagicMock()},
+        'models.entity_schedule': {'EntityScheduleRun': MagicMock()},
+        'models.message_group': {'ConversationMessageGroup': MagicMock()},
+        'models.message_trace_step': {'MessageTraceStep': MagicMock()},
+        'utils.running_conversations': {'is_live_run': MagicMock()},
+    }
+    for name, attrs in fakes.items():
+        mod = types.ModuleType(f'{package}.{name}')
+        vars(mod).update(attrs)
+        sys.modules[f'{package}.{name}'] = mod
+    spec = importlib.util.spec_from_file_location(f'{package}.utils.run_outcome', PLUGIN_ROOT / 'utils' / 'run_outcome.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    yield module
+    for name in list(sys.modules):
+        if name.startswith(package):
+            sys.modules.pop(name, None)
+    sys.modules.update({k: v for k, v in saved.items() if v is not None})
+
+
+@pytest.mark.parametrize(('meta', 'expected'), [
+    ({'hitl_interrupt': {'tool_name': 'create_file'}}, 'waiting_for_approval'),
+    ({'hitl_interrupts': [{'interrupt_id': 'a'}]}, 'waiting_for_approval'),
+    ({'authorization_requests': [{'id': 'x'}]}, 'waiting_for_approval'),
+    ({'hitl_interrupt': {'tool_name': 'x'}, 'is_error': True}, 'waiting_for_approval'),
+    ({'hitl_interrupts': [], 'authorization_requests': []}, 'success'),
+    ({'hitl_interrupt': None}, 'success'),
+    ({'is_error': True}, 'failed'),
+    ({'input_guardrail': {'verdict': 'block'}}, 'blocked'),
+    ({}, 'success'),
+])
+def test_a_paused_last_answer_reads_waiting_in_the_display(outcome_module, meta, expected):
+    assert outcome_module._outcome_of_last_group((1, meta, False)) == expected
 
 
 # --- AC-24, AC-44: every row has a status; a blank tool name is never listed ------------------------------------
