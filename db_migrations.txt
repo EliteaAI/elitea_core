@@ -2,6 +2,18 @@
 # Try to make migrations safe to run multiple times (e.g. "IF NOT EXISTS")
 # When release tags are moved - comment with release version will be added
 
+# R-2.0.9 — Fork from Catalog keeps the description of nested pipelines and agents (EliteaAI/elitea_issues#7788)
+# Versions published before the fix hold no description for their nested pipelines and agents, so a fork of them creates
+# them empty. This reads the description back from the original entity named in the version's meta and fills only what
+# is missing; a deleted original (project, version, nested agent or pipeline) is skipped and reported.
+# NOTE: the values are the original's AS IT IS TODAY, not as published, and were not reviewed. Editor notes are
+# author-only and are never copied into a published version. Idempotent. Dry run first:
+Run admin task backfill_published_fork_metadata with param: dry_run
+Run admin task backfill_published_fork_metadata with param: dry_run=false
+# A large public project: do it in pages. Each run returns next_after_id; pass it as after_id until it is None:
+# Run admin task backfill_published_fork_metadata with param: dry_run=false;limit=200
+# Run admin task backfill_published_fork_metadata with param: dry_run=false;limit=200;after_id=<next_after_id>
+
 # R-2.0.9 — Keep chat runs going when switching chats (EL-7385)
 # End the response rows left "streaming" for over a day: sends that broke before their run started, and runs whose
 # task died without a stream end (dry run first):

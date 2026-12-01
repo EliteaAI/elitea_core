@@ -237,6 +237,8 @@ def modules():
         'plugins.elitea_core.utils.skill_frontmatter': {'FRONTMATTER_META_KEY': 'frontmatter'},
         'plugins.elitea_core.utils.skill_files': {'list_version_manifest': lambda *a: [], 'read_version_contents': lambda *a, **k: [],
                                                     'SkillFileContentUnavailableError': Exception,
+                                                    'SkillFileContentMissingError': type('SkillFileContentMissingError', (Exception,), {}),
+                                                    'SkillVersionExportMissingError': RuntimeError,
                                                     'SkillVersionExportUnavailableError': RuntimeError},
         'plugins.elitea_core.utils.skill_utils': {'attach_skill_to_public_copy': noop},
         'plugins.elitea_core.utils.conversation_starters_utils': {'get_max_conversation_starters': lambda: 4},
@@ -455,11 +457,12 @@ def _version(version_id, app_id, name, agent_type, tools, **extra):
     data = {
         'id': version_id, 'name': 'base', 'instructions': f'{name} instructions', 'agent_type': agent_type,
         'llm_settings': {'model_name': 'gpt-4o'}, 'variables': [{'name': 'topic', 'value': 'x', 'id': 5}],
-        'tags': [], 'meta': {'step_limit': 10, 'parent_entity_id': 3, 'internal_tools': []},
+        'tags': [],
+        'meta': {'step_limit': 10, 'parent_entity_id': 3, 'internal_tools': [], 'notes': f'EDITOR-ONLY {name} notes'},
         'tools': deepcopy(tools), 'pipeline_settings': {'nodes': [name]} if agent_type == 'pipeline' else {},
         **extra,
     }
-    app = types.SimpleNamespace(id=app_id, name=name)
+    app = types.SimpleNamespace(id=app_id, name=name, description=f'{name} description')
     return types.SimpleNamespace(to_dict=lambda: deepcopy(data), application=app, **data)
 
 
@@ -475,8 +478,8 @@ SOURCE_TOOLS = [_link(401, 41, 'P1'), _link(402, 42, 'A1')]  # A1 is also a plai
 @pytest.fixture
 def snapshot_meta(modules, monkeypatch):
     pu = modules.publish_utils
-    source = {'id': 79, 'name': 'base', 'instructions': 'Help.', 'meta': {'step_limit': 25},
-              'tools': deepcopy(SOURCE_TOOLS)}
+    source = {'id': 79, 'name': 'base', 'instructions': 'Help.',
+              'meta': {'step_limit': 25, 'notes': 'EDITOR-ONLY Release Helper notes'}, 'tools': deepcopy(SOURCE_TOOLS)}
     monkeypatch.setattr(pu, 'db', _sessions(_orm_version(source, _orm_application(10))))
     monkeypatch.setattr(pu, '_load_version_with_tools', lambda session, version_id, cache=None: VERSIONS.get(version_id))
     snapshot = pu.create_publish_snapshot(SOURCE_PROJECT_ID, 79, AUTHOR_ID)
@@ -676,3 +679,35 @@ def test_exporting_twice_gives_the_same_ids(modules, monkeypatch, snapshot_meta)
 
     assert [a['import_uuid'] for a in first['applications']] == [a['import_uuid'] for a in second['applications']]
     assert [t['import_uuid'] for t in first['toolkits']] == [t['import_uuid'] for t in second['toolkits']]
+
+
+# ---------------------------------------------------------------------------
+# Issue #7788 — a fork keeps the description of every forked agent and pipeline. Editor notes are author-only and
+# never reach the published version, so a fork has none.
+# ---------------------------------------------------------------------------
+
+def test_fork_keeps_the_description_of_every_pipeline_and_nested_agent(modules, monkeypatch, snapshot_meta):
+    payload = _fork(modules, monkeypatch, snapshot_meta)
+
+    descriptions = {app['name']: app['description'] for app in payload['applications']}
+
+    assert descriptions == {
+        'Release Helper': 'helps', 'P1': 'P1 description', 'A1': 'A1 description', 'P2': 'P2 description',
+    }
+
+
+def test_editor_notes_never_reach_the_published_version(modules, snapshot_meta):
+    # Editor notes are author-only: the published copy is visible in the Catalog, so it never holds them
+    assert 'notes' not in snapshot_meta
+    graph = snapshot_meta[modules.export_import.PUBLISHED_PIPELINES_META_KEY]
+    assert all('notes' not in node['version']['meta'] for node in graph['nodes'])
+    assert 'EDITOR-ONLY' not in json.dumps(snapshot_meta)
+
+
+def test_a_fork_has_no_editor_notes_on_any_forked_entity(modules, monkeypatch, snapshot_meta):
+    payload = _fork(modules, monkeypatch, snapshot_meta)
+
+    for app in payload['applications']:
+        assert 'notes' not in app['versions'][0]
+        assert 'notes' not in app['versions'][0]['meta']
+    assert 'EDITOR-ONLY' not in json.dumps(payload, default=str)
