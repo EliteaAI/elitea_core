@@ -636,3 +636,12 @@ Run admin task index_message_groups_by_conversation with param: project_id=all;d
 # Saving a project's consent keeps it in step; consents saved before it existed are indexed by the admin task.
 # Idempotent: safe to run multiple times.
 Run admin task reindex_eval_history_consents
+
+# EliteaAI/elitea_issues#7812: retention of recorded REST and MCP runs. The nightly schedule api_run_retention (03:23)
+# is created at boot and deletes runs older than Admin -> Features -> Run History -> Keep API and MCP Runs (days)
+# (default 30; 0 keeps them forever). It only finds runs where record_api_runs has been on. The index below keeps the
+# sweep from scanning the whole chat table; it builds CONCURRENTLY. Dry run first, then the real run. Idempotent.
+Run admin task index_api_run_retention with param: project_id=all
+Run admin task index_api_run_retention with param: project_id=all;dry_run=false
+# Optional, to see what the first nightly run will delete (changes nothing):
+Run admin task sweep_api_runs with param: project_id=all

@@ -654,6 +654,14 @@ class Module(module.ModuleModel):
                 group="R-2.0.9",
             )
             this.for_module("admin").module.register_admin_task(
+                "sweep_api_runs", self.sweep_api_runs,
+                group="R-2.0.9",
+            )
+            this.for_module("admin").module.register_admin_task(
+                "index_api_run_retention", self.index_api_run_retention,
+                group="R-2.0.9",
+            )
+            this.for_module("admin").module.register_admin_task(
                 "migrate_elitea_builder_keys", self.migrate_elitea_builder_keys,
                 group="R-2.0.9",
             )
@@ -1632,6 +1640,12 @@ class Module(module.ModuleModel):
             this.for_module("admin").module.unregister_admin_task(
                 "close_stuck_chat_runs", self.close_stuck_chat_runs
             )
+            this.for_module("admin").module.unregister_admin_task(
+                "sweep_api_runs", self.sweep_api_runs
+            )
+            this.for_module("admin").module.unregister_admin_task(
+                "index_api_run_retention", self.index_api_run_retention
+            )
         except Exception as e:
             log.exception("Failed to unregister admin tasks: %s", e)
 
@@ -1712,6 +1726,14 @@ class Module(module.ModuleModel):
                     'rpc_kwargs': {'idle_days': 30},
                     'name': 'skill_scratch_sweep',
                     'cron': '0 4 * * *',
+                    'active': True,
+                },
+                {
+                    # Deletes REST and MCP runs past Admin -> Features -> Run History retention (#7812)
+                    'rpc_func': 'elitea_core_sweep_api_runs',
+                    'rpc_kwargs': {},
+                    'name': 'api_run_retention',
+                    'cron': '23 3 * * *',
                     'active': True,
                 },
                 {
