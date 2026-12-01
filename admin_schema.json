@@ -1103,7 +1103,7 @@
     "record_api_runs": {
       "type": "boolean",
       "title": "Record API and MCP Runs",
-      "description": "Adds a Run History row for every agent and pipeline run started over the REST predict API or MCP, listed for the caller and for project admins (only the caller can open it). This setting applies to the whole environment. Each row stores the run's input (redacted by the input guardrail, first 4000 characters) and its answer as a private chat. Rows older than the retention below are deleted every night; with retention 0 they are kept until someone deletes them, and busy integrations such as CI jobs or polling MCP clients add many rows. When disabled, these runs are not recorded and the API and MCP Trigger Type filters show only runs recorded earlier.",
+      "description": "Adds a Run History row for every agent and pipeline run started over the REST predict API or MCP, listed for the caller and for project admins (only the caller can open it). This setting applies to the whole environment. Each row stores the run's input (redacted by the input guardrail, first 4000 characters) and its answer as a private chat. Rows are kept until someone deletes them unless the retention below is set, and busy integrations such as CI jobs or polling MCP clients add many rows. When disabled, these runs are not recorded and the API and MCP Trigger Type filters show only runs recorded earlier.",
       "path": "record_api_runs",
       "section": "run_history",
       "strict_type": true,
@@ -1113,10 +1113,10 @@
     "record_api_runs_retention_days": {
       "type": "integer",
       "title": "Keep API and MCP Runs (days)",
-      "description": "Recorded API and MCP runs older than this are deleted every night at 03:23. Kept: runs still in progress, runs with a working share link, and runs an unfinished history evaluation reads. Set 0 to keep them forever. Allowed range: 0–3650.",
+      "description": "Off (0) by default: runs are kept forever. Set a number of days to delete recorded API and MCP runs older than that every night at 03:23; the first night deletes every run already past it, and deleted runs can't be restored. This applies to runs recorded earlier even while recording is off. Kept: runs still in progress, runs with a working share link, and runs an unfinished history evaluation reads. Allowed range: 0–3650.",
       "path": "record_api_runs_retention_days",
       "section": "run_history",
-      "default": 30,
+      "default": 0,
       "minimum": 0,
       "maximum": 3650,
       "requires_restart": false,

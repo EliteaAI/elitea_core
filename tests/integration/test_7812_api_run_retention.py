@@ -225,18 +225,24 @@ def test_a_run_with_a_working_share_link_is_kept(world):
 
 
 def test_a_run_an_unfinished_history_evaluation_reads_is_kept(world):
-    pending = _row(world, days_old=60)
+    running = _row(world, days_old=60)
+    created = _row(world, days_old=60)
+    as_text = _row(world, days_old=60)
+    queued = _row(world, days_old=60)
     finished = _row(world, days_old=60)
+    errored = _row(world, days_old=60)
     with Session(world.engine) as session:
-        session.add(world.models.EvalRun(trigger_type='history', status='running', snapshot={
-            'cases': [{'source': {'conversation_id': pending, 'group_ids': [1]}}]}))
-        session.add(world.models.EvalRun(trigger_type='history', status='finished', snapshot={
-            'cases': [{'source': {'conversation_id': finished, 'group_ids': [2]}}]}))
+        for status, conversation_id in (('running', running), ('created', created), ('running', str(as_text)),
+                                        ('queued', queued), ('finished', finished), ('errored', errored)):
+            session.add(world.models.EvalRun(trigger_type='history', status=status, snapshot={
+                'cases': [{'source': {'conversation_id': conversation_id, 'group_ids': [1]}},
+                          {'source': {'conversation_id': 'not-an-id'}}, {'source': None}, 'broken']}))
         session.commit()
 
     _sweep(world)
 
-    assert _ids(world) == {pending}
+    # Only the runs whose eval has finished reading them go; a str id or an unknown status still protects
+    assert _ids(world) == {running, created, as_text, queued}
 
 
 def test_a_dry_run_counts_and_deletes_nothing(world):
@@ -284,8 +290,8 @@ def test_the_time_budget_stops_the_sweep_and_says_so(world):
 
 
 def test_a_row_the_delete_could_not_remove_is_not_retried_in_a_loop(world):
-    stuck = _row(world, days_old=31)
-    other = _row(world, days_old=32)
+    stuck = _row(world, days_old=31, thread_id='thread-kept')
+    other = _row(world, days_old=32, thread_id='thread-gone')
 
     def refuse_stuck(project_id, ids, time_budget):
         world.deleted_calls.append((project_id, list(ids)))
@@ -304,6 +310,10 @@ def test_a_row_the_delete_could_not_remove_is_not_retried_in_a_loop(world):
     assert other not in _ids(world)
     assert result['failed'] == 1
     assert len(world.deleted_calls) == 1  # the next batch has nothing new, so the project ends
+    # The kept run stays in Run History, so its LangGraph state stays too; only the deleted run's threads go
+    dropped = [thread for _, threads in world.dropped for thread in threads]
+    assert 'thread-gone' in dropped and 'thread-kept' not in dropped
+    assert len(dropped) == 2  # the deleted run's agent thread and its conversation uuid
 
 
 def test_one_failing_project_does_not_stop_the_others(world):
@@ -322,3 +332,70 @@ def test_one_failing_project_does_not_stop_the_others(world):
 
     assert result['failed_projects'] == [{'project_id': 1}] and failed == [1]
     assert result['deleted'] == 1
+
+
+def test_retention_is_off_unless_an_admin_sets_it(world):
+    assert world.retention.retention_days({}) == 0
+    assert world.retention.retention_days({'record_api_runs_retention_days': 30}) == 30
+    assert world.retention.retention_days({'record_api_runs_retention_days': None}) == 0
+
+
+class _FakeRedis:
+    def __init__(self):
+        self.values = {}
+
+    def set(self, key, value, nx=False, ex=None):
+        if nx and key in self.values:
+            return False
+        self.values[key] = value
+        return True
+
+    def eval(self, _script, _numkeys, key, token):
+        if self.values.get(key) == token:
+            del self.values[key]
+            return 1
+        return 0
+
+
+def test_the_lock_is_held_by_one_sweep_and_released_only_by_its_owner(world):
+    redis = _FakeRedis()
+    first = world.retention.acquire_lock(redis, 60)
+
+    assert first and world.retention.acquire_lock(redis, 60) is None
+    # A sweep that ran past the TTL: its lock expired and another sweep took it
+    redis.values[world.retention.LOCK_KEY] = 'next-sweep'
+    world.retention.release_lock(redis, first)
+    assert redis.values[world.retention.LOCK_KEY] == 'next-sweep'
+    world.retention.release_lock(redis, 'next-sweep')
+    assert world.retention.LOCK_KEY not in redis.values
+
+
+def test_the_index_is_built_before_the_first_delete_and_not_on_a_dry_run(world):
+    _row(world, days_old=31)
+    order = []
+    delete = world.delete
+
+    def tracked_delete(project_id, ids, time_budget):
+        order.append(('delete', project_id))
+        return delete(project_id, ids, time_budget)
+
+    common = dict(get_session=world.get_session, drop_checkpoints=world.drop,
+                  ensure_index=lambda pid: order.append(('index', pid)))
+    world.retention.sweep([2], 30, delete_conversations=tracked_delete, dry_run=True, **common)
+    assert order == []
+
+    world.retention.sweep([2], 30, delete_conversations=tracked_delete, **common)
+    assert order == [('index', 2), ('delete', 2)]
+
+
+def test_a_project_whose_index_cannot_be_built_is_skipped(world):
+    run = _row(world, days_old=31)
+
+    def broken(_pid):
+        raise RuntimeError('cannot build')
+
+    result = world.retention.sweep([2], 30, get_session=world.get_session, delete_conversations=world.delete,
+                                   drop_checkpoints=world.drop, ensure_index=broken)
+
+    assert result['failed_projects'] == [{'project_id': 2}]
+    assert run in _ids(world)
