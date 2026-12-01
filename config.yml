@@ -23,6 +23,9 @@ cancel_on_timeout: true
 # Record agent and pipeline runs started over REST predict or MCP in Run History (#7610).
 # Off by default: each run is a private chat, and chats are kept until someone deletes them
 record_api_runs: false
+# Recorded REST and MCP runs older than this many days are deleted every night (#7812). 0 (the default) keeps them
+# forever; turning it on deletes runs people already have, so an admin opts in on Admin -> Features -> Run History
+record_api_runs_retention_days: 0
 
 chat_history:
   # Replay recent turns' tool calls as compact tool_call/tool_result stubs so models don't fake tool success (#7460)

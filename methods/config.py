@@ -108,5 +108,8 @@ class Method:  # pylint: disable=E1101,R0903,W0201
         # filter options as not recorded
         #
         elitea_ui_config_data["record_api_runs"] = bool(self.descriptor.config.get("record_api_runs", False))
+        # Run History says how long these runs are kept; 0 keeps them forever
+        from ..utils.api_run_retention import retention_days  # pylint: disable=C0415
+        elitea_ui_config_data["record_api_runs_retention_days"] = retention_days(self.descriptor.config)
         #
         return elitea_ui_config_data
