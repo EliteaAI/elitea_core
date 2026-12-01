@@ -334,6 +334,23 @@ def test_linking_a_toolkit_returns_the_agent_chip(builder, calls):
     assert result['chip'] == {'type': 'agent', 'id': 1, 'version_id': 10, 'name': 'Daily Summary'}
 
 
+def test_adding_a_sub_agent_returns_the_parent_agent_chip(builder, calls):
+    """#7831: application_relation has no entity_type; the chip still names the parent so its editor reloads."""
+    tools = [{'value': 'patch_elitea_core_application_relation', 'method': 'PATCH',
+              'path': '/api/v2/elitea_core/application_relation/{mode}/{project_id}/{application_id}/{version_id}',
+              'args_schema': {'type': 'object', 'properties': {
+                  'project_id': {'type': 'integer'}, 'application_id': {'type': 'integer'},
+                  'version_id': {'type': 'integer'}, 'entity_id': {'type': 'integer'},
+                  'entity_version_id': {'type': 'integer'}, 'has_relation': {'type': 'boolean'}}}}]
+    service = builder.service.BuilderService(project_id=PID, user_id=5, call=calls, store=builder.service.MemoryStore(),
+                                             catalog=builder.catalog.Catalog(tools), can_write=True)
+    proposal = service.propose('operation', 'call', {'application_id': 3, 'version_id': 30, 'entity_id': 1,
+                                                     'entity_version_id': 10, 'has_relation': True},
+                               entity_id='patch_elitea_core_application_relation')
+    result = service.apply(proposal['changeset_id'])
+    assert result['chip'] == {'type': 'agent', 'id': 1, 'version_id': 10, 'name': 'Daily Summary'}
+
+
 def test_linking_with_a_version_id_as_the_agent_id_is_refused(builder, calls):
     """E2E: the model sent the version id (819) as entity_id; the link would have gone to no agent."""
     tools = [{'value': 'patch_elitea_core_tool', 'method': 'PATCH', 'path': '/api/v2/elitea_core/tool/{mode}/{project_id}/{tool_id}',
