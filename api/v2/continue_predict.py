@@ -76,7 +76,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
         except ValidationError as e:
             # Drop `ctx`: it holds the ValueError, which is not JSON serializable.
             # Drop `input`: the reply must not echo the request.
-            # Drop `url`: it is noise.
+            # Drop `url`: the client does not need it.
             return {
                 "detail": "Validation failed",
                 "errors": e.errors(include_url=False, include_context=False, include_input=False),
