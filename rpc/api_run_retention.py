@@ -23,6 +23,16 @@ def drop_checkpoints(project_id: int, thread_ids: list) -> None:
         log.exception('api run retention: checkpoints of project %s not dropped', project_id)
 
 
+def ensure_retention_index(project_id: int) -> None:
+    """Build the sweep's partial index in the project if it is missing; CONCURRENTLY, so writes are not locked."""
+    from ..utils.api_run_retention import RETENTION_INDEX_CREATE, RETENTION_INDEX_NAME  # pylint: disable=C0415
+    from ..utils.message_group_index import ConcurrentIndex, run_concurrent_index  # pylint: disable=C0415
+    index = ConcurrentIndex(RETENTION_INDEX_NAME, RETENTION_INDEX_CREATE, 'api run retention index')
+    result = run_concurrent_index(index, [project_id], dry_run=False)
+    if result['failed']:
+        raise RuntimeError(f'api run retention index not built in project {project_id}')
+
+
 def run_sweep(module, project_ids, days: int, *, dry_run: bool = False,
               time_budget: int = SWEEP_TIME_BUDGET_SECONDS) -> dict:
     """One sweep under the cross-worker lock; returns its summary, or ``{'skipped': ...}`` when another one runs."""
@@ -31,19 +41,23 @@ def run_sweep(module, project_ids, days: int, *, dry_run: bool = False,
         redis = module.get_redis_client()
     except Exception:  # pylint: disable=W0703 -- without Redis the sweep runs unlocked
         log.warning('api run retention: no Redis client, sweeping without the lock')
-    if not dry_run and not acquire_lock(redis, time_budget + 300):
-        return {'skipped': 'another sweep is running'}
+    token = None
+    if not dry_run:
+        token = acquire_lock(redis, time_budget + 300)
+        if token is None:
+            return {'skipped': 'another sweep is running'}
     try:
         return sweep(
             project_ids, days, get_session=db.get_session,
             delete_conversations=lambda pid, ids, left: module.delete_conversations_rpc(
                 project_id=pid, conversation_ids=ids, time_budget=left),
             drop_checkpoints=drop_checkpoints, dry_run=dry_run, time_budget=time_budget,
+            ensure_index=ensure_retention_index,
             on_error=lambda pid: log.exception('api run retention: project %s failed', pid),
         )
     finally:
-        if not dry_run:
-            release_lock(redis)
+        if token:
+            release_lock(redis, token)
 
 
 class RPC:

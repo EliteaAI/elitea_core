@@ -896,18 +896,36 @@ class Method:  # pylint: disable=E1101,R0903,W0201
             log.exception("sweep_api_runs: failed to list projects")
             return {"error": "failed to list projects"}
 
-        result = run_sweep(self, project_ids, days, dry_run=dry_run_flag(param))
-        for failed in result.get("failed_projects", []):
-            log.error("sweep_api_runs: project %s failed", failed["project_id"])
-        log.info("sweep_api_runs: %s", result)
-        return result
+        dry_run = dry_run_flag(param)
+        if dry_run:  # a count only; quick, so the result comes back with the task
+            result = run_sweep(self, project_ids, days, dry_run=True)
+            log.info("sweep_api_runs: %s", result)
+            return result
+
+        # A real sweep can take up to its 20 minute budget: run it off the task, under the same lock as the nightly
+        # one, so a retried start finds the lock and is refused instead of running a second sweep
+        from threading import Thread  # pylint: disable=C0415
+
+        def _run():
+            try:
+                result = run_sweep(self, project_ids, days)
+                for failed in result.get("failed_projects", []):
+                    log.error("sweep_api_runs: project %s failed", failed["project_id"])
+                log.info("sweep_api_runs: %s", result)
+            except Exception:  # pylint: disable=W0703
+                log.exception("sweep_api_runs: sweep failed")
+
+        Thread(target=_run, name="api-run-retention-task", daemon=True).start()
+        log.info("sweep_api_runs: started for %s project(s), older than %s days", len(project_ids), days)
+        return {"started": True, "retention_days": days, "projects": len(project_ids)}
 
     @web.method()
     def index_api_run_retention(self, *args, **kwargs):
         """Admin task: index the REST and MCP runs by age for the retention sweep (R-2.0.9, #7812). Idempotent.
 
         A partial index on chat_conversations (created_at) over api and mcp rows only, built CONCURRENTLY so writes
-        are not locked. Without it the nightly sweep scans the whole table of a project with many chats.
+        are not locked. The sweep builds it itself in each project before its first delete; this task builds it ahead
+        of time, or reports where it is missing.
 
         Param format (optional):
             "project_id=<all|N>[;dry_run=false]"

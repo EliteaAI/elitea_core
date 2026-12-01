@@ -84,7 +84,8 @@ def test_the_ui_config_carries_the_switch(ui_config_method, config, expected):
 
 
 @pytest.mark.parametrize('config, expected', [
-    ({}, 30),
+    ({}, 0),
+    ({'record_api_runs_retention_days': 30}, 30),
     ({'record_api_runs_retention_days': 7}, 7),
     ({'record_api_runs_retention_days': 0}, 0),
     ({'record_api_runs_retention_days': -3}, 0),
@@ -102,7 +103,8 @@ def test_the_retention_field_matches_the_plugin_config(properties):
     config = yaml.safe_load((PLUGIN_ROOT / 'config.yml').read_text())
 
     assert field['path'] == 'record_api_runs_retention_days'
-    assert (field['type'], field['default'], field['minimum'], field['maximum']) == ('integer', 30, 0, 3650)
+    # Off until an admin opts in: turning it on deletes runs people already have
+    assert (field['type'], field['default'], field['minimum'], field['maximum']) == ('integer', 0, 0, 3650)
     assert field['value_schema'] == {'type': 'integer', 'minimum': 0, 'maximum': 3650}
     assert config['record_api_runs_retention_days'] == field['default']
     assert field['requires_restart'] is False  # the sweep reads it on every run

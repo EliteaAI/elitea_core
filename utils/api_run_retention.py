@@ -2,7 +2,9 @@
 
 With ``record_api_runs`` on, every REST or MCP run of an agent or pipeline is stored as a private chat (#7610).
 A busy integration would grow the chat tables without bound, so a nightly sweep deletes those runs once they are
-older than ``record_api_runs_retention_days`` (0 keeps them forever).
+older than ``record_api_runs_retention_days``. It is off (0, keep forever) until an admin sets a number of days:
+turning it on deletes runs people already have. It does not depend on ``record_api_runs``: runs recorded while
+recording was on are still cleaned up after it is turned off.
 
 What is never deleted:
 - any other chat: a person's chat, a skill run, a scheduled or webhook run;
@@ -22,7 +24,7 @@ from ..models.message_group import ConversationMessageGroup
 from .running_conversations import is_live_run
 
 RETENTION_KEY = 'record_api_runs_retention_days'
-DEFAULT_RETENTION_DAYS = 30
+DEFAULT_RETENTION_DAYS = 0
 MAX_RETENTION_DAYS = 3650
 
 SWEPT_EXECUTION_TYPES = ('api', 'mcp')
@@ -41,7 +43,8 @@ RETENTION_INDEX_CREATE = (
     "WHERE meta->>'execution_type' IN ('api', 'mcp')"
 )
 
-_ACTIVE_EVAL_STATUSES = ('created', 'running')
+# Every eval run status that has not finished reading its cases; anything else (finished, errored, cancelled) copied them
+_FINISHED_EVAL_STATUSES = ('finished', 'errored', 'cancelled')
 _HISTORY_TRIGGER = 'history'
 
 
@@ -91,14 +94,17 @@ def history_eval_conversation_ids(session) -> set[int]:
     """Conversations an unfinished history evaluation still reads its trace from; it copies them when it runs."""
     from ..models.evaluation import EvalRun  # pylint: disable=C0415 -- the evaluation models load late
     snapshots = session.execute(select(EvalRun.snapshot).where(
-        EvalRun.trigger_type == _HISTORY_TRIGGER, EvalRun.status.in_(_ACTIVE_EVAL_STATUSES),
+        EvalRun.trigger_type == _HISTORY_TRIGGER, EvalRun.status.notin_(_FINISHED_EVAL_STATUSES),
     )).scalars()
     ids = set()
     for snapshot in snapshots:
         for case in (snapshot or {}).get('cases') or []:
             source = case.get('source') if isinstance(case, dict) else None
-            if isinstance(source, dict) and isinstance(source.get('conversation_id'), int):
-                ids.add(source['conversation_id'])
+            conversation_id = source.get('conversation_id') if isinstance(source, dict) else None
+            try:
+                ids.add(int(conversation_id))  # an int, or a str of one from an older snapshot
+            except (TypeError, ValueError):
+                continue
     return ids
 
 
@@ -153,7 +159,8 @@ def sweep_project(project_id, older_than: timedelta, *, get_session, delete_conv
         with get_session(project_id) as session:
             ids = [i for i in expired_run_ids(session, older_than, batch_size + len(skipped), now=now)
                    if i not in skipped][:batch_size]
-            threads = thread_ids_of(session, ids)
+            # Read before the delete removes the rows; only the deleted runs' threads are dropped below
+            threads = {i: thread_ids_of(session, [i]) for i in ids}
         if not ids:
             return {'deleted': deleted, 'failed': failed, 'remaining': False}
         result = delete_conversations(project_id, ids, left) or {}
@@ -163,14 +170,17 @@ def sweep_project(project_id, older_than: timedelta, *, get_session, delete_conv
             still_there = set(session.execute(
                 select(Conversation.id).where(Conversation.id.in_(ids))).scalars())
         skipped |= still_there
-        if len(still_there) < len(ids):
-            drop_checkpoints(project_id, threads)
+        # A run the delete kept stays in Run History, so its LangGraph state must stay too
+        gone = [thread for i in ids if i not in still_there for thread in threads[i]]
+        if gone:
+            drop_checkpoints(project_id, gone)
         if result.get('remaining'):
             return {'deleted': deleted, 'failed': failed, 'remaining': True}
 
 
 def sweep(project_ids, days: int, *, get_session, delete_conversations, drop_checkpoints, dry_run=False,
-          time_budget=SWEEP_TIME_BUDGET_SECONDS, batch_size=BATCH_SIZE, clock=None, on_error=None) -> dict:
+          time_budget=SWEEP_TIME_BUDGET_SECONDS, batch_size=BATCH_SIZE, clock=None, on_error=None,
+          ensure_index=None) -> dict:
     """Run :func:`sweep_project` over the projects within one time budget; one failing project doesn't stop the rest."""
     import time  # pylint: disable=C0415
     clock = clock or time.monotonic
@@ -186,6 +196,8 @@ def sweep(project_ids, days: int, *, get_session, delete_conversations, drop_che
             summary['stopped_early'] = True
             break
         try:
+            if ensure_index is not None and not dry_run:
+                ensure_index(project_id)  # before the first delete, so no batch scans the whole table
             result = sweep_project(
                 project_id, older_than, get_session=get_session, delete_conversations=delete_conversations,
                 drop_checkpoints=drop_checkpoints, deadline=deadline, dry_run=dry_run, batch_size=batch_size,
@@ -205,21 +217,32 @@ def sweep(project_ids, days: int, *, get_session, delete_conversations, drop_che
     return summary
 
 
-def acquire_lock(redis, ttl_seconds: int) -> bool:
-    """One sweep at a time across workers; without Redis the sweep still runs (a second one finds nothing to do)."""
+# Deletes the lock only while it still holds this sweep's token, so a sweep that ran past the TTL can't free the next one's
+_RELEASE_SCRIPT = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end"
+
+
+def acquire_lock(redis, ttl_seconds: int) -> str | None:
+    """One sweep at a time across workers: the nightly one and the admin task share it.
+
+    Returns this sweep's token, or None when another sweep holds the lock. Without Redis there is no lock to share,
+    so the sweep runs (a token is still returned); two such sweeps pick overlapping rows and the second one's
+    deletes find nothing.
+    """
+    import uuid  # pylint: disable=C0415
+    token = uuid.uuid4().hex
     if redis is None:
-        return True
+        return token
     try:
-        return bool(redis.set(LOCK_KEY, '1', nx=True, ex=ttl_seconds))
+        return token if redis.set(LOCK_KEY, token, nx=True, ex=ttl_seconds) else None
     except Exception:  # pylint: disable=W0703 -- a Redis hiccup must not stop retention
-        return True
+        return token
 
 
-def release_lock(redis) -> None:
-    if redis is None:
+def release_lock(redis, token: str) -> None:
+    if redis is None or not token:
         return
     try:
-        redis.delete(LOCK_KEY)
+        redis.eval(_RELEASE_SCRIPT, 1, LOCK_KEY, token)
     except Exception:  # pylint: disable=W0703 -- the lock expires by itself
         pass
 
