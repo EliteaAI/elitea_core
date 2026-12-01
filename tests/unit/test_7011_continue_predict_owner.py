@@ -379,14 +379,17 @@ def test_rest_answers_400_naming_hitl_value_when_a_text_action_has_no_value(post
     assert rpc.sent == []
 
 
-@pytest.mark.parametrize('values', [
-    {'hitl_action': 'approve', 'await_task_timeout': 301},
-    {'hitl_action': 'approve', 'mcp_auth_resume': True},
-    {'hitl_resume': True},
-    {'hitl_resume': False, 'mcp_auth_resume': True},
-    {'hitl_action': 'reject', 'approve_all': True},
+@pytest.mark.parametrize('values, message', [
+    ({'hitl_action': 'approve', 'await_task_timeout': 301}, 'Input should be less than or equal to 300'),
+    ({'hitl_action': 'approve', 'mcp_auth_resume': True, 'mcp_auth_action': 'authorize'},
+     'Value error, hitl_resume and mcp_auth_resume are mutually exclusive'),
+    ({'hitl_resume': True}, 'Value error, hitl_action is required when hitl_resume is true'),
+    ({'hitl_resume': False, 'mcp_auth_resume': True},
+     'Value error, mcp_auth_action is required when mcp_auth_resume is true'),
+    ({'hitl_action': 'reject', 'approve_all': True},
+     'Value error, approve_all is valid only with hitl_resume and hitl_action approve'),
 ], ids=['timeout-over-cap', 'both-resumes', 'resume-without-action', 'sign-in-without-action', 'approve-all-with-reject'])
-def test_rest_answers_a_json_400_for_every_model_rule(post_real_model, values):
+def test_rest_answers_a_json_400_for_every_model_rule(post_real_model, values, message):
     rpc, request, call = post_real_model
     request.json = {**RESUME_BODY, **values}
 
@@ -394,6 +397,7 @@ def test_rest_answers_a_json_400_for_every_model_rule(post_real_model, values):
 
     assert status == 400
     assert json.loads(json.dumps(body))['detail'] == 'Validation failed'
+    assert [error['msg'] for error in body['errors']] == [message]
     assert all(set(error) == {'type', 'loc', 'msg'} for error in body['errors'])
     assert rpc.sent == []
 

@@ -75,8 +75,9 @@ class ContinuePredictPayload(BaseModel):
     def require_hitl_value_for_text_actions(cls, value, info):
         # 'edit' needs the replacement text; 'block_with_comment' needs the note.
         # Without this the resume proceeds silently on a downstream fallback.
-        # A field validator puts "hitl_value" in the error `loc`, so the client sees which field to fix.
-        # `hitl_action` is declared first; an invalid action is absent from `info.data`.
+        # A field validator puts "hitl_value" in the error `loc`.
+        # `hitl_action` is declared first, so `info.data` holds it.
+        # An invalid action is absent from `info.data`, so only its own error shows.
         action = info.data.get("hitl_action")
         if action in ("edit", "block_with_comment") and not value:
             raise ValueError(f"hitl_value is required when hitl_action is '{action}'")

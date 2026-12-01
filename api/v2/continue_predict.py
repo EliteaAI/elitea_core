@@ -74,7 +74,9 @@ class PromptLibAPI(api_tools.APIModeHandler):
         try:
             parsed = ContinuePredictPayload.model_validate(raw)
         except ValidationError as e:
-            # `ctx` holds the ValueError object, which is not JSON serializable; `input` and `url` are dropped so the reply does not echo the request value.
+            # Drop `ctx`: it holds the ValueError, which is not JSON serializable.
+            # Drop `input`: the reply must not echo the request.
+            # Drop `url`: it is noise.
             return {
                 "detail": "Validation failed",
                 "errors": e.errors(include_url=False, include_context=False, include_input=False),
