@@ -75,7 +75,6 @@ _META_ALLOWLIST = frozenset({
     'internal_tools',
     'step_limit',
     'icon_meta',
-    'notes',
 })
 
 

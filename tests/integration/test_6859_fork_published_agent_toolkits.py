@@ -458,7 +458,7 @@ def _version(version_id, app_id, name, agent_type, tools, **extra):
         'id': version_id, 'name': 'base', 'instructions': f'{name} instructions', 'agent_type': agent_type,
         'llm_settings': {'model_name': 'gpt-4o'}, 'variables': [{'name': 'topic', 'value': 'x', 'id': 5}],
         'tags': [],
-        'meta': {'step_limit': 10, 'parent_entity_id': 3, 'internal_tools': [], 'notes': f'{name} notes'},
+        'meta': {'step_limit': 10, 'parent_entity_id': 3, 'internal_tools': [], 'notes': f'EDITOR-ONLY {name} notes'},
         'tools': deepcopy(tools), 'pipeline_settings': {'nodes': [name]} if agent_type == 'pipeline' else {},
         **extra,
     }
@@ -479,7 +479,7 @@ SOURCE_TOOLS = [_link(401, 41, 'P1'), _link(402, 42, 'A1')]  # A1 is also a plai
 def snapshot_meta(modules, monkeypatch):
     pu = modules.publish_utils
     source = {'id': 79, 'name': 'base', 'instructions': 'Help.',
-              'meta': {'step_limit': 25, 'notes': 'Release Helper notes'}, 'tools': deepcopy(SOURCE_TOOLS)}
+              'meta': {'step_limit': 25, 'notes': 'EDITOR-ONLY Release Helper notes'}, 'tools': deepcopy(SOURCE_TOOLS)}
     monkeypatch.setattr(pu, 'db', _sessions(_orm_version(source, _orm_application(10))))
     monkeypatch.setattr(pu, '_load_version_with_tools', lambda session, version_id, cache=None: VERSIONS.get(version_id))
     snapshot = pu.create_publish_snapshot(SOURCE_PROJECT_ID, 79, AUTHOR_ID)
@@ -682,7 +682,8 @@ def test_exporting_twice_gives_the_same_ids(modules, monkeypatch, snapshot_meta)
 
 
 # ---------------------------------------------------------------------------
-# Issue #7788 — a fork keeps the description and the editor notes of every forked agent and pipeline.
+# Issue #7788 — a fork keeps the description of every forked agent and pipeline. Editor notes are author-only and
+# never reach the published version, so a fork has none.
 # ---------------------------------------------------------------------------
 
 def test_fork_keeps_the_description_of_every_pipeline_and_nested_agent(modules, monkeypatch, snapshot_meta):
@@ -695,36 +696,18 @@ def test_fork_keeps_the_description_of_every_pipeline_and_nested_agent(modules, 
     }
 
 
-def test_published_version_keeps_the_editor_notes_of_the_agent(modules, snapshot_meta):
-    # The forked agent itself goes through ApplicationForkModel, which lifts meta['notes'] into the
-    # version's notes field (hydrate_notes_from_meta); here it only has to survive publishing.
-    assert snapshot_meta['notes'] == 'Release Helper notes'
-
-
-def test_fork_keeps_the_editor_notes_of_every_pipeline_and_nested_agent(modules, monkeypatch, snapshot_meta):
-    payload = _fork(modules, monkeypatch, snapshot_meta)
-
-    notes = {app['name']: app['versions'][0].get('notes')
-             for app in payload['applications'] if app['name'] != 'Release Helper'}
-
-    assert notes == {'P1': 'P1 notes', 'A1': 'A1 notes', 'P2': 'P2 notes'}
-
-
-def test_fork_notes_of_pipeline_nodes_are_a_version_field_and_not_left_in_the_meta(modules, monkeypatch, snapshot_meta):
-    payload = _fork(modules, monkeypatch, snapshot_meta)
-
-    for app in payload['applications']:
-        if app['name'] != 'Release Helper':
-            assert 'notes' not in app['versions'][0]['meta']
-
-
-def test_node_without_notes_forks_without_a_notes_field(modules, monkeypatch, snapshot_meta):
+def test_editor_notes_never_reach_the_published_version(modules, snapshot_meta):
+    # Editor notes are author-only: the published copy is visible in the Catalog, so it never holds them
+    assert 'notes' not in snapshot_meta
     graph = snapshot_meta[modules.export_import.PUBLISHED_PIPELINES_META_KEY]
-    for node in graph['nodes']:
-        node['version']['meta'].pop('notes', None)
+    assert all('notes' not in node['version']['meta'] for node in graph['nodes'])
+    assert 'EDITOR-ONLY' not in json.dumps(snapshot_meta)
 
+
+def test_a_fork_has_no_editor_notes_on_any_forked_entity(modules, monkeypatch, snapshot_meta):
     payload = _fork(modules, monkeypatch, snapshot_meta)
 
     for app in payload['applications']:
-        if app['name'] != 'Release Helper':
-            assert 'notes' not in app['versions'][0]
+        assert 'notes' not in app['versions'][0]
+        assert 'notes' not in app['versions'][0]['meta']
+    assert 'EDITOR-ONLY' not in json.dumps(payload, default=str)

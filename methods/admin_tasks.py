@@ -20,7 +20,6 @@
 import shutil
 import time
 from copy import deepcopy
-from datetime import datetime, timezone
 from functools import partial
 
 from pylon.core.tools import log  # pylint: disable=E0611,E0401,W0611
@@ -3445,43 +3444,56 @@ class Method:  # pylint: disable=E1101,R0903,W0201
 
     @web.method()
     def backfill_published_fork_metadata(self, *args, **kwargs):
-        """Admin task: give legacy published versions the description and editor notes a fork needs (#7788).
+        """Admin task: give legacy published versions the description of their nested pipelines and agents (#7788).
 
-        A version published before #7788 holds no editor notes and, for the pipelines and agents nested in it, no
-        description, so a fork of it loses them. They are read back from the original entity that the version names
-        in its meta. Only a missing value that the original still has is copied: nothing is overwritten or blanked,
-        so a second run changes nothing. An original that was deleted (its project, its version, or a nested agent
-        or pipeline) is skipped and reported; the version is then left as published, or filled as far as the rest of
-        the original can be read.
+        A version published before #7788 holds, for the pipelines and agents nested in it, no description, so a fork
+        of it creates them empty. The description is read back from the original entity that the version names in its
+        meta. Only a missing value that the original still has is copied: nothing is overwritten or blanked, so a
+        second run changes nothing. An original that was deleted (its project, its version, or a nested agent or
+        pipeline) is skipped and reported; the version is then left as published, or filled as far as the rest of the
+        original can be read.
+
+        The values come from the original AS IT IS TODAY, not as it was published: a description edited since
+        publishing is copied as edited, and was not reviewed.
+
+        Editor notes are author-only and are never copied into a published version.
 
         Only a legacy version is touched (see ``_is_legacy_published_version``). One published after the fix keeps
-        what it was published with. A legacy version that has no pipeline snapshot to show its age is taken only
-        when the run gives ``before``.
+        what it was published with.
 
-        The notes are copied into the published (public) copy, as the publish does since #7788.
+        One request does the whole run unless ``limit`` is given; with it, a run does at most that many versions and
+        returns ``next_after_id``, to pass as ``after_id`` to continue (None means the run reached the end).
 
         Param format (optional):
-            "[dry_run=false][;before=<ISO date>]"
+            "[dry_run=false][;limit=<N>][;after_id=<N>]"
 
         Examples:
-            ""                                - dry run (default; changes nothing)
-            "dry_run=false"                   - fill the legacy versions that have a pipeline snapshot
-            "dry_run=false;before=2026-12-01" - also the versions without one, published before that date
+            ""                                   - dry run (default; changes nothing)
+            "dry_run=false"                      - fill the nested descriptions of the legacy versions
+            "dry_run=false;limit=200"            - the same, 200 versions at a time
+            "dry_run=false;limit=200;after_id=X" - the next 200, X being next_after_id of the run before
         """
         from ..utils.admin_task_params import dry_run_flag  # pylint: disable=C0415
 
+        usage = "[dry_run=false][;limit=<N>][;after_id=<N>]"
         param = kwargs.get("param", "") or ""
-        before = None
+        limit, after_id = None, 0
         for segment in param.split(";"):
-            key, _, value = segment.strip().partition("=")
-            if key.strip().lower() == "before" and value.strip():
-                try:
-                    before = datetime.fromisoformat(value.strip())
-                    if before.tzinfo is not None:  # created_at is a naive UTC column
-                        before = before.astimezone(timezone.utc).replace(tzinfo=None)
-                except ValueError:
-                    log.error("backfill_published_fork_metadata: invalid before '%s'", value)
-                    return {"error": f"invalid before: '{value.strip()}'. Format: [dry_run=false][;before=<ISO date>]"}
+            key, sep, value = segment.strip().partition("=")
+            key, value = key.strip().lower(), value.strip()
+            if key not in ("limit", "after_id") or not sep:
+                continue
+            try:
+                number = int(value)
+                if number < (1 if key == "limit" else 0):
+                    raise ValueError(value)
+            except ValueError:
+                log.error("backfill_published_fork_metadata: invalid %s '%s'", key, value)
+                return {"error": f"invalid {key}: '{value}'. Format: {usage}"}
+            if key == "limit":
+                limit = number
+            else:
+                after_id = number
         try:
             public_project_id = get_public_project_id()
         except Exception:  # pylint: disable=W0703
@@ -3489,9 +3501,9 @@ class Method:  # pylint: disable=E1101,R0903,W0201
             return {"error": "public project not found"}
 
         dry_run = dry_run_flag(param)
-        log.info("backfill_published_fork_metadata: public project %s, dry_run=%s, before=%s",
-                 public_project_id, dry_run, before)
-        result = _run_published_fork_backfill(public_project_id, dry_run, before)
+        log.info("backfill_published_fork_metadata: public project %s, dry_run=%s, limit=%s, after_id=%s",
+                 public_project_id, dry_run, limit, after_id)
+        result = _run_published_fork_backfill(public_project_id, dry_run, limit, after_id)
         log.info("backfill_published_fork_metadata: %s", {k: v for k, v in result.items() if k != "rows"})
         return result
 
@@ -4912,21 +4924,18 @@ def _run_sharepoint_site_url_migration(  # pylint: disable=R0913
 
 
 # --- backfill_published_fork_metadata (EliteaAI/elitea_issues#7788) -------------------------------------------------
-# A version published before #7788 holds neither the editor notes nor, for the pipelines and agents nested in it, the
-# description. They are read back from the original entity named in the version's meta (source_project_id,
-# source_application_id, source_version_id). Only a missing value the original still has is copied, so nothing is
-# overwritten or blanked and a second run finds nothing to do. The original may be gone (its project, its version, or
-# a nested entity): each case skips only what cannot be read.
+# A version published before #7788 holds no description for the pipelines and agents nested in it. It is read back from
+# the original entity named in the version's meta (source_project_id, source_application_id, source_version_id), as the
+# original is today. Editor notes are author-only and never reach a published version, so they are not read. Only a
+# missing value the original still has is copied, so nothing is overwritten or blanked and a second run finds nothing
+# to do. The original may be gone (its project, its version, or a nested entity): each case skips only what cannot be
+# read.
 _FORK_SNAPSHOT_META_KEY = "fork_pipelines"
 _BACKFILL_REPORT_ROWS = 500
 
 
 def _backfill_text(value):
     return value.strip() if isinstance(value, str) and value.strip() else None
-
-
-def _backfill_node_notes(node):
-    return _backfill_text(((node.get("version") or {}).get("meta") or {}).get("notes"))
 
 
 def _backfill_signature(node):
@@ -4945,33 +4954,23 @@ def _backfill_unique_nodes(nodes):
     return {signature: node for signature, node in seen.items() if signature not in ambiguous}
 
 
-def _is_legacy_published_version(meta, created_at, before):
-    """A snapshot node without a `description` key marks a version published before the fix (publishing now always
-    writes one). A version with no pipeline snapshot has no such mark: it counts only when it was published before
-    the `before` date of the run."""
+def _is_legacy_published_version(meta, created_at=None, before=None):
+    """A version is legacy when a snapshot node has no `description` key (publishing now always writes one). Only a
+    version with a pipeline snapshot has nested entities to fill, so a version without one has nothing to do."""
     nodes = (meta.get(_FORK_SNAPSHOT_META_KEY) or {}).get("nodes") or []
-    if nodes:
-        return any(isinstance(node, dict) and "description" not in node for node in nodes)
-    return before is not None and created_at is not None and created_at < before
+    return any(isinstance(node, dict) and "description" not in node for node in nodes)
 
 
-def _plan_published_fork_backfill(published_meta, source_notes, source_nodes):
+def _plan_published_fork_backfill(published_meta, source_nodes):
     """``(new_meta, filled)``: the meta the published version should have, and what was filled."""
     meta = deepcopy(published_meta)
-    filled = {"notes": False, "nodes": [], "unmatched": []}
-
-    notes = _backfill_text(source_notes)
-    if notes and not _backfill_text(meta.get("notes")):
-        meta["notes"] = notes
-        filled["notes"] = True
+    filled = {"nodes": [], "unmatched": []}
 
     snapshot_nodes = [n for n in (meta.get(_FORK_SNAPSHOT_META_KEY) or {}).get("nodes") or [] if isinstance(n, dict)]
     sources = _backfill_unique_nodes(source_nodes or [])
     published_unique = _backfill_unique_nodes(snapshot_nodes)
     for node in snapshot_nodes:
-        needs_description = "description" not in node
-        needs_notes = not _backfill_node_notes(node)
-        if not (needs_description or needs_notes):
+        if "description" in node:
             continue
         signature = _backfill_signature(node)
         source = sources.get(signature) if published_unique.get(signature) is node else None
@@ -4979,22 +4978,15 @@ def _plan_published_fork_backfill(published_meta, source_notes, source_nodes):
             # Deleted, renamed, retyped or ambiguous: the node stays as it was published.
             filled["unmatched"].append(node.get("name"))
             continue
-        changed = False
         description = _backfill_text(source.get("description"))
-        if needs_description and description:
+        if description:
             node["description"] = description
-            changed = True
-        source_notes_of_node = _backfill_node_notes(source)
-        if needs_notes and source_notes_of_node:
-            node.setdefault("version", {}).setdefault("meta", {})["notes"] = source_notes_of_node
-            changed = True
-        if changed:
             filled["nodes"].append(node.get("name"))
     return meta, filled
 
 
 def _read_backfill_source(link):
-    """``(why_not, data)``: the original's notes and pipeline nodes, or why they cannot be read."""
+    """``(why_not, nodes)``: the pipeline nodes of the original, or why they cannot be read."""
     from ..utils.publish_utils import _collect_pipeline_graph, _load_version_with_tools  # pylint: disable=C0415
 
     project_id = link["source_project_id"]
@@ -5011,10 +5003,10 @@ def _read_backfill_source(link):
         # A deleted project has no schema to read; an unreadable one is tried again by the next run.
         log.warning("backfill_published_fork_metadata: source project %s unreadable", project_id, exc_info=True)
         return "source_project_unavailable", None
-    return None, {"notes": (version_dict.get("meta") or {}).get("notes"), "nodes": nodes}
+    return None, nodes
 
 
-def _backfill_published_version(public_project_id, version_id, dry_run, before):
+def _backfill_published_version(public_project_id, version_id, dry_run):
     """The report row of one published or embedded version."""
     from ..models.all import ApplicationVersion  # pylint: disable=C0415
 
@@ -5023,17 +5015,17 @@ def _backfill_published_version(public_project_id, version_id, dry_run, before):
         version = session.query(ApplicationVersion).get(version_id)
         if version is None:
             return {**row, "outcome": "published_version_gone"}
-        meta, created_at = deepcopy(dict(version.meta or {})), version.created_at
+        meta = deepcopy(dict(version.meta or {}))
     link = {key: meta.get(key) for key in ("source_project_id", "source_application_id", "source_version_id")}
     if not all(link.values()):
         return {**row, "outcome": "no_source_link"}
-    if not _is_legacy_published_version(meta, created_at, before):
+    if not _is_legacy_published_version(meta):
         return {**row, "outcome": "not_legacy"}
 
-    why_not, source = _read_backfill_source(link)
+    why_not, source_nodes = _read_backfill_source(link)
     if why_not:
         return {**row, "outcome": why_not}
-    new_meta, filled = _plan_published_fork_backfill(meta, source["notes"], source["nodes"])
+    new_meta, filled = _plan_published_fork_backfill(meta, source_nodes)
     row["filled"] = filled
     if new_meta == meta:
         return {**row, "outcome": "nothing_to_fill"}
@@ -5047,20 +5039,27 @@ def _backfill_published_version(public_project_id, version_id, dry_run, before):
     return {**row, "outcome": "filled"}
 
 
-def _run_published_fork_backfill(public_project_id, dry_run, before):
+def _run_published_fork_backfill(public_project_id, dry_run, limit=None, after_id=0):
+    """Backfill the published and embedded versions with an id above ``after_id``, at most ``limit`` of them (all when
+    None), lowest id first. ``next_after_id`` is the ``after_id`` to continue with, None when the run reached the end."""
     from ..models.all import ApplicationVersion  # pylint: disable=C0415
     from ..models.enums.all import PublishStatus  # pylint: disable=C0415
 
     with db.get_session(public_project_id) as session:
-        version_ids = [
-            version_id for (version_id,) in session.query(ApplicationVersion.id).filter(
-                ApplicationVersion.status.in_([PublishStatus.published, PublishStatus.embedded])
-            ).order_by(ApplicationVersion.id).all()
-        ]
+        query = session.query(ApplicationVersion.id).filter(
+            ApplicationVersion.status.in_([PublishStatus.published, PublishStatus.embedded]),
+            ApplicationVersion.id > after_id,
+        ).order_by(ApplicationVersion.id)
+        if limit is not None:
+            query = query.limit(limit + 1)  # one more tells whether the run reached the end
+        version_ids = [version_id for (version_id,) in query.all()]
+    more = limit is not None and len(version_ids) > limit
+    version_ids = version_ids[:limit] if more else version_ids
+
     outcomes, rows, failed = {}, [], []
     for version_id in version_ids:
         try:
-            row = _backfill_published_version(public_project_id, version_id, dry_run, before)
+            row = _backfill_published_version(public_project_id, version_id, dry_run)
         except Exception:  # pylint: disable=W0703
             log.exception("backfill_published_fork_metadata: version %s failed", version_id)
             failed.append(version_id)
@@ -5069,8 +5068,9 @@ def _run_published_fork_backfill(public_project_id, dry_run, before):
         if row["outcome"] != "not_legacy":
             rows.append(row)
     return {
-        "dry_run": dry_run, "scanned": len(version_ids), "outcomes": outcomes, "failed": failed,
-        "rows": rows[:_BACKFILL_REPORT_ROWS], "rows_truncated": len(rows) > _BACKFILL_REPORT_ROWS,
+        "dry_run": dry_run, "scanned": len(version_ids), "outcomes": outcomes,
+        "failed": failed, "rows": rows[:_BACKFILL_REPORT_ROWS], "rows_truncated": len(rows) > _BACKFILL_REPORT_ROWS,
+        "next_after_id": version_ids[-1] if more else None,
     }
 
 
