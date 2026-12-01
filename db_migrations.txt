@@ -2,6 +2,16 @@
 # Try to make migrations safe to run multiple times (e.g. "IF NOT EXISTS")
 # When release tags are moved - comment with release version will be added
 
+# R-2.0.9 — Fork from Catalog keeps description and editor notes (EliteaAI/elitea_issues#7788)
+# Versions published before the fix hold no editor notes and, for their nested pipelines and agents, no description,
+# so a fork of them loses both. This reads them back from the original entity named in the version's meta and fills
+# only what is missing; a deleted original (project, version, nested agent or pipeline) is skipped and reported.
+# Editor notes are copied into the published copy, as publishing does since the fix. Idempotent. Dry run first:
+Run admin task backfill_published_fork_metadata with param: dry_run
+Run admin task backfill_published_fork_metadata with param: dry_run=false
+# Legacy versions without a pipeline snapshot (no pipelines attached) are filled only with a date: published before it.
+# Run admin task backfill_published_fork_metadata with param: dry_run=false;before=<ISO date of the fix release>
+
 # R-2.0.9 — Keep chat runs going when switching chats (EL-7385)
 # End the response rows left "streaming" for over a day: sends that broke before their run started, and runs whose
 # task died without a stream end (dry run first):

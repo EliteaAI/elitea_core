@@ -183,6 +183,10 @@ def _fork_pipeline_application(node: dict, app_uuid: str, version_uuid: str, too
     version = {key: deepcopy(node['version'][key]) for key in _FORK_NODE_VERSION_FIELDS if key in node['version']}
     meta = deepcopy(node['version'].get('meta') or {})
     meta['icon_meta'] = {}
+    # Same shape a plain export has: notes are a version field, not part of the meta.
+    notes = meta.pop('notes', None)
+    if notes:
+        version['notes'] = notes
     return {
         'name': node['name'],
         'description': node.get('description') or '',
