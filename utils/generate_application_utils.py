@@ -254,12 +254,16 @@ def fetch_project_resources(
 
     with db.with_project_schema_session(project_id) as session:
         toolkit_rows = session.query(
-            EliteATool.id, EliteATool.type, EliteATool.name, EliteATool.description
+            EliteATool.id, EliteATool.type, EliteATool.name, EliteATool.description, EliteATool.settings
         ).all()
+        # #7860: a toolkit the user names comes first, as agents do (`named_in`); without it a project with many
+        # toolkits pushed the named one out of the five offered, and the draft used no toolkit at all. Each carries
+        # its tool names, so a toolkit node gets a real `tool` instead of a guessed one.
         toolkits_ranked = _by_score(query_tokens, [
-            {"id": r.id, "type": r.type, "name": r.name or r.type, "description": r.description}
+            {"id": r.id, "type": r.type, "name": r.name or r.type, "description": r.description,
+             "tools": _toolkit_tool_names(r.settings)}
             for r in toolkit_rows
-        ], "name", "description", "type")
+        ], "name", "description", "type", named_in=user_description)
         toolkits = [item for item in toolkits_ranked if item["type"] != "mcp"][:_MAX_TOOLKITS]
         mcp = [item for item in toolkits_ranked if item["type"] == "mcp"][:_MAX_MCP]
 
@@ -352,13 +356,26 @@ def offer_attached_resources(
     )
 
 
+_MAX_LISTED_TOOLS = 30
+
+
+def _toolkit_tool_names(settings) -> list:
+    """The tools a toolkit exposes (`settings.selected_tools`); [] when it lists none (e.g. "all tools")."""
+    tools = (settings or {}).get("selected_tools") if isinstance(settings, dict) else None
+    return [t for t in tools or [] if isinstance(t, str)]
+
+
 def _format_toolkit_lines(toolkits: list) -> list:
     if not toolkits:
         return ["(none)"]
-    return [
-        f'- id={t["id"]}  type="{t["type"]}"  name="{t["name"]}"  {(t.get("description") or "")[:120]}'
-        for t in toolkits
-    ]
+    lines = []
+    for t in toolkits:
+        tools = t.get("tools") or []
+        listed = f'  tools=[{", ".join(tools[:_MAX_LISTED_TOOLS])}{", ..." if len(tools) > _MAX_LISTED_TOOLS else ""}]' \
+            if tools else ''
+        lines.append(f'- id={t["id"]}  type="{t["type"]}"  name="{t["name"]}"{listed}  '
+                     f'{(t.get("description") or "")[:120]}')
+    return lines
 
 
 def _format_mcp_lines(mcp: list) -> list:
