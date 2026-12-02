@@ -414,10 +414,8 @@ def stopped_task(env):
     callback = types.SimpleNamespace(cancel_result=True)
     module.resolve_toolkit_index_connection = lambda project_id, toolkit_id, user_id: ('postgresql://x', '3')
     module.cancel_toolkit_index_meta = lambda *args, **kwargs: callback.cancel_result
-    method = types.SimpleNamespace()
-    method._close_stopped_index_run = lambda *args: module.Method._close_stopped_index_run(method, *args)
     callback.reconcile = lambda task_id=TASK_ID: module.Method._cancel_stopped_index(
-        method, PROJECT_ID, TOOLKIT_ID, 'docs', task_id)
+        types.SimpleNamespace(), PROJECT_ID, TOOLKIT_ID, 'docs', task_id)
     return callback
 
 

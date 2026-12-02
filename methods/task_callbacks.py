@@ -384,12 +384,8 @@ class Method:
                 task_id, index_name,
             )
             return
-        if cancelled:
-            self._close_stopped_index_run(project_id, toolkit_id, index_name, task_id)
-
-    @web.method()
-    def _close_stopped_index_run(self, project_id, toolkit_id, index_name, task_id):
-        """The killed task sends no final status event, so its schedule run or Test run is ended here."""
+        if not cancelled:
+            return
         try:
             close_index_schedule_run(project_id, toolkit_id, index_name, task_id, IndexDataStatus.cancelled)
         except Exception:  # pylint: disable=W0702,W0703
