@@ -62,6 +62,9 @@ PLAYBOOKS = {
   Toolkits are not an agent field: link one with the operation patch_elitea_core_tool (tool_id = the toolkit id
   from post_elitea_core_builder_find, entity_id = the agent id, entity_version_id = its version_id from
   post_elitea_core_builder_read, entity_type "agent", has_relation true). Use only ids a tool returned.
+  An agent or pipeline in Tools: link it with the operation patch_elitea_core_application_relation.
+  application_id and version_id = the agent or pipeline being added; entity_id and entity_version_id = the agent
+  whose Tools receive it (usually the one being edited); has_relation true. Don't swap them.
 - Instruction edits: {"instructions": {"old_text": ..., "new_text": ...}} with old_text copied exactly from
   post_elitea_core_builder_read, or {"append": ...}. Use {"replace": ...} only for a full rewrite the user asked for.
 - A published version can't be changed; offer a new draft version and wait for a yes.
