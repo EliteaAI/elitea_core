@@ -88,6 +88,7 @@ class SioEvents(StrEnum):
 # that belongs to the project (anonymous after an expired session or a failed authorize call).
 # The client reacts by checking the session and re-handshaking instead of just showing the text.
 SOCKET_UNAUTHENTICATED_CODE = 'socket_unauthenticated'
+RUN_NOT_STARTED_CODE = 'run_not_started'
 SOCKET_UNAUTHENTICATED_MESSAGE = (
     'Your connection is not authorized for this project. '
     'Reconnecting; please resend your message.'
