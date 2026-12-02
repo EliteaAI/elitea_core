@@ -36,12 +36,12 @@ from ..utils.chat_history import (
 from ..utils.chat_feature_flags import get_context_manager_feature_flag
 from ..utils.participant_utils import get_or_create_one, delete_entity_from_all_conversations, add_participant_to_conversation, notify_user_mentioned_in_conversation
 from ..utils.sio_utils import get_chat_room
-from ..utils.admission import storable_refusal
-from ..utils.message_stream import persist_run_refusal
+from ..utils.admission import GENERIC_MESSAGE, storable_refusal
+from ..utils.message_stream import persist_run_failure, persist_run_refusal
 from ..utils.run_status import RunStatus, build_notice, send_notice
 from ..models.message_items.attachment import AttachmentMessageItem
 from ..utils.attachments import NotSupportableProcessorExtension, read_file_content, process_single_attachment_file
-from ..utils.sio_utils import SioEvents, SioValidationError, emit_refusal
+from ..utils.sio_utils import RUN_NOT_STARTED_CODE, SioEvents, SioValidationError, emit_refusal
 from ..utils.conversation_access import check_mentions, check_post_access
 from ..utils.application_utils import build_skill_mappings_list
 from ..utils.skill_utils import validate_agent_skills, SkillInvocationLimitError, SkillVersionDeletedError
@@ -1879,10 +1879,13 @@ class RPC:
                         # Mark the response placeholder as not streaming to avoid stuck chat entry
                         response_msg.is_streaming = False
                         session.commit()
-                        # an admission refusal also stays on the reply, so a reload shows its card (#7228 follow-up)
-                        if isinstance(refused, SioValidationError) and (kept := storable_refusal(refused.error)):
+                        # a refusal also stays on the reply, so a reload and Run History show the run as not started (#7228 follow-up)
+                        if isinstance(refused, SioValidationError):
                             try:
-                                persist_run_refusal(session, response_msg, *kept)
+                                if kept := storable_refusal(refused.error):
+                                    persist_run_refusal(session, response_msg, *kept)
+                                elif refused.code == RUN_NOT_STARTED_CODE:
+                                    persist_run_failure(session, response_msg, GENERIC_MESSAGE)
                             except Exception:  # pylint: disable=W0703
                                 log.exception('Failed to keep the refusal on the reply')
                                 session.rollback()

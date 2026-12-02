@@ -72,7 +72,7 @@ from ..utils.sio_guards import ensure_sio_user_in_project
 from ..utils.error_text import NOT_FOUND_TEXT
 from ..utils.schedule_access import INDEX_WRITE_TOOLS, ScheduleScope
 from ..utils.schedule_service import ScheduleError, check_index_rights
-from ..utils.sio_utils import SioValidationError, get_event_room, SioEvents
+from ..utils.sio_utils import RUN_NOT_STARTED_CODE, SioValidationError, get_event_room, SioEvents
 from ..utils.internal_tools import (
     require_internal_mcp_pat,
     InternalMcpPatError,
@@ -2121,6 +2121,7 @@ class RPC:
                     error="Failed to start indexing, please try again",
                     stream_id=data.get('stream_id'),
                     message_id=client_placeholder_id,
+                    code=RUN_NOT_STARTED_CODE,
                 ) from e
         else:
             try:
