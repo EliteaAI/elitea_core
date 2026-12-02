@@ -3,7 +3,6 @@
 The real schedule models, run writers and index starter run on one SQLite database. The modules around the starter
 (index worker access, admission, tokens) are stand-ins: nothing here dispatches a task.
 """
-import collections
 import contextlib
 import pathlib
 import sys
@@ -392,13 +391,18 @@ def cancel_endpoint(env):
         get_toolkit_index_meta=lambda session, index_name: endpoint.row,
         cancel_toolkit_index_meta=cancel)
     module = load_module_with_stubs(PLUGIN_ROOT / 'api/v2/index_cancel.py', f'{PACKAGE}.api.v2.index_cancel')
-    endpoint.registry = collections.OrderedDict()
-    handler = module.PromptLibAPI()
-    handler.module = types.SimpleNamespace(
-        active_index_tasks_lock=threading.Lock(), active_index_tasks=endpoint.registry,
-        task_node=types.SimpleNamespace(stop_task=endpoint.stops.append))
-    endpoint.stop = lambda task_id=TASK_ID, index_name='docs': handler.delete(
-        PROJECT_ID, TOOLKIT_ID, index_name, task_id)
+    def stop_task(task_id):
+        endpoint.stops.append(task_id)
+        endpoint.run_states_at_kill.append([status for status, in endpoint.running_runs()])
+
+    endpoint.run_states_at_kill = []
+    endpoint.running_runs = lambda: env.session_factory().execute(
+        sqlite_db.sa.select(env.EntityScheduleRun.status)).all()
+    handler = types.SimpleNamespace(module=types.SimpleNamespace(
+        active_index_tasks_lock=threading.Lock(), active_index_tasks={},
+        task_node=types.SimpleNamespace(stop_task=stop_task)))
+    endpoint.stop = lambda task_id=TASK_ID, index_name='docs': module.PromptLibAPI.delete(
+        handler, PROJECT_ID, TOOLKIT_ID, index_name, task_id)
     return endpoint
 
 
@@ -434,6 +438,12 @@ def test_a_manual_stop_ends_the_schedule_run_as_cancelled(env, cancel_endpoint):
         assert session.get(env.EntitySchedule, schedule_id).last_run_status == 'failed'
 
 
+def test_a_manual_stop_ends_the_run_before_it_kills_the_task(env, cancel_endpoint):
+    env.add_run(env.seed_schedule())
+    cancel_endpoint.stop()
+    assert cancel_endpoint.run_states_at_kill == [['failed']]
+
+
 def test_a_manual_stop_ends_the_test_run_of_the_index(env, cancel_endpoint):
     run_id = env.add_run(None, trigger='test', form={'toolkit_id': TOOLKIT_ID, 'index_name': 'docs'})
     cancel_endpoint.stop()
@@ -444,71 +454,6 @@ def test_a_manual_stop_of_a_row_that_lost_its_task_id_ends_the_run_of_the_reques
     run_id = env.add_run(env.seed_schedule())
     cancel_endpoint.row = IndexRow(None)
     cancel_endpoint.stop()
-    assert env.run(run_id)[0] == 'failed'
-
-
-@pytest.mark.parametrize('client_task_id', ['null', 'task-old'])
-def test_a_stop_of_a_row_without_a_task_id_stops_and_closes_the_task_the_registry_holds(
-        env, cancel_endpoint, client_task_id):
-    run_id = env.add_run(env.seed_schedule())
-    cancel_endpoint.row = IndexRow(None)
-    cancel_endpoint.registry[TASK_ID] = {(PROJECT_ID, TOOLKIT_ID, 'docs'): {}}
-    cancel_endpoint.stop(task_id=client_task_id)
-    assert cancel_endpoint.stops == [TASK_ID]
-    assert env.run(run_id)[0] == 'failed'
-
-
-def test_a_row_that_holds_its_task_id_wins_over_the_registry(env, cancel_endpoint):
-    run_id = env.add_run(env.seed_schedule())
-    cancel_endpoint.registry['task-other'] = {(PROJECT_ID, TOOLKIT_ID, 'docs'): {}}
-    cancel_endpoint.stop()
-    assert cancel_endpoint.stops == [TASK_ID]
-    assert env.run(run_id)[0] == 'failed'
-
-
-def test_a_requested_task_registered_for_the_index_wins_over_a_later_registry_entry(env, cancel_endpoint):
-    run_id = env.add_run(env.seed_schedule())
-    cancel_endpoint.row = IndexRow(None)
-    cancel_endpoint.registry[TASK_ID] = {(PROJECT_ID, TOOLKIT_ID, 'docs'): {}}
-    cancel_endpoint.registry['task-leaked'] = {(PROJECT_ID, TOOLKIT_ID, 'docs'): {}}
-    cancel_endpoint.stop()
-    assert cancel_endpoint.stops == [TASK_ID]
-    assert env.run(run_id)[0] == 'failed'
-
-
-def test_a_registry_task_that_names_no_run_leaves_the_close_to_the_requested_task(env, cancel_endpoint):
-    run_id = env.add_run(env.seed_schedule())
-    cancel_endpoint.row = IndexRow(None)
-    cancel_endpoint.registry['task-old'] = {(PROJECT_ID, TOOLKIT_ID, 'docs'): {}}
-    cancel_endpoint.stop()
-    assert cancel_endpoint.stops == ['task-old']
-    assert env.run(run_id)[0] == 'failed'
-
-
-def test_a_stop_of_a_row_without_a_task_id_and_an_empty_registry_stops_nothing(env, cancel_endpoint):
-    run_id = env.add_run(env.seed_schedule())
-    cancel_endpoint.row = IndexRow(None)
-    cancel_endpoint.stop(task_id='null')
-    assert cancel_endpoint.stops == []
-    assert env.run(run_id)[0] == 'running'
-
-
-def test_a_stop_without_any_task_id_skips_the_registry_task_of_another_index(env, cancel_endpoint):
-    run_id = env.add_run(env.seed_schedule())
-    cancel_endpoint.row = IndexRow(None)
-    cancel_endpoint.registry[TASK_ID] = {(PROJECT_ID, TOOLKIT_ID, 'wiki'): {}}
-    cancel_endpoint.stop(task_id='null')
-    assert cancel_endpoint.stops == []
-    assert env.run(run_id)[0] == 'running'
-
-
-def test_a_stop_without_any_task_id_uses_the_newest_registered_task(env, cancel_endpoint):
-    run_id = env.add_run(env.seed_schedule())
-    cancel_endpoint.row = IndexRow(None)
-    cancel_endpoint.registry['task-old'] = {(PROJECT_ID, TOOLKIT_ID, 'docs'): {}}
-    cancel_endpoint.registry[TASK_ID] = {(PROJECT_ID, TOOLKIT_ID, 'docs'): {}}
-    cancel_endpoint.stop(task_id='null')
-    assert cancel_endpoint.stops == [TASK_ID]
     assert env.run(run_id)[0] == 'failed'
 
 

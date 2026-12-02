@@ -61,13 +61,6 @@ class PromptLibAPI(api_tools.APIModeHandler):
                         corroborated = any(
                             (str(p), str(t), str(n)) == wanted for (p, t, n) in entries
                         )
-                requested_task_id = task_id
-                if not corroborated:
-                    # A schedule run never hands its id to the page, so after a lost update wiped the
-                    # row's id the request carries null or a stale id: the registry names the live task.
-                    registered_task_id = self._registered_task_id(project_id, toolkit_id, index_name)
-                    if registered_task_id:
-                        task_id, corroborated = registered_task_id, True
                 log.debug(f"Attempting to update index meta to 'cancelled' state for index {index_name}")
                 try:
                     cancelled = cancel_toolkit_index_meta(
@@ -80,7 +73,14 @@ class PromptLibAPI(api_tools.APIModeHandler):
                         retain_run_chunks=True,
                         session=session,
                     )
-                    if not cancelled:
+                    if cancelled:
+                        # Before the kill: a dying worker's own failure event must not close the run first
+                        try:
+                            close_index_schedule_run(project_id, toolkit_id, index_name, task_id,
+                                                     IndexDataStatus.cancelled)
+                        except Exception:  # pylint: disable=W0703
+                            log.exception(f"Failed to close the schedule run of stopped index {index_name}")
+                    else:
                         log.warning(f"Manual cancel transitioned no row for index {index_name} (task {task_id})")
                     # Signalled only after the cancel has committed: the notify fence reads
                     # the meta row, so a failure event raised in the gap would be reported to
@@ -94,15 +94,6 @@ class PromptLibAPI(api_tools.APIModeHandler):
                     elif task_id:
                         log.warning(f"Skipping task stop for index {index_name}: task {task_id} not "
                                     f"corroborated by row or registry (task may already be dead)")
-                    if cancelled:
-                        try:
-                            closed = close_index_schedule_run(project_id, toolkit_id, index_name, task_id,
-                                                              IndexDataStatus.cancelled)
-                            if not closed and requested_task_id != task_id:
-                                close_index_schedule_run(project_id, toolkit_id, index_name, requested_task_id,
-                                                         IndexDataStatus.cancelled)
-                        except Exception:  # pylint: disable=W0703
-                            log.exception(f"Failed to close the schedule run of stopped index {index_name}")
                 except IndexMetaLockTimeoutError as e:
                     return {
                         "ok": False,
@@ -114,15 +105,6 @@ class PromptLibAPI(api_tools.APIModeHandler):
                         "error": str(e)
                     }, 400
         return {"ok": True, "cancelled": bool(cancelled)}, 200
-
-    def _registered_task_id(self, project_id: int, toolkit_id: int, index_name: str):
-        """The newest task the registry holds for this index; None when it holds none."""
-        wanted = (str(project_id), str(toolkit_id), str(index_name))
-        with self.module.active_index_tasks_lock:
-            for registered_task_id, entries in reversed(self.module.active_index_tasks.items()):
-                if any((str(p), str(t), str(n)) == wanted for (p, t, n) in entries):
-                    return registered_task_id
-        return None
 
 
 class API(api_tools.APIBase):
