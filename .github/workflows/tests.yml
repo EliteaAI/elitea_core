@@ -10,6 +10,6 @@ on:
 
 jobs:
   test:
-    uses: EliteaAI/actions/.github/workflows/python-tests.yml@chore/python-tests-template
+    uses: EliteaAI/actions/.github/workflows/python-tests.yml@main
     with:
       test_command: python tests/run_tests.py -m unit -v
