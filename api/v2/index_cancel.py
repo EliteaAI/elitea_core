@@ -6,8 +6,10 @@ from ...utils.application_tools import (
     get_session_for_schema,
     cancel_toolkit_index_meta,
 )
+from ...models.enums.all import IndexDataStatus
 from ...utils.constants import PROMPT_LIB_MODE
 from ...utils.folder_access import require_folder_access, TOOLKIT_ENTITY_TYPES
+from ...utils.schedule_index_starter import close_index_schedule_run
 
 
 class PromptLibAPI(api_tools.APIModeHandler):
@@ -71,7 +73,14 @@ class PromptLibAPI(api_tools.APIModeHandler):
                         retain_run_chunks=True,
                         session=session,
                     )
-                    if not cancelled:
+                    if cancelled:
+                        # Before the kill: a dying worker's own failure event must not close the run first
+                        try:
+                            close_index_schedule_run(project_id, toolkit_id, index_name, task_id,
+                                                     IndexDataStatus.cancelled)
+                        except Exception:  # pylint: disable=W0703
+                            log.exception(f"Failed to close the schedule run of stopped index {index_name}")
+                    else:
                         log.warning(f"Manual cancel transitioned no row for index {index_name} (task {task_id})")
                     # Signalled only after the cancel has committed: the notify fence reads
                     # the meta row, so a failure event raised in the gap would be reported to
