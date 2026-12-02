@@ -71,7 +71,7 @@ from ..utils.authors import get_authors_data
 from ..utils.schedule_runs import (
     DECISION_REFUSED, ScheduleApproveAllForbidden, ScheduleApproveAllOff, ScheduleApproveAllWebhook,
     ScheduleDecisionForbidden, ScheduleDecisionInvalid, ScheduleRunNotWaiting, apply_schedule_decision,
-    approves_all, check_schedule_decision, schedule_run_actor_id,
+    approves_all, check_schedule_decision, is_running_in_conversation, schedule_run_actor_id,
 )
 from ..utils.schedule_settings import is_run_without_asking_allowed
 from ..utils.internal_tools import (
@@ -136,6 +136,16 @@ def _approve_all_kwargs(session, conversation, rpc_func: str, project_id: int) -
         return {}
     log.debug('Schedule run %s resumes with all sensitive tools approved by its owner', run_id)
     return {'auto_approve_sensitive_actions': True}
+
+
+def _owner_absent_kwargs(session, conversation, rpc_func: str) -> dict:
+    """``owner_absent=True`` for an agent resume of this chat's schedule or webhook run while it runs (#7832)."""
+    if rpc_func != 'applications_predict_sio':
+        return {}
+    run_id = (getattr(conversation, 'meta', None) or {}).get('schedule_run_id')
+    if run_id is None or not is_running_in_conversation(session, run_id, conversation.id):
+        return {}
+    return {'owner_absent': True}
 
 
 def _get_agent_type(
@@ -2943,6 +2953,7 @@ class RPC:
                     **authoring_kwargs(conversation, response_msg.author_participant, parsed.project_id, rpc_func),
                     **_chat_trigger_kwargs(rpc_func),
                     **_approve_all_kwargs(session, conversation, rpc_func, parsed.project_id),
+                    **_owner_absent_kwargs(session, conversation, rpc_func),
                 )
                 self.finalize_timed_out_response(
                     session, response_msg, result, await_task_timeout, project_id=parsed.project_id,

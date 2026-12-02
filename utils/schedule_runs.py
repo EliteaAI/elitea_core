@@ -697,6 +697,13 @@ def approves_all(session, run_id: int) -> bool:
     return (row[1] or {}).get(APPROVE_ALL_KEY) is True
 
 
+def is_running_in_conversation(session, run_id: int, conversation_id: int) -> bool:
+    """True while the run is running and linked to this conversation, as an approved resume finds it."""
+    status = session.scalar(select(EntityScheduleRun.status).where(
+        EntityScheduleRun.id == run_id, EntityScheduleRun.conversation_id == conversation_id))
+    return status == 'running'
+
+
 def record_skipped_run(session, schedule_id: int, reason: str) -> int:
     """Insert a finished `skipped` cron run without a conversation; the run id.
 
