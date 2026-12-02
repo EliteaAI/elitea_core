@@ -33,7 +33,16 @@ def persist_run_refusal(session, response_group, code: str, text: str, ref: str 
     """Keep a refused run's card on its reply: after a reload the UI parses ``meta.error`` into the same card, and the
     one text item stops the next send from clearing the empty closed reply (#7228 follow-up)."""
     error = {'code': code, 'error': text, **({'ref': ref} if ref else {})}
-    response_group.meta = {**(response_group.meta or {}), 'is_error': True, 'error': json.dumps(error)}
+    _persist_closed_failed_reply(session, response_group, json.dumps(error), text)
+
+
+def persist_run_failure(session, response_group, text: str) -> None:
+    """Keep a run refused before it started as a failed reply, so a reload and Run History show it failed."""
+    _persist_closed_failed_reply(session, response_group, text, text)
+
+
+def _persist_closed_failed_reply(session, response_group, error: str, text: str) -> None:
+    response_group.meta = {**(response_group.meta or {}), 'is_error': True, 'error': error}
     flag_modified(response_group, 'meta')
     session.add(TextMessageItem(
         message_group=response_group,
