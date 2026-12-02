@@ -132,21 +132,21 @@ def check_post_access(project_id: int, conversation, user_id: int):
     return NOT_FOUND
 
 
-RUN_DECISION_REFUSED = ({'error': 'Only the user who started this run can approve or reject it'}, 403)
+RUN_DECISION_REFUSED = ({'error': 'Only the user who started this run can continue, approve or reject it'}, 403)
 
 
-def check_continue_access(project_id: int, conversation, paused_group, user_id: int, deciding: bool):
+def check_continue_access(project_id: int, conversation, paused_group, user_id: int):
     """May the caller continue this paused answer (#7808)? None when yes, else the ``(error, status)`` to refuse.
 
-    The resumed run acts as the user it started as and uses their credentials, so:
+    A continue resumes the run from its checkpoint, so:
     - the paused answer must belong to the conversation the request names;
     - the caller must be able to post to the conversation (author, participant, or a public chat), as for a new
       message (``check_post_access``); a chat the caller cannot see answers "not found";
     - a run without a schedule record (an API, MCP or skill run: one participant, no ``schedule_run_id``) is
-      decided only by the user who started it. A project admin reads every run (#6927) but must not act as its
-      caller. A schedule run keeps its own owner rule (``_check_schedule_decision``), checked before this.
-
-    ``deciding``: the request answers a HITL card or a sign-in pause; a plain "continue" keeps the post rule.
+      continued only by the user who started it, whatever the request carries (an approval, a sign-in, or a
+      plain or token-limit continue): it is that user's run, and a resume as anyone else would run it under
+      their identity. A project admin reads every run (#6927) but must not continue it. A schedule run keeps its
+      own owner rule (``_check_schedule_decision``), checked before this.
     """
     if conversation is None or paused_group is None or paused_group.conversation_id != conversation.id:
         return NOT_FOUND
@@ -155,12 +155,21 @@ def check_continue_access(project_id: int, conversation, paused_group, user_id: 
     denied = check_post_access(project_id, conversation, user_id)
     if denied:
         # A project admin can read the run (#6927), so they are told why, not that it is missing
-        if deciding and owned_run and check_read_access(project_id, conversation, user_id) is None:
+        if owned_run and _can_read_quietly(project_id, conversation, user_id):
             return RUN_DECISION_REFUSED
         return denied
-    if deciding and owned_run and conversation.author_id != user_id:
+    if owned_run and conversation.author_id != user_id:
         return RUN_DECISION_REFUSED
     return None
+
+
+def _can_read_quietly(project_id: int, conversation, user_id: int) -> bool:
+    """``check_read_access`` for picking the refusal text only; an admin lookup that fails counts as "cannot read"."""
+    try:
+        return check_read_access(project_id, conversation, user_id) is None
+    except Exception:  # pylint: disable=W0703 -- the request is refused either way; only the message differs
+        log.warning('Admin lookup failed for user %s in project %s; refusing as not found', user_id, project_id)
+        return False
 
 
 def check_owner(conversation, user_id: int, project_id: int | None = None):

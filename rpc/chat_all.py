@@ -2375,9 +2375,9 @@ class RPC:
             schedule_decision, denied = _check_schedule_decision(parsed, current_user['id'])
             if denied:
                 return self._refuse_schedule_decision(sid, parsed, denied)
-            # #7808: a resume runs as the user the run started as, so the caller must be allowed to continue
-            # this chat, and only that user decides a run without a schedule record. A decided schedule run was
-            # checked above: its owner may answer a run someone else started, without being in that chat.
+            # #7808: the caller must be allowed to continue this chat, and a run without a schedule record is
+            # continued only by the user who started it. A decided schedule run was checked above: its owner may
+            # answer a run someone else started, without being in that chat.
             if schedule_decision is None:
                 denied = self._continue_access_refusal(parsed, current_user['id'])
                 if denied:
@@ -3018,14 +3018,13 @@ class RPC:
     @web.method()
     def _continue_access_refusal(self, parsed, caller_id) -> dict | None:
         """The refusal dict when the caller may not continue the paused answer (#7808), else None."""
-        deciding = bool(parsed.hitl_resume or getattr(parsed, 'mcp_auth_resume', False))
         with db.get_session(parsed.project_id) as session:
             conversation = session.query(Conversation).options(
                 selectinload(Conversation.participants),
             ).where(Conversation.uuid == parsed.conversation_uuid).first()
             paused = session.query(ConversationMessageGroup.id, ConversationMessageGroup.conversation_id).where(
                 ConversationMessageGroup.uuid == parsed.message_id).first()
-            denied = check_continue_access(parsed.project_id, conversation, paused, caller_id, deciding)
+            denied = check_continue_access(parsed.project_id, conversation, paused, caller_id)
         if denied is None:
             return None
         body, status = denied

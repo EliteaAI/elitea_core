@@ -29,7 +29,7 @@ def access(monkeypatch):
         return mod
 
     module('pylon'), module('pylon.core')
-    module('pylon.core.tools', log=types.SimpleNamespace(warning=lambda *a, **k: None))
+    module('pylon.core.tools', log=types.SimpleNamespace(warning=lambda *a, **k: None, exception=lambda *a, **k: None))
     module('tools', auth=None, db=None, rpc_tools=None, this=None, config=types.SimpleNamespace(
         ADMINISTRATION_MODE='administration', DEFAULT_MODE='default'))
     pkg = 'continue_access_7808'
@@ -68,54 +68,70 @@ def _group(conversation_id=CONVERSATION):
 
 
 def test_the_author_decides_their_own_api_run(access):
-    assert access.check_continue_access(PROJECT, _chat(), _group(), AUTHOR, deciding=True) is None
+    assert access.check_continue_access(PROJECT, _chat(), _group(), AUTHOR) is None
 
 
 def test_another_member_does_not_see_a_private_run(access, monkeypatch):
     monkeypatch.setattr(access, '_admin_checker', lambda project_id, user_id: lambda: False)
-    assert access.check_continue_access(PROJECT, _chat(), _group(), OTHER, deciding=True) == NOT_FOUND
+    assert access.check_continue_access(PROJECT, _chat(), _group(), OTHER) == NOT_FOUND
 
 
 def test_a_visible_run_is_still_decided_only_by_the_user_who_started_it(access):
     # A public run, or one the caller was added to: they can read it, but approving acts as its author
     for chat in (_chat(private=False), _chat(participants=(AUTHOR, OTHER))):
-        assert access.check_continue_access(PROJECT, chat, _group(), OTHER, deciding=True) == (
-            {'error': 'Only the user who started this run can approve or reject it'}, 403)
+        assert access.check_continue_access(PROJECT, chat, _group(), OTHER) == (
+            {'error': 'Only the user who started this run can continue, approve or reject it'}, 403)
 
 
 def test_a_project_admin_reads_the_run_but_may_not_decide_it(access, monkeypatch):
     monkeypatch.setattr(access, '_admin_checker', lambda project_id, user_id: lambda: user_id == OTHER)
-    assert access.check_continue_access(PROJECT, _chat(), _group(), OTHER, deciding=True) == (
-        {'error': 'Only the user who started this run can approve or reject it'}, 403)
+    assert access.check_continue_access(PROJECT, _chat(), _group(), OTHER) == (
+        {'error': 'Only the user who started this run can continue, approve or reject it'}, 403)
     # A private chat that is not a run stays hidden from the admin, as its GET is
-    assert access.check_continue_access(PROJECT, _chat(run=False), _group(), OTHER, deciding=True) == NOT_FOUND
+    assert access.check_continue_access(PROJECT, _chat(run=False), _group(), OTHER) == NOT_FOUND
 
 
 def test_a_paused_answer_from_another_conversation_is_not_found(access):
-    assert access.check_continue_access(PROJECT, _chat(), _group(conversation_id=99), AUTHOR, deciding=True) == NOT_FOUND
-    assert access.check_continue_access(PROJECT, _chat(), None, AUTHOR, deciding=True) == NOT_FOUND
-    assert access.check_continue_access(PROJECT, None, _group(), AUTHOR, deciding=True) == NOT_FOUND
+    assert access.check_continue_access(PROJECT, _chat(), _group(conversation_id=99), AUTHOR) == NOT_FOUND
+    assert access.check_continue_access(PROJECT, _chat(), None, AUTHOR) == NOT_FOUND
+    assert access.check_continue_access(PROJECT, None, _group(), AUTHOR) == NOT_FOUND
 
 
 def test_a_shared_private_chat_keeps_its_participants(access):
     chat = _chat(run=False, participants=(AUTHOR, SHARED))
-    assert access.check_continue_access(PROJECT, chat, _group(), SHARED, deciding=True) is None
-    assert access.check_continue_access(PROJECT, chat, _group(), OTHER, deciding=True) == NOT_FOUND
+    assert access.check_continue_access(PROJECT, chat, _group(), SHARED) is None
+    assert access.check_continue_access(PROJECT, chat, _group(), OTHER) == NOT_FOUND
 
 
 def test_a_public_chat_is_open_to_the_project(access):
     chat = _chat(private=False, run=False)
-    assert access.check_continue_access(PROJECT, chat, _group(), OTHER, deciding=True) is None
+    assert access.check_continue_access(PROJECT, chat, _group(), OTHER) is None
 
 
 def test_a_schedule_run_is_left_to_its_own_owner_rule(access):
     chat = _chat(private=False, schedule=True)
-    assert access.check_continue_access(PROJECT, chat, _group(), OTHER, deciding=True) is None
+    assert access.check_continue_access(PROJECT, chat, _group(), OTHER) is None
 
 
-def test_a_plain_continue_keeps_the_post_rule(access):
+def test_a_plain_continue_of_someone_elses_run_is_refused_too(access):
+    # A token-limit or plain continue resumes the run as well: only its starter may do it
     chat = _chat(private=False)
-    assert access.check_continue_access(PROJECT, chat, _group(), OTHER, deciding=False) is None
+    assert access.check_continue_access(PROJECT, chat, _group(), OTHER) == (
+        {'error': 'Only the user who started this run can continue, approve or reject it'}, 403)
+
+
+def test_a_plain_continue_of_a_public_chat_keeps_the_post_rule(access):
+    chat = _chat(private=False, run=False)
+    assert access.check_continue_access(PROJECT, chat, _group(), OTHER) is None
+
+
+def test_a_failing_admin_lookup_refuses_as_not_found(access, monkeypatch):
+    def broken(project_id, user_id):
+        def check():
+            raise TimeoutError('admin RPC')
+        return check
+    monkeypatch.setattr(access, '_admin_checker', broken)
+    assert access.check_continue_access(PROJECT, _chat(), _group(), OTHER) == NOT_FOUND
 
 
 def _continue_body():
