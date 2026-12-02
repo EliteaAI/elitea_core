@@ -34,6 +34,7 @@ from .skill_utils import (
     release_unreferenced_contents,
 )
 from .utils import get_public_project_id
+from ..models.enums.all import PublishStatus
 from ..models.skill import SkillVersion, SkillVersionFile
 from ..models.pd.skill_file import SkillFileModel, describe_manifest, describe_runtime_files
 
@@ -198,11 +199,15 @@ def build_file_entry(path: str, data: bytes) -> dict:
     }
 
 
-def _load_version(session, skill_id: int, version_id: int, for_update: bool = False) -> SkillVersion:
+def _load_version(
+    session, skill_id: int, version_id: int, for_update: bool = False, published_only: bool = False,
+) -> SkillVersion:
     query = session.query(SkillVersion).filter(
         SkillVersion.skill_id == skill_id,
         SkillVersion.id == version_id,
     )
+    if published_only:
+        query = query.filter(SkillVersion.status == PublishStatus.published)
     version = (query.with_for_update() if for_update else query).first()
     if not version:
         raise SkillVersionNotFoundError(skill_id, version_id=version_id)
@@ -235,10 +240,13 @@ def _manifest_entry(version_file: SkillVersionFile) -> dict:
     return serialize(SkillFileModel.model_validate(version_file))
 
 
-def list_version_files(project_id: int, skill_id: int, version_id: int, session=None) -> list:
-    """The version's manifest: every file with its size, type and hash, never the bytes."""
+def list_version_files(
+    project_id: int, skill_id: int, version_id: int, session=None, published_only: bool = False,
+) -> list:
+    """The version's manifest: every file with its size, type and hash, never the bytes. With ``published_only`` a
+    version that is not published is not found, as the catalog shows no other."""
     with _skill_session(session, project_id) as s:
-        version = _load_version(s, skill_id, version_id)
+        version = _load_version(s, skill_id, version_id, published_only=published_only)
         return [_manifest_entry(version_file) for version_file in version.files]
 
 
@@ -274,10 +282,12 @@ def _still_names(session, version_file_id: int, sha256: str) -> bool:
     return current is not None and current.sha256 == sha256
 
 
-def read_version_file(project_id: int, skill_id: int, version_id: int, path: str, session=None) -> tuple:
-    """The manifest entry and the bytes of one file."""
+def read_version_file(
+    project_id: int, skill_id: int, version_id: int, path: str, session=None, published_only: bool = False,
+) -> tuple:
+    """The manifest entry and the bytes of one file; with ``published_only``, of a published version only."""
     with _skill_session(session, project_id) as s:
-        version = _load_version(s, skill_id, version_id)
+        version = _load_version(s, skill_id, version_id, published_only=published_only)
         version_file = find_version_file(s, version.id, normalize_skill_file_path(path))
         if not version_file:
             raise SkillFileNotFoundError(version_id, path)
