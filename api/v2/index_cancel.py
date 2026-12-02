@@ -6,8 +6,10 @@ from ...utils.application_tools import (
     get_session_for_schema,
     cancel_toolkit_index_meta,
 )
+from ...models.enums.all import IndexDataStatus
 from ...utils.constants import PROMPT_LIB_MODE
 from ...utils.folder_access import require_folder_access, TOOLKIT_ENTITY_TYPES
+from ...utils.schedule_index_starter import close_index_schedule_run
 
 
 class PromptLibAPI(api_tools.APIModeHandler):
@@ -85,6 +87,8 @@ class PromptLibAPI(api_tools.APIModeHandler):
                     elif task_id:
                         log.warning(f"Skipping task stop for index {index_name}: task {task_id} not "
                                     f"corroborated by row or registry (task may already be dead)")
+                    if cancelled:
+                        _close_schedule_run(project_id, toolkit_id, index_name, task_id)
                 except IndexMetaLockTimeoutError as e:
                     return {
                         "ok": False,
@@ -96,6 +100,14 @@ class PromptLibAPI(api_tools.APIModeHandler):
                         "error": str(e)
                     }, 400
         return {"ok": True, "cancelled": bool(cancelled)}, 200
+
+
+def _close_schedule_run(project_id: int, toolkit_id: int, index_name: str, task_id) -> None:
+    """The killed task sends no final status event, so its schedule run or Test run is ended here."""
+    try:
+        close_index_schedule_run(project_id, toolkit_id, index_name, task_id, IndexDataStatus.cancelled)
+    except Exception:  # pylint: disable=W0703
+        log.exception(f"Failed to close the schedule run of stopped index {index_name} (task {task_id})")
 
 
 class API(api_tools.APIBase):

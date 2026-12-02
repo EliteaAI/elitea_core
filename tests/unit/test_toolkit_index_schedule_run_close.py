@@ -3,8 +3,10 @@
 The real schedule models, run writers and index starter run on one SQLite database. The modules around the starter
 (index worker access, admission, tokens) are stand-ins: nothing here dispatches a task.
 """
+import contextlib
 import pathlib
 import sys
+import threading
 import types
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -347,3 +349,140 @@ def test_a_close_that_raises_does_not_stop_the_status_event(stream):
     stream.process({'state': 'raises', 'task_id': TASK_ID, 'index_name': 'docs', 'toolkit_id': TOOLKIT_ID,
                     'project_id': PROJECT_ID})
     assert [kind for kind, _ in stream.handled] == ['notified', 'registry']
+
+
+class IndexRow:
+    """The `index_meta` row the cancel endpoint reads: its `cmetadata` only."""
+
+    def __init__(self, task_id):
+        self.cmetadata = {'task_id': task_id, 'state': 'in_progress'}
+
+
+@pytest.fixture
+def cancel_endpoint(env):
+    """The manual Stop handler with the real run close; the vector store is a row in memory (#7845)."""
+    tools = sys.modules['tools']
+    tools.api_tools = types.SimpleNamespace(
+        APIModeHandler=object, APIBase=object, endpoint_metrics=lambda f: f, with_modes=lambda params: params)
+    tools.auth = types.SimpleNamespace(
+        decorators=types.SimpleNamespace(check_api=lambda *a, **k: (lambda f: f)),
+        current_user=lambda: {'id': OWNER_ID})
+    tools.config = types.SimpleNamespace(ADMINISTRATION_MODE='administration', DEFAULT_MODE='default')
+    for name in ('constants', 'folder_access'):
+        sys.modules[f'{PACKAGE}.utils.{name}'] = sqlite_db.LenientModule(f'{PACKAGE}.utils.{name}')
+    sys.modules[f'{PACKAGE}.utils.folder_access'].require_folder_access = lambda *a, **k: (lambda f: f)
+    sqlite_db.package(f'{PACKAGE}.api')
+    sqlite_db.package(f'{PACKAGE}.api.v2')
+    endpoint = types.SimpleNamespace(row=IndexRow(TASK_ID), cancels=[], stops=[], cancel_result=True)
+
+    @contextlib.contextmanager
+    def schema_session(connection_string, schema):
+        yield None
+
+    def cancel(*args, **kwargs):
+        endpoint.cancels.append(kwargs['expected_task_id'])
+        return endpoint.cancel_result
+
+    application_tools = sys.modules[f'{PACKAGE}.utils.application_tools']
+    vars(application_tools).update(
+        IndexMetaLockTimeoutError=type('IndexMetaLockTimeoutError', (Exception,), {}),
+        load_toolkit_for_index=lambda *args: ('3', 'postgresql://x', None),
+        get_session_for_schema=schema_session,
+        get_toolkit_index_meta=lambda session, index_name: endpoint.row,
+        cancel_toolkit_index_meta=cancel)
+    module = load_module_with_stubs(PLUGIN_ROOT / 'api/v2/index_cancel.py', f'{PACKAGE}.api.v2.index_cancel')
+    handler = types.SimpleNamespace(module=types.SimpleNamespace(
+        active_index_tasks_lock=threading.Lock(), active_index_tasks={},
+        task_node=types.SimpleNamespace(stop_task=endpoint.stops.append)))
+    endpoint.stop = lambda task_id=TASK_ID, index_name='docs': module.PromptLibAPI.delete(
+        handler, PROJECT_ID, TOOLKIT_ID, index_name, task_id)
+    return endpoint
+
+
+@pytest.fixture
+def stopped_task(env):
+    """The `stopped` callback's index reconcile with the real run close; the cancel is a stand-in (#7845)."""
+    for name in ('models.message_group', 'utils.admission', 'utils.parallel_hitl', 'utils.sio_utils',
+                 'utils.toolkit_authorization'):
+        sys.modules[f'{PACKAGE}.{name}'] = sqlite_db.LenientModule(f'{PACKAGE}.{name}')
+    sqlite_db.package(f'{PACKAGE}.methods')
+    sys.modules['requests'] = sqlite_db.LenientModule('requests')
+    sys.modules['pylon.core.tools'] = types.SimpleNamespace(
+        log=sys.modules['pylon.core.tools'].log,
+        web=types.SimpleNamespace(method=lambda *a, **k: (lambda f: f)))
+    module = load_module_with_stubs(PLUGIN_ROOT / 'methods/task_callbacks.py', f'{PACKAGE}.methods.task_callbacks')
+    callback = types.SimpleNamespace(cancel_result=True)
+    module.resolve_toolkit_index_connection = lambda project_id, toolkit_id, user_id: ('postgresql://x', '3')
+    module.cancel_toolkit_index_meta = lambda *args, **kwargs: callback.cancel_result
+    method = types.SimpleNamespace()
+    method._close_stopped_index_run = lambda *args: module.Method._close_stopped_index_run(method, *args)
+    callback.reconcile = lambda task_id=TASK_ID: module.Method._cancel_stopped_index(
+        method, PROJECT_ID, TOOLKIT_ID, 'docs', task_id)
+    return callback
+
+
+def test_a_manual_stop_ends_the_schedule_run_as_cancelled(env, cancel_endpoint):
+    schedule_id = env.seed_schedule()
+    run_id = env.add_run(schedule_id)
+    assert cancel_endpoint.stop() == ({'ok': True, 'cancelled': True}, 200)
+    status, reason = env.run(run_id)
+    assert status == 'failed'
+    assert env.starter.CANCELLED in reason
+    assert cancel_endpoint.stops == [TASK_ID]
+    with env.session_factory() as session:
+        assert session.get(env.EntitySchedule, schedule_id).last_run_status == 'failed'
+
+
+def test_a_manual_stop_ends_the_test_run_of_the_index(env, cancel_endpoint):
+    run_id = env.add_run(None, trigger='test', form={'toolkit_id': TOOLKIT_ID, 'index_name': 'docs'})
+    cancel_endpoint.stop()
+    assert env.run(run_id)[0] == 'failed'
+
+
+def test_a_manual_stop_of_a_row_that_lost_its_task_id_ends_the_run_of_the_requested_task(env, cancel_endpoint):
+    run_id = env.add_run(env.seed_schedule())
+    cancel_endpoint.row = IndexRow(None)
+    cancel_endpoint.stop()
+    assert env.run(run_id)[0] == 'failed'
+
+
+def test_a_stale_stop_of_another_task_cancels_nothing_and_leaves_the_run_running(env, cancel_endpoint):
+    run_id = env.add_run(env.seed_schedule())
+    cancel_endpoint.stop(task_id='task-old')
+    assert cancel_endpoint.cancels == []
+    assert env.run(run_id)[0] == 'running'
+
+
+def test_a_stop_that_transitions_no_row_leaves_the_run_running(env, cancel_endpoint):
+    run_id = env.add_run(env.seed_schedule())
+    cancel_endpoint.cancel_result = False
+    cancel_endpoint.stop()
+    assert env.run(run_id)[0] == 'running'
+
+
+def test_a_manual_stop_leaves_the_run_of_another_index_running(env, cancel_endpoint):
+    other = env.add_run(env.seed_schedule('wiki'))
+    cancel_endpoint.stop()
+    assert env.run(other)[0] == 'running'
+
+
+def test_a_killed_index_task_ends_its_schedule_run_as_cancelled(env, stopped_task):
+    run_id = env.add_run(env.seed_schedule())
+    stopped_task.reconcile()
+    status, reason = env.run(run_id)
+    assert status == 'failed'
+    assert env.starter.CANCELLED in reason
+
+
+def test_a_killed_task_whose_row_is_not_in_progress_leaves_the_run_for_its_own_event(env, stopped_task):
+    run_id = env.add_run(env.seed_schedule())
+    stopped_task.cancel_result = False
+    stopped_task.reconcile()
+    assert env.run(run_id)[0] == 'running'
+
+
+def test_a_manual_stop_then_its_stopped_callback_send_one_notice(env, cancel_endpoint, stopped_task):
+    env.add_run(env.seed_schedule())
+    cancel_endpoint.stop()
+    stopped_task.reconcile()
+    assert [event for event, _, _ in env.notices] == ['schedule_run_failed']
