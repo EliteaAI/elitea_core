@@ -11,7 +11,9 @@ is worked out from data already stored; nothing is written when a run ends (PO d
 6. otherwise                       -> success
 
 A pause is stored on the answer's meta (``hitl_interrupt`` / ``hitl_interrupts``, ``authorization_requests``) and
-removed when it is answered, rejected or expires, so a stored pause is a run still waiting.
+removed when it is answered or rejected, when the run is stopped or times out, and when the answer is regenerated, so a
+stored pause is a run still waiting. A run without a schedule record has no approval deadline: a pause nobody answers
+keeps the row waiting until one of those happens (a schedule run expires after ``approval_wait_hours``).
 
 A stopped chat run reads success (AC-24a). The display (`run_outcomes`) and the filter (`outcome_condition`) apply
 the same rule, so a filter never lists a run its row would show differently.
