@@ -25,7 +25,6 @@ def admission():
     return _load("utils/admission.py", {"MESSAGES", "GENERIC_MESSAGE", "storable_refusal"}, namespace)
 
 
-
 @pytest.fixture(scope="module")
 def message_stream():
     namespace = {"json": json, "flag_modified": lambda *_: None, "TextMessageItem": Item}
