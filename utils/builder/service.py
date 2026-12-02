@@ -27,6 +27,10 @@ VERSION_FIELDS = frozenset({
     'pipeline_settings', 'tags', 'meta', 'agent_type', 'notes',
 })
 APPLICATION_FIELDS = APPLICATION_LEVEL_FIELDS | VERSION_FIELDS
+# #7860: toolkit ids (from builder_find) to attach to the agent / pipeline version. Not a version field: `apply`
+# links each one through the toolkit relation endpoint, the same as the Tools section of the editor.
+TOOLKITS_FIELD = pipelines.TOOLKITS_FIELD
+ATTACHABLE = ('agent', 'pipeline')
 # Skill: `name` / `description` belong to the skill; version content goes under `version` in the same PUT.
 SKILL_LEVEL_FIELDS = frozenset({'name', 'description'})
 SKILL_VERSION_FIELDS = frozenset({'instructions', 'tags', 'meta', 'run_settings'})
@@ -89,6 +93,12 @@ def _masked(args, path=''):
 
 def _is_mcp(row) -> bool:
     return row.get('type') == 'mcp' or bool((row.get('meta') or {}).get('mcp'))
+
+
+def _selected_tools(row) -> list:
+    """The tools a toolkit row exposes (`settings.selected_tools`); [] when it lists none (e.g. "all tools")."""
+    tools = ((row or {}).get('settings') or {}).get('selected_tools') or []
+    return [t for t in tools if isinstance(t, str)]
 
 
 def _invalid(message, errors=None):
@@ -175,7 +185,9 @@ class BuilderService:
             wanted = (query or '').lower()
             candidates = [
                 {'id': r.get('id'), 'name': r.get('name') or r.get('label') or r.get('display_name'),
-                 **({'mcp': True} if entity_type == 'toolkit' and _is_mcp(r) else {})}
+                 **({'mcp': True} if entity_type == 'toolkit' and _is_mcp(r) else {}),
+                 # #7860: the tool names a toolkit/mcp node may call, so the model never has to guess one
+                 **({'tools': _selected_tools(r)} if entity_type == 'toolkit' and _selected_tools(r) else {})}
                 for r in rows if isinstance(r, dict)
                 and (not wanted or wanted in ' '.join(str(r.get(k) or '') for k in ('name', 'label', 'display_name')).lower()
                      or (entity_type == 'model' and wanted in ('embedding', 'embeddings')))
@@ -252,8 +264,12 @@ class BuilderService:
         result = {'status': 'ok', 'state': state, 'revision': cs.revision(state)}
         if entity_type == 'pipeline' and state.get('instructions'):
             # #6388: what is already wrong, so the Builder can fix it while it is there
-            result['pipeline_check'] = pipelines.health(state['instructions'],
-                                                        self._pipeline_context(state, entity_id))
+            check = pipelines.health(state['instructions'], self._pipeline_context(state, entity_id))
+            # #7860: and the tool nodes the runtime could not connect (toolkit not attached, tool it doesn't have)
+            attached = self._attached.get((entity_id, state.get('version_id'))) or []
+            check['errors'] = pipelines.as_errors(pipelines.unconnected_tools(
+                None, state['instructions'], after_toolkits=attached)) + check['errors']
+            result['pipeline_check'] = check
         return self._with_playbook(entity_type, result)
 
     def _with_playbook(self, entity_type, result):
@@ -325,6 +341,11 @@ class BuilderService:
         if 'version_name' in changes:
             return _invalid("version_name can't be changed; create a new version instead",
                             [{'field': 'version_name', 'message': 'read-only'}])
+        changes, attach, stop = self._split_toolkits(entity_type, changes)
+        if stop:
+            return stop
+        already = {t.get('id') for t in self._attached.get((entity_id, version_id)) or [] if isinstance(t, dict)}
+        attach = [t for t in attach if t['id'] not in already]
         try:
             after = cs.apply_changes(state, changes, allowed_fields=allowed)
         except cs.ChangeError as exc:
@@ -334,29 +355,83 @@ class BuilderService:
                               previous_starters=state.get('conversation_starters'))
         if errors:
             return _invalid('The change breaks a platform limit; nothing was saved.', errors)
-        refusal = self._pipeline_refusal(entity_type, state, after, changes, entity_id)
+        refusal = self._pipeline_refusal(entity_type, state, after, changes, entity_id, attach)
         if refusal:
             return refusal
         delta = cs.diff(state, after)
-        if not delta:
+        if not delta and not attach:
             return {'status': 'unchanged', 'message': 'Nothing to change.'}
         return self._store({'entity_type': entity_type, 'op': 'update', 'entity_id': entity_id,
                             'version_id': version_id, 'before': state, 'after': after, 'fields': sorted(changes),
                             'raw_sha': (raw or {}).get('instructions_sha256'), 'destructive': False,
-                            'name': display_name or after.get('name') or state.get('name')})
+                            'name': display_name or after.get('name') or state.get('name'),
+                            **({'attach': attach} if attach else {})})
+
+    def _split_toolkits(self, entity_type, changes):
+        """(changes without `toolkits`, [{id, name, type, tools}], stop) for `toolkits: [<toolkit id>, ...]`.
+
+        #7860: each id must be a toolkit of this project (one builder_find returned); the rows carry the names the
+        pipeline check needs. A non-agent/pipeline type, a non-integer id or an unknown one stops the proposal.
+        """
+        if TOOLKITS_FIELD not in (changes or {}):
+            return changes, [], None
+        ids = changes[TOOLKITS_FIELD]
+        rest = {k: v for k, v in changes.items() if k != TOOLKITS_FIELD}
+        if entity_type not in ATTACHABLE:
+            return rest, [], _invalid(f'toolkits can be attached only to an agent or pipeline, not a {entity_type}',
+                                      [{'field': TOOLKITS_FIELD, 'message': 'not supported for this type'}])
+        if isinstance(ids, (int, str)):
+            ids = [ids]
+        wanted = []
+        for value in ids if isinstance(ids, list) else [None]:
+            value = value.get('id') if isinstance(value, dict) else value
+            if isinstance(value, str) and value.isdigit():
+                value = int(value)
+            if not isinstance(value, int) or isinstance(value, bool):
+                return rest, [], _invalid('toolkits must be a list of toolkit ids from post_elitea_core_builder_find',
+                                          [{'field': TOOLKITS_FIELD, 'message': f'not a toolkit id: {value!r}'}])
+            wanted.append(value)
+        rows = self._toolkit_rows()
+        unknown = [i for i in wanted if i not in rows]
+        if unknown:
+            return rest, [], _invalid(
+                f"no toolkit with id {', '.join(map(str, unknown))} in this project; "
+                "use the id from post_elitea_core_builder_find with type 'toolkit'",
+                [{'field': TOOLKITS_FIELD, 'message': f'unknown toolkit id {i}'} for i in unknown])
+        return rest, [rows[i] for i in dict.fromkeys(wanted)], None
+
+    def _toolkit_rows(self) -> dict:
+        """{toolkit id: {id, name, type, tools}} for every toolkit of the project, MCP included."""
+        rows = {}
+        for args in ({}, {'mcp': 'true'}):
+            answer = self.call(LOOKUP_OPS['toolkit'], args)
+            if isinstance(answer, dict):
+                answer = answer.get('rows', answer.get('items', []))
+            for row in answer or []:
+                if isinstance(row, dict) and isinstance(row.get('id'), int):
+                    rows[row['id']] = {'id': row['id'], 'name': row.get('name'), 'type': row.get('type'),
+                                       'tools': _selected_tools(row)}
+        return rows
 
     # A change to either one can introduce a validator error: the YAML itself, or the trigger it runs on (R31).
     _PIPELINE_CHECKED_FIELDS = ('instructions', 'pipeline_settings')
 
-    def _pipeline_refusal(self, entity_type, before, after, changes, entity_id=None):
-        """#6388: a pipeline change that introduces validator errors is refused before the Changes card."""
-        if entity_type != 'pipeline' or not any(f in (changes or {}) for f in self._PIPELINE_CHECKED_FIELDS):
+    def _pipeline_refusal(self, entity_type, before, after, changes, entity_id=None, attach=None):
+        """#6388: a pipeline change that introduces validator errors is refused before the Changes card.
+        #7860: so is a tool node whose toolkit isn't attached (or attached by this change), or whose tool that
+        toolkit doesn't have: the run would fail with "not found in the provided tools"."""
+        if entity_type != 'pipeline' or not (attach or any(f in (changes or {}) for f in self._PIPELINE_CHECKED_FIELDS)):
             return None
         schemas = self._tool_schemas_for(after, entity_id)  # the attached toolkits are the same on both sides
         errors = pipelines.new_errors(
             (before or {}).get('instructions'), (after or {}).get('instructions'),
             after_context=pipelines.context_for(pipelines.trigger_of(after), schemas),
             before_context=pipelines.context_for(pipelines.trigger_of(before), schemas))
+        attached = [t for t in self._attached.get((entity_id, (after or {}).get('version_id'))) or []
+                    if isinstance(t, dict)]
+        errors += pipelines.unconnected_tools(
+            (before or {}).get('instructions'), (after or {}).get('instructions'),
+            before_toolkits=attached, after_toolkits=attached + list(attach or []))
         return _invalid(pipelines.REFUSAL, pipelines.as_errors(errors)) if errors else None
 
     def _pipeline_context(self, state, entity_id=None):
@@ -377,6 +452,17 @@ class BuilderService:
         return {name: by_type[kind] for name, kind in types_by_name.items() if by_type.get(kind)} or None
 
     def _propose_create(self, entity_type, fields):
+        fields, attach, stop = self._split_toolkits(entity_type, fields)
+        if stop:
+            return stop
+        # #7860: a field create doesn't know was dropped without a word (e.g. `yaml` for `instructions`, `tools`)
+        allowed = {'agent': APPLICATION_FIELDS, 'pipeline': APPLICATION_FIELDS, 'skill': SKILL_FIELDS,
+                   'project_context': PROJECT_CONTEXT_FIELDS}[entity_type]
+        unknown = sorted(set(fields or {}) - set(allowed))
+        if unknown:
+            hint = f"; attach toolkits with {TOOLKITS_FIELD}: [<toolkit id>]" if entity_type in ATTACHABLE else ''
+            return _invalid(f"{', '.join(unknown)}: unknown field; allowed: {', '.join(sorted(allowed))}{hint}",
+                            [{'field': f, 'message': 'unknown field'} for f in unknown])
         try:
             fields = cs.apply_changes({f: [] for f in LIST_FIELDS if f in (fields or {})}, fields)
         except cs.ChangeError as exc:
@@ -398,11 +484,12 @@ class BuilderService:
         errors = limits.check(entity_type, fields, max_starters=self.max_starters)
         if errors:
             return _invalid('The change breaks a platform limit; nothing was saved.', errors)
-        refusal = self._pipeline_refusal(entity_type, None, fields, fields)
+        refusal = self._pipeline_refusal(entity_type, None, fields, fields, attach=attach)
         if refusal:
             return refusal
         return self._store({'entity_type': entity_type, 'op': 'create', 'entity_id': None, 'before': None,
-                            'after': dict(fields), 'destructive': False, 'name': fields.get('name')})
+                            'after': dict(fields), 'destructive': False, 'name': fields.get('name'),
+                            **({'attach': attach} if attach else {})})
 
     def _propose_operation(self, op_id, args):
         try:
@@ -481,7 +568,41 @@ class BuilderService:
         if not self.store.claim_apply(changeset_id):
             return _invalid('This changeset was already applied.')
         response = self._dispatch(row)
-        return self._result(row, response)
+        result = self._result(row, response)
+        if row.get('attach') and result.get('status') == 'applied':
+            self._attach_toolkits(row, response, result)
+        return result
+
+    def _attach_toolkits(self, row, response, result):
+        """#7860: link each proposed toolkit to the version just created or updated, and say exactly what happened.
+
+        The entity is already saved, so a failed link doesn't undo it: the result names what failed, and
+        `status` becomes `partial` so the model doesn't report success.
+        """
+        chip = result.get('chip') or {}
+        entity_id = row['entity_id'] if row['op'] != 'create' else (response or {}).get('id') or chip.get('id')
+        version_id = row.get('version_id') if row['op'] != 'create' else chip.get('version_id')
+        attached, failed = [], []
+        for toolkit in row['attach']:
+            if not entity_id or not version_id:
+                failed.append(f"{toolkit['name']} (no version to attach to)")
+                continue
+            answer = self.call('link_toolkit', {
+                'tool_id': toolkit['id'], 'entity_id': entity_id, 'entity_version_id': version_id,
+                'entity_type': 'agent', 'has_relation': True})
+            if isinstance(answer, dict) and answer.get('error'):
+                failed.append(f"{toolkit['name']} ({answer['error']})")
+            else:
+                attached.append(toolkit['name'])
+        if attached:
+            result['summary'] += '\n- Attached toolkits: ' + ', '.join(attached)
+            result['attached_toolkits'] = attached
+        if failed:
+            result['summary'] += '\n- Not attached: ' + '; '.join(failed)
+            result['not_attached'] = failed
+            result['status'] = 'partial'
+            result['message'] = ('Saved, but some toolkits could not be attached; the pipeline fails at the nodes that '
+                                 'call them until they are attached.')
 
     def _dispatch(self, row):
         kind, op, after = row['entity_type'], row['op'], row['after']
