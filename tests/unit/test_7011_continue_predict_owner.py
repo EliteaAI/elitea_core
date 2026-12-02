@@ -614,10 +614,10 @@ class _PredictCalls:
         return call
 
 
-def _continue_predict(schedule_meta, events, allowed=True, **request):
+def _continue_predict(schedule_meta, events, allowed=True, names=None, **request):
     """Run the real `continue_predict_sio` of rpc/chat_all.py; return the predict calls it made.
 
-    Every name the method reads from the module is a MagicMock unless it is set here.
+    Every name the method reads from the module is a MagicMock unless it is set here or in `names`.
     """
     cls = next(node for node in ast.parse(CHAT_ALL).body if getattr(node, 'name', None) == 'RPC')
     method = next(node for node in cls.body if getattr(node, 'name', None) == 'continue_predict_sio')
@@ -626,10 +626,11 @@ def _continue_predict(schedule_meta, events, allowed=True, **request):
         arg.annotation = None
     used = {node.id for node in ast.walk(method) if isinstance(node, ast.Name)} - set(dir(builtins))
     helpers = [node for node in ast.parse(CHAT_ALL).body
-               if getattr(node, 'name', None) in {'_chat_trigger_kwargs', '_approve_all_kwargs'}]
+               if getattr(node, 'name', None) in {
+                   '_chat_trigger_kwargs', '_approve_all_kwargs', '_owner_absent_kwargs'}]
     calls = _PredictCalls()
     resumed = types.SimpleNamespace(author_participant=None, reply_to_id=None, uuid='m-1')
-    conversation = types.SimpleNamespace(meta=schedule_meta, uuid='c-1')
+    conversation = types.SimpleNamespace(id=CONVERSATION_ID, meta=schedule_meta, uuid='c-1')
     response = types.SimpleNamespace(
         meta={'generation': 'g'}, message_items=[], author_participant=types.SimpleNamespace(entity_name='agent'),
         author_participant_id=3, uuid='m-1', reply_to_id=5, is_streaming=False, id=6)
@@ -679,6 +680,8 @@ def _continue_predict(schedule_meta, events, allowed=True, **request):
         'is_token_limit_continuation': lambda **_: False,
         'pop_skill_dispatch': lambda *_: ({}, None), 'pop_chat_skills': lambda _payload: {},
         'authoring_kwargs': lambda *_: {},
+        'is_running_in_conversation': lambda *_: False,
+        **(names or {}),
     })
     namespace = load_cut([*helpers, method], namespace, 'chat_all.py')
     # (#7228) the method imports the credential-form gate lazily, relative to its package: resolve it to a
