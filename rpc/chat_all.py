@@ -42,7 +42,7 @@ from ..utils.run_status import RunStatus, build_notice, send_notice
 from ..models.message_items.attachment import AttachmentMessageItem
 from ..utils.attachments import NotSupportableProcessorExtension, read_file_content, process_single_attachment_file
 from ..utils.sio_utils import SioEvents, SioValidationError, emit_refusal
-from ..utils.conversation_access import check_mentions, check_post_access
+from ..utils.conversation_access import check_continue_access, check_mentions, check_post_access
 from ..utils.application_utils import build_skill_mappings_list
 from ..utils.skill_utils import validate_agent_skills, SkillInvocationLimitError, SkillVersionDeletedError
 from ..utils.project_skills import UnknownSkillMentionError
@@ -2385,6 +2385,13 @@ class RPC:
             schedule_decision, denied = _check_schedule_decision(parsed, current_user['id'])
             if denied:
                 return self._refuse_schedule_decision(sid, parsed, denied)
+            # #7808: the caller must be allowed to continue this chat, and a run without a schedule record is
+            # continued only by the user who started it. A decided schedule run was checked above: its owner may
+            # answer a run someone else started, without being in that chat.
+            if schedule_decision is None:
+                denied = self._continue_access_refusal(parsed, current_user['id'])
+                if denied:
+                    return self._refuse_schedule_decision(sid, parsed, denied)
         # The owner decides, but the run resumes as the user it started as; the run log keeps who decided
         resume_user_id = _resume_user_id(parsed.project_id, schedule_decision, current_user['id'])
         if resume_user_id != current_user['id']:
@@ -3018,6 +3025,22 @@ class RPC:
     def _end_chat_run(self, session, project_id, msg_group, status) -> None:
         """Tell its users' lists a run ended outside the stream-end path (EL-7385)."""
         send_notice(self.context.sio, build_notice(session, project_id, msg_group, status))
+
+    @web.method()
+    def _continue_access_refusal(self, parsed, caller_id) -> dict | None:
+        """The refusal dict when the caller may not continue the paused answer (#7808), else None."""
+        with db.get_session(parsed.project_id) as session:
+            conversation = session.query(Conversation).options(
+                selectinload(Conversation.participants),
+            ).where(Conversation.uuid == parsed.conversation_uuid).first()
+            paused = session.query(ConversationMessageGroup.id, ConversationMessageGroup.conversation_id).where(
+                ConversationMessageGroup.uuid == parsed.message_id).first()
+            denied = check_continue_access(parsed.project_id, conversation, paused, caller_id)
+        if denied is None:
+            return None
+        body, status = denied
+        log.warning('Continue refused (%s) for user %s on conversation %s', status, caller_id, parsed.conversation_uuid)
+        return {**body, 'status': status}
 
     @web.method()
     def _refuse_schedule_decision(self, sid, parsed, denied: dict) -> dict:
