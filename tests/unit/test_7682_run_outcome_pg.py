@@ -142,3 +142,49 @@ def test_a_record_the_meta_does_not_name_does_not_decide_the_filter(conn):
     conn.execute(text("INSERT INTO entity_schedule_runs VALUES (10, 1, 2, 'failed')"))
 
     assert _kept(conn, 'failed') == set()
+
+
+# --- #7814: a run that waits on a person reads waiting_for_approval, in the filter and the display ----------------
+
+PAUSES = {
+    1: {'hitl_interrupt': {'type': 'hitl', 'tool_name': 'create_file'}},
+    2: {'hitl_interrupts': [{'interrupt_id': 'a'}, {'interrupt_id': 'b'}]},
+    3: {'authorization_requests': [{'id': 'auth-1'}]},
+}
+SETTLED = {
+    4: {},                                                       # answered: the pause was removed
+    5: {'hitl_interrupts': [], 'authorization_requests': []},     # emptied lists
+    6: {'hitl_interrupt': None},                                 # a JSON null is no pause
+    7: {'is_error': True},
+    8: {'input_guardrail': {'verdict': 'block'}},
+}
+
+
+def _seed_last_groups(conn, metas):
+    import json
+    for conv_id, meta in metas.items():
+        conn.execute(text("INSERT INTO chat_conversations VALUES (:id, '{}')"), {'id': conv_id})
+        # An older answer that paused, then the last one: only the last group decides
+        conn.execute(text("INSERT INTO chat_message_group VALUES (:gid, :id, now(), :old)"),
+                     {'gid': conv_id * 10, 'id': conv_id, 'old': json.dumps(PAUSES[1])})
+        conn.execute(text("INSERT INTO chat_message_group VALUES (:gid, :id, now(), :meta)"),
+                     {'gid': conv_id * 10 + 1, 'id': conv_id, 'meta': json.dumps(meta)})
+
+
+def test_a_paused_run_is_waiting_and_nothing_else(conn):
+    _seed_last_groups(conn, {**PAUSES, **SETTLED})
+
+    assert _kept(conn, 'waiting_for_approval') == {1, 2, 3}
+    assert _kept(conn, 'success') == {4, 5, 6}
+    assert _kept(conn, 'failed') == {7}
+    assert _kept(conn, 'blocked') == {8}
+
+
+def test_the_filter_and_the_display_agree_on_every_status(conn):
+    _seed_last_groups(conn, {**PAUSES, **SETTLED})
+    rows = conn.execute(text(
+        'SELECT g.conversation_id, g.meta, false FROM chat_message_group g '
+        'WHERE g.id IN (SELECT max(id) FROM chat_message_group GROUP BY conversation_id)')).all()
+    display = {row[0]: OUTCOME._outcome_of_last_group(tuple(row)) for row in rows}
+    for outcome in ('waiting_for_approval', 'success', 'failed', 'blocked'):
+        assert _kept(conn, outcome) == {cid for cid, value in display.items() if value == outcome}, outcome
