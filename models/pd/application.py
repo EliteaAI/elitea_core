@@ -475,8 +475,10 @@ class MultiplePublishedApplicationListModel(MultipleApplicationListModel):
 class ApplicationRelationModel(BaseModel):
     # Parent agent fields (the agent receiving the sub-agent)
     # Aliased as entity_* for MCP to avoid collision with path params (which are the child/sub-agent)
-    application_id: int = Field(..., alias='entity_id')
-    version_id: int = Field(..., alias='entity_version_id')
+    application_id: int = Field(..., alias='entity_id', description=(
+        'Parent agent id: the agent whose Tools receive the sub-agent or pipeline (not the one being added)'))
+    version_id: int = Field(..., alias='entity_version_id', description=(
+        'Version id of the parent agent (entity_id) whose Tools receive the sub-agent or pipeline'))
     has_relation: bool
 
     class Config:
