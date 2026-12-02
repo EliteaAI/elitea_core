@@ -1,6 +1,6 @@
 {
   "name": "elitea_core",
-  "version": "0.1074",
+  "version": "0.1075",
   "ui_version": "0.4.2691-hotfix.20",
   "description": "Unified core plugin for Elitea core functionality",
   "depends_on": [
