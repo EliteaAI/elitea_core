@@ -622,10 +622,11 @@ class RPC:
             participant_id: Optional participant ID to filter by single_participant in conversation meta
             entity_project_id: Optional owner project of a skill single_participant
             schedule_id: Optional schedule ID, or a list of them; keeps the conversations of those schedules' runs
-            run_status, run_trigger, run_version_id: Optional run options (`run_trigger` is a stored trigger: cron, manual, test);
-                they combine with `schedule_id` and each other on the same run row
+            run_status, run_trigger, run_version_id: Optional run options (`run_trigger` is a stored trigger: cron, manual, test,
+                webhook); status, version and `schedule_id` combine with each other on the same run row. `run_trigger`
+                webhook also keeps the runs listed as Webhook without that trigger (a sample run, an old webhook run)
             execution_type: Optional list execution type of the conversation (chat, api, mcp): the runs that
-                have no run record
+                have no run record. It is OR-ed with `run_trigger`: both are options of the Event filter
         """
         with db.get_session(project_id) as session:
             sorting_by = getattr(Conversation, sort_by, Conversation.created_at)
@@ -683,35 +684,59 @@ class RPC:
             if is_skill_history and sorting_by is Conversation.created_at:
                 sorting_by = skill_run_started_at(session, participant_id, entity_project_id)
 
-            run_conditions = []
-            if schedule_id is not None:
-                run_conditions.append(_any_of(EntityScheduleRun.schedule_id, schedule_id))
-            if run_status is not None:
-                run_conditions.append(_any_of(EntityScheduleRun.status, run_status))
-            if run_trigger is not None:
-                run_conditions.append(_any_of(EntityScheduleRun.trigger, run_trigger))
+            # Late import: that module loads the DB models
+            from ..utils.pipeline_execution import TriggerType
             version_in_meta = None
-            if run_version_id is not None:
-                run_conditions.append(_any_of(EntityScheduleRun.version_id, run_version_id))
+            if run_version_id is not None and participant_id is not None:
                 # A test chat of the entity page has no run record: its version is the one the page wrote into the
                 # chat's meta, and the table shows that one. So a version filter reads it too, but only inside one
                 # entity's history (participant_id), where the entity match already narrows the rows. The meta is
                 # client-writable, like the entity id that match reads: a user can only move chats they may already
                 # see between the versions of that entity. Text compare, because the stored value may not be a number.
-                if participant_id is not None:
-                    version_in_meta = Conversation.meta['single_participant']['entity_settings'][
-                        'version_id'].astext.in_([str(value) for value in _as_values(run_version_id)])
-            if run_conditions:
+                version_in_meta = Conversation.meta['single_participant']['entity_settings'][
+                    'version_id'].astext.in_([str(value) for value in _as_values(run_version_id)])
+
+            def run_conditions(trigger_condition=None) -> list:
+                conditions = []
+                if schedule_id is not None:
+                    conditions.append(_any_of(EntityScheduleRun.schedule_id, schedule_id))
+                if run_status is not None:
+                    conditions.append(_any_of(EntityScheduleRun.status, run_status))
+                if trigger_condition is not None:
+                    conditions.append(trigger_condition)
+                if run_version_id is not None:
+                    conditions.append(_any_of(EntityScheduleRun.version_id, run_version_id))
+                return conditions
+
+            def with_run_record(conditions: list):
                 # One semi-join on the run row, which owns the link: the chat id column is indexed, and every
                 # option must hold for the same run. Only a version alone may also read the chat's meta (above).
-                with_record = Conversation.id.in_(select(EntityScheduleRun.conversation_id).where(*run_conditions))
-                only_version = len(run_conditions) == 1 and version_in_meta is not None
+                record = Conversation.id.in_(select(EntityScheduleRun.conversation_id).where(*conditions))
                 # A version alone also matches a chat without a record by its meta; any other run option needs the record
-                base_query = base_query.filter(or_(with_record, version_in_meta) if only_version else with_record)
+                only_version = len(conditions) == 1 and version_in_meta is not None
+                return or_(record, version_in_meta) if only_version else record
 
+            # The Event filter (#7852): its options are OR-ed, whether an option reads the run record (trigger) or the
+            # chat's own execution type. Schedule, status and version still hold for every option.
+            other_conditions = run_conditions()
+            event_branches = []
+            if run_trigger is not None:
+                event_branches.append(with_run_record(run_conditions(_any_of(EntityScheduleRun.trigger, run_trigger))))
+                if TriggerType.WEBHOOK in _as_values(run_trigger):
+                    # The runs of a webhook that its run record does not tell: a sample (Test run) is stored with
+                    # trigger test, and a run of the old pipeline webhook trigger has no run record at all. Both
+                    # list as Webhook, so they match the option.
+                    webhook_rows = Conversation.meta['execution_type'].astext == TriggerType.WEBHOOK
+                    event_branches.append(
+                        and_(webhook_rows, with_run_record(other_conditions)) if other_conditions else webhook_rows)
             if execution_type is not None:
-                types = _as_values(execution_type)
-                base_query = base_query.filter(or_(*(_execution_type_condition(t) for t in types)))
+                typed_rows = or_(*(_execution_type_condition(t) for t in _as_values(execution_type)))
+                event_branches.append(
+                    and_(typed_rows, with_run_record(other_conditions)) if other_conditions else typed_rows)
+            if event_branches:
+                base_query = base_query.filter(or_(*event_branches))
+            elif other_conditions:
+                base_query = base_query.filter(with_run_record(other_conditions))
 
             complexity_flags = {}
             if complexity:  # BE-2: the rows whose run has one of the complexity labels, from usage
