@@ -388,7 +388,9 @@ class BuilderService:
                 return rest, [], _invalid('toolkits must be a list of toolkit ids from post_elitea_core_builder_find',
                                           [{'field': TOOLKITS_FIELD, 'message': f'not a toolkit id: {value!r}'}])
             wanted.append(value)
-        rows = self._toolkit_rows()
+        rows = self._toolkit_rows(wanted)
+        if isinstance(rows, dict) and rows.get('status') == 'error':
+            return rest, [], rows  # the listing failed: say so, don't call every id unknown
         unknown = [i for i in wanted if i not in rows]
         if unknown:
             return rest, [], _invalid(
@@ -397,12 +399,19 @@ class BuilderService:
                 [{'field': TOOLKITS_FIELD, 'message': f'unknown toolkit id {i}'} for i in unknown])
         return rest, [rows[i] for i in dict.fromkeys(wanted)], None
 
-    def _toolkit_rows(self) -> dict:
-        """{toolkit id: {id, name, type, tools}} for every toolkit of the project, MCP included."""
+    def _toolkit_rows(self, ids) -> dict:
+        """{toolkit id: {id, name, type, tools}} for the given toolkit ids, MCP included; or an error result.
+
+        The listing is filtered by `ids`, which also lifts its default `limit` (10) to the number asked for, so an
+        older toolkit found by builder_find is not reported as unknown.
+        """
         rows = {}
-        for args in ({}, {'mcp': 'true'}):
+        ids_filter = ','.join(map(str, dict.fromkeys(ids)))
+        for args in ({'ids': ids_filter}, {'ids': ids_filter, 'mcp': 'true'}):
             answer = self.call(LOOKUP_OPS['toolkit'], args)
             if isinstance(answer, dict):
+                if answer.get('error'):
+                    return {'status': 'error', 'message': str(answer['error'])}
                 answer = answer.get('rows', answer.get('items', []))
             for row in answer or []:
                 if isinstance(row, dict) and isinstance(row.get('id'), int):
@@ -510,8 +519,9 @@ class BuilderService:
     def _store(self, row):
         # The same pending proposal (e.g. re-issued when a HITL card resumes the run) keeps its changeset, so a
         # confirmation recorded on it still applies and no orphan rows pile up.
+        # #7860: `attach` is part of it, so proposals that differ only in their toolkits stay separate changesets
         fingerprint = cs.revision({k: row.get(k) for k in ('entity_type', 'op', 'entity_id', 'version_id',
-                                                            'before', 'after')})
+                                                            'before', 'after', 'attach')})
         existing = self.store.find_pending(self.user_id, fingerprint, self.now() - CHANGESET_TTL_S)
         if existing:
             row = existing
