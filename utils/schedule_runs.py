@@ -529,8 +529,9 @@ def _recheck_saved_login(project_id: int, run_id: int, sign_in: dict) -> tuple[s
             if schedule is None or schedule.entity_type == 'toolkit_index':
                 return None, ''
             version_id = run.version_id or schedule.version_id
-            session.expunge(schedule)
-        return recheck_rejected_login(project_id, schedule, version_id, sign_in)
+            owner = SimpleNamespace(id=schedule.id, application_id=schedule.application_id,
+                                    created_by=schedule.created_by)
+        return recheck_rejected_login(project_id, owner, version_id, sign_in)
     except Exception:  # noqa: BLE001 -- the run then fails or waits as before
         log.exception('Schedule run %s: the saved login was not rechecked', run_id)
         return None, ''
