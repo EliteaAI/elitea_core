@@ -16,6 +16,7 @@ from ...utils.participant_utils import make_query_filter_for_entity, invalid_llm
 from ...utils.sio_utils import get_chat_room
 from ...utils.skill_participant_utils import SkillParticipantError, pinned_skill_version_id
 from ...utils.constants import PROMPT_LIB_MODE
+from ...utils.conversation_utils import enrich_skill_participants
 from ...utils.conversation_access import check_access_by_id
 from ...utils.sio_utils import SioEvents
 from ...utils.utils import get_public_project_id
@@ -119,6 +120,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
 
             update_result = ParticipantBase.model_validate(participant).model_dump()
             update_result.update({'entity_settings': data})
+            enrich_skill_participants([update_result], project_id)
 
             conversation = session.query(
                 Conversation
