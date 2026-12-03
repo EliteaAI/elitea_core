@@ -17,8 +17,11 @@ LOCK_POLL_SECONDS = 0.25
 EXPIRY_MARGIN_SECONDS = 120
 GRAPH_CONFIGURATION_KEYS = ("sharepoint_configuration", "outlook_configuration", "teams_configuration",
                             "ms_graph_configuration")
-# The login can never be refreshed again (revoked, expired, or its app is gone); anything else is transient
-EXPIRED_ERRORS = frozenset({"invalid_grant", "invalid_client", "unauthorized_client"})
+# The login can never be refreshed again (revoked, expired, or its app is gone); anything else is transient.
+# GitHub names a revoked or expired refresh token `bad_refresh_token` and a wrong app secret
+# `incorrect_client_credentials`, both with HTTP 200 (#7859)
+EXPIRED_ERRORS = frozenset({"invalid_grant", "invalid_client", "unauthorized_client",
+                            "bad_refresh_token", "incorrect_client_credentials"})
 
 
 class StoredLoginExpired(Exception):
@@ -128,11 +131,16 @@ def _mcp_endpoint_trusted(redis, login: dict, server_url: str, discover: Callabl
 
 
 def get_access_token(redis, config: dict, login: dict, refresh_fn: Callable, sleep: Callable = time.sleep,
-                     save_fn: Optional[Callable] = None, discover_fn: Optional[Callable] = None) -> Optional[str]:
-    """Cached access token for the stored login, refreshing it at most once per lifetime; None on a transient error."""
+                     save_fn: Optional[Callable] = None, discover_fn: Optional[Callable] = None,
+                     fresh: bool = False) -> Optional[str]:
+    """Cached access token for the stored login, refreshing it at most once per lifetime; None on a transient error.
+
+    `fresh` skips the cached token and refreshes, so a login revoked at the provider shows at once (#7859); it still
+    takes the lock, and a refresh another caller is doing serves it.
+    """
     suffix = f"{config['configuration_uuid']}:{_login_fingerprint(config, login)}"
     cache_key, lock_key = f"{CACHE_PREFIX}{suffix}", f"{LOCK_PREFIX}{suffix}"
-    cached = redis.get(cache_key)
+    cached = None if fresh else redis.get(cache_key)
     if cached:
         return cached
     if not redis.set(lock_key, "1", nx=True, ex=LOCK_SECONDS):
@@ -144,7 +152,7 @@ def get_access_token(redis, config: dict, login: dict, refresh_fn: Callable, sle
                 return cached
         return None
     try:
-        cached = redis.get(cache_key)
+        cached = None if fresh else redis.get(cache_key)
         if cached:
             return cached
         if login.get("mcp") and discover_fn and not _mcp_endpoint_trusted(redis, login, config.get("url"), discover_fn):
