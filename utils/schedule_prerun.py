@@ -340,8 +340,13 @@ LOGIN_TEXTS = {LOGIN_EXPIRED: LOGIN_EXPIRED_TEXT, LOGIN_GONE: NO_SAVED_LOGIN, LO
 
 
 def check_stored_login(project_id: int, owner_id: int, settings_key: str, configuration_uuid: str,
-                       refresh: bool = True) -> str:
-    """A real refresh of the login saved on the server, through the run's own code; the token is cached for the run."""
+                       refresh: bool = True, fresh: bool = False) -> str:
+    """A real refresh of the login saved on the server, through the run's own code; the token is cached for the run.
+
+    `fresh` skips the cached token: only a refresh tells apart a login revoked at the provider, which keeps serving
+    its cached token for hours (#7859). The Connections check asks for it; a run's pre-run check does not, so each
+    run does not rotate the refresh token.
+    """
     from .mcp_oauth import refresh_token  # late: pulls in requests
     from .stored_oauth_tokens import LOGIN_RESOLVERS, StoredLoginExpired, get_access_token
     credential_type = settings_key.removesuffix('_configuration')
@@ -365,7 +370,7 @@ def check_stored_login(project_id: int, owner_id: int, settings_key: str, config
         from .mcp_saved_login import discovered_token_endpoints  # pylint: disable=C0415
         token = get_access_token(this.module.get_redis_client(), login_data, login, refresh_token,
                                  save_fn=make_rotation_saver(rpc_tools.RpcMixin().rpc.timeout(5)),
-                                 discover_fn=discovered_token_endpoints)
+                                 discover_fn=discovered_token_endpoints, fresh=fresh)
     except StoredLoginExpired:
         return LOGIN_EXPIRED
     return LOGIN_OK if token else LOGIN_TRANSIENT
@@ -390,7 +395,7 @@ def _credentials(tool: dict) -> list:
             if isinstance(value, dict) and value.get('configuration_uuid')]
 
 
-def _connection_row(project_id: int, owner_id: int, tool: dict, refresh: bool) -> dict:
+def _connection_row(project_id: int, owner_id: int, tool: dict, refresh: bool, fresh: bool = False) -> dict:
     from .credential_decision import DELEGATED_AUTH_MODE  # pylint: disable=C0415
     from .stored_oauth_tokens import UNATTENDED_LOGIN_TYPES, mcp_login_fits_tool  # pylint: disable=C0415
     name = tool.get('name') or tool.get('toolkit_name') or tool.get('type')
@@ -406,7 +411,7 @@ def _connection_row(project_id: int, owner_id: int, tool: dict, refresh: bool) -
         if key == 'mcp_login_configuration' and not mcp_login_fits_tool(tool, credential.get('url')):
             return {**row, 'status': CONNECTION_UNSUPPORTED, 'reason': f'Toolkit "{name}" {MCP_LOGIN_MISMATCH_TEXT}'}
         if key in UNATTENDED_LOGIN_TYPES and credential.get(login_field):
-            state = check_stored_login(project_id, owner_id, key, credential['configuration_uuid'], refresh)
+            state = check_stored_login(project_id, owner_id, key, credential['configuration_uuid'], refresh, fresh)
             if state != LOGIN_OK:
                 status = CONNECTION_UNSUPPORTED if state == LOGIN_UNSUPPORTED else CONNECTION_SIGN_IN
                 return {**row, 'status': status, 'reason': LOGIN_TEXTS[state], 'login': state}
@@ -442,7 +447,8 @@ def check_connections(project_id: int, application_id: int, version_id: int, own
                                               'reason': VERSION_NOT_EXPANDED}]
             return {'rows': rows, 'credential_refs': None}
         tools = _runtime_tools(project_id, expanded, owner_id)
-        rows = [_connection_row(project_id, owner_id, tool, refresh) for tool in tools]
+        # The panel and the saves refresh past the cache, so a login revoked at the provider shows at once (#7859)
+        rows = [_connection_row(project_id, owner_id, tool, refresh, fresh=refresh) for tool in tools]
         refs = sorted({credential['configuration_uuid'] for tool in tools for _, credential in _credentials(tool)})
         return {'rows': rows, 'credential_refs': refs}
     except Exception:  # noqa: BLE001 -- the panel shows a retry, a save stays blocked
