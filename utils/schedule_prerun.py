@@ -206,6 +206,38 @@ def check_saved_logins(project_id: int, schedule, expanded: dict) -> str | None:
     return None
 
 
+SAVED_LOGIN_RENEWED = "the saved login's token was refused and has been renewed; the next run will use it"
+
+
+def recheck_rejected_login(project_id: int, schedule, version_id: int, sign_in: dict) -> tuple[str | None, str]:
+    """(login state, run reason) when the toolkit that asked to sign in has a saved login, else (None, '') (#7859)."""
+    from .stored_oauth_tokens import MCP_LOGIN_KEY, canonical_resource  # pylint: disable=C0415
+    from .subagent_prefetch import expand_version_for_runtime  # pylint: disable=C0415
+    expanded = expand_version_for_runtime(project_id, schedule.application_id, version_id, schedule.created_by)
+    if 'error' in expanded:
+        return None, ''
+    url, name = sign_in.get('server_url'), sign_in.get('toolkit_name')
+    for tool in _runtime_tools(project_id, expanded, schedule.created_by):
+        settings = tool.get('settings') or {}
+        credential = settings.get(MCP_LOGIN_KEY)
+        if not isinstance(credential, dict) or not credential.get('configuration_uuid'):
+            continue
+        same_url = url and settings.get('url') and canonical_resource(url) == canonical_resource(settings['url'])
+        if not same_url and name not in (tool.get('toolkit_name'), tool.get('name')):
+            continue
+        # The server refused the cached token: only a refresh past the cache tells a revoke from a stale token
+        row = _connection_row(project_id, schedule.created_by,
+                              {**tool, 'settings': {MCP_LOGIN_KEY: credential, 'url': settings.get('url')}},
+                              True, fresh=True)
+        state = row.get('login')
+        if state == LOGIN_EXPIRED and getattr(schedule, 'id', None) is not None:
+            return state, switch_off_for_login(project_id, schedule.created_by, row, schedule.id)
+        if state == LOGIN_EXPIRED:  # a Test Run has no trigger to switch off
+            return state, LOGIN_EXPIRED_TEXT
+        return state, SAVED_LOGIN_RENEWED if state == LOGIN_OK else LOGIN_TRANSIENT_TEXT
+    return None, ''
+
+
 def check_index_logins(project_id: int, schedule) -> str | None:
     """None, or why the toolkit of an index run cannot sign in with no person present (#7847).
 
@@ -372,8 +404,20 @@ def check_stored_login(project_id: int, owner_id: int, settings_key: str, config
                                  save_fn=make_rotation_saver(rpc_tools.RpcMixin().rpc.timeout(5)),
                                  discover_fn=discovered_token_endpoints, fresh=fresh)
     except StoredLoginExpired:
+        if settings_key == 'mcp_login_configuration':
+            _drop_dead_login(project_id, configuration_uuid, credential_type, login_data['refresh_token'])
         return LOGIN_EXPIRED
     return LOGIN_OK if token else LOGIN_TRANSIENT
+
+
+def _drop_dead_login(project_id: int, configuration_uuid: str, credential_type: str, dead_token: str) -> None:
+    # The MCP bar reads "Connected" from a stored refresh token; pinned, so a newer re-login is never wiped (#7859)
+    try:
+        rpc_tools.RpcMixin().rpc.timeout(5).configurations_save_stored_login(
+            project_id=project_id, configuration_uuid=configuration_uuid, expected_type=credential_type,
+            fields={'refresh_token': None}, expected_refresh_token=dead_token)
+    except Exception:  # noqa: BLE001 -- the login stays expired either way; the next check tries again
+        log.warning('Expired saved login of credential %s was not cleared', configuration_uuid)
 
 
 def _browser_only(tool: dict) -> bool:
