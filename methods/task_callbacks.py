@@ -24,6 +24,7 @@ from pylon.core.tools import web, log  # pylint: disable=E0401,E0611,W0611
 from sqlalchemy.orm.attributes import flag_modified
 from tools import db
 
+from ..models.enums.all import IndexDataStatus
 from ..models.message_group import ConversationMessageGroup
 from ..utils.admission import complete_context
 from ..utils.application_tools import cancel_toolkit_index_meta, resolve_toolkit_index_connection
@@ -31,6 +32,7 @@ from ..utils.parallel_hitl import (
     INTERNAL_CONTINUE_TOKEN, merge_interrupts, pending_supervisor_decisions,
     update_supervisor_decision_phase,
 )
+from ..utils.schedule_index_starter import close_index_schedule_run
 from ..utils.sio_utils import SioEvents
 from ..utils.toolkit_authorization import merge_authorization_request
 
@@ -368,7 +370,7 @@ class Method:
                     task_id, project_id, toolkit_id, index_name,
                 )
                 return
-            cancel_toolkit_index_meta(
+            cancelled = cancel_toolkit_index_meta(
                 connection_string,
                 toolkit_name_id,
                 index_name,
@@ -379,6 +381,16 @@ class Method:
         except Exception:  # pylint: disable=W0702,W0703
             log.exception(
                 "Failed to cancel stopped index_meta (task_id=%s, index_name=%s)",
+                task_id, index_name,
+            )
+            return
+        if not cancelled:
+            return
+        try:
+            close_index_schedule_run(project_id, toolkit_id, index_name, task_id, IndexDataStatus.cancelled)
+        except Exception:  # pylint: disable=W0702,W0703
+            log.exception(
+                "Failed to close the schedule run of stopped index (task_id=%s, index_name=%s)",
                 task_id, index_name,
             )
 
