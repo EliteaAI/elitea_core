@@ -206,6 +206,33 @@ def check_saved_logins(project_id: int, schedule, expanded: dict) -> str | None:
     return None
 
 
+def check_index_logins(project_id: int, schedule) -> str | None:
+    """None, or why the toolkit of an index run cannot sign in with no person present (#7847).
+
+    An expired login switches off the owner's triggers using it, as for agents (`LoginLost`). A login not saved
+    (never, or removed by a sign-out) fails this run with its reason and a notice: the run has no sign-in to wait
+    for, and the next firing runs once the owner signs in.
+    A lookup outage lets the run go on; the index worker then reports its own error.
+    """
+    from .predict_utils import get_toolkit_config  # late, as in check_owner_credentials
+    from .stored_oauth_tokens import UNATTENDED_LOGIN_TYPES
+    try:
+        tool = get_toolkit_config(project_id, schedule.created_by, schedule.toolkit_id)
+    except Exception:  # noqa: BLE001 -- the starter reads the toolkit again and fails the run with its own reason
+        log.warning('Index schedule %s: toolkit %s not read for the login check', schedule.id, schedule.toolkit_id)
+        return None
+    if not isinstance(tool, dict) or 'error' in tool:
+        return None
+    if not any(key in UNATTENDED_LOGIN_TYPES for key, _ in _credentials(tool)):
+        return None
+    row = _connection_row(project_id, schedule.created_by, tool, True)
+    if row['status'] == CONNECTION_OK or row.get('login') == LOGIN_TRANSIENT:
+        return None
+    if getattr(schedule, 'id', None) is not None and row.get('login') == LOGIN_EXPIRED:
+        return switch_off_for_login(project_id, schedule.created_by, row, schedule.id)
+    return row['reason']
+
+
 def _was_tracked(schedule, credential_uuid: str) -> bool:
     # A webhook saves only with every login present, and a refreshed login sets the refs: a gone one was removed
     return is_webhook(schedule) or credential_uuid in (getattr(schedule, 'credential_refs', None) or ())
@@ -253,6 +280,9 @@ def run_prerun_check(project_id: int, schedule, run_id: int) -> PreRunResult:
                   or check_owner_rights(project_id, owner_id, schedule.entity_type, target_id))
         # A mark in _CHECKED_RUNS means the owner's approval just ran the credential check.
         # An index run has no version to expand; the index worker reads the saved settings itself.
+        if reason is None and is_index:
+            # The index worker cannot open a sign-in, so a missing or lost login fails the run here (#7847)
+            reason = check_index_logins(project_id, schedule)
         if reason is None and not is_index and run_id not in _CHECKED_RUNS:
             reason = check_owner_credentials(project_id, schedule)
             # Only a missing credential can wait for the owner; a lost token or a broken version cannot
