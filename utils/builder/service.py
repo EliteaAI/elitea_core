@@ -33,6 +33,7 @@ SKILL_VERSION_FIELDS = frozenset({'instructions', 'tags', 'meta', 'run_settings'
 SKILL_FIELDS = SKILL_LEVEL_FIELDS | SKILL_VERSION_FIELDS
 PROJECT_CONTEXT_FIELDS = frozenset({'content', 'enabled', 'activation_description'})
 APPLICATION_RELATION_OP = 'patch_elitea_core_application_relation'
+SKILL_RELATION_OP = 'patch_elitea_core_skill'
 LOOKUP_OPS = {'toolkit': 'list_toolkits', 'model': 'list_models', 'configuration': 'list_configurations'}
 
 
@@ -128,7 +129,8 @@ class MemoryStore:
 
 class BuilderService:
     def __init__(self, project_id, user_id, call, store, catalog, can_write, seen_playbooks=None,
-                 max_starters=limits.DEFAULT_MAX_STARTERS, now=time.time, material=None, tool_schemas=None):
+                 max_starters=limits.DEFAULT_MAX_STARTERS, now=time.time, material=None, tool_schemas=None,
+                 agent_of_version=None):
         # tool_schemas(toolkit_types) -> {toolkit_type: {tool_name: json_schema}}; lets the pipeline check
         # compare tool parameters with the attached toolkits (#6388). None: parameters are not checked.
         self.tool_schemas = tool_schemas
@@ -143,6 +145,7 @@ class BuilderService:
         self.max_starters = max_starters
         self.now = now
         self.material = material
+        self.agent_of_version = agent_of_version
 
     # --- find ---------------------------------------------------------------------------------------------------
 
@@ -614,9 +617,12 @@ class BuilderService:
 
     def _linked_entity_chip(self, args, op_id=None):
         """An operation that changed an agent or pipeline version (e.g. linking a toolkit) refreshes its editor.
-        Linking a sub-agent or pipeline (#7831) sends no entity_type: its entity_* is always the parent agent."""
-        entity_type = 'agent' if op_id == APPLICATION_RELATION_OP else args.get('entity_type')
+        Linking a sub-agent or pipeline (#7831) sends no entity_type: its entity_* is always the parent agent.
+        Linking a skill (#7875) names only the agent version; the agent is resolved from it."""
+        entity_type = 'agent' if op_id in (APPLICATION_RELATION_OP, SKILL_RELATION_OP) else args.get('entity_type')
         entity_id, version_id = args.get('entity_id'), args.get('entity_version_id')
+        if op_id == SKILL_RELATION_OP and version_id and self.agent_of_version:
+            entity_id = self.agent_of_version(version_id)
         if entity_type not in ('agent', 'pipeline', 'application') or not entity_id:
             return None
         app = self.call('get_application', {'application_id': entity_id}) or {}

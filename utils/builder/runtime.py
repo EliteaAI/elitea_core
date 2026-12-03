@@ -34,6 +34,21 @@ def _max_starters():
         return 4
 
 
+def _agent_of_version(project_id):
+    """``version_id -> agent id``; a skill link names only the agent version (#7875)."""
+    def lookup(version_id):
+        from tools import db  # pylint: disable=C0415
+        from ...models.all import ApplicationVersion  # pylint: disable=C0415
+        try:
+            with db.get_session(project_id) as session:
+                return session.query(ApplicationVersion.application_id).filter(
+                    ApplicationVersion.id == version_id).scalar()
+        except Exception:  # pylint: disable=W0703
+            log.warning("[builder] the agent of version %s could not be read in project %s", version_id, project_id)
+            return None
+    return lookup
+
+
 def _material_checks(project_id):
     """(#7228) Under a run token: ``(listed, material)`` from the internal OBO credential-material rules, so the Builder
     lists and proposes what the plain MCP listing and call would. Without a run token: ``(None, None)``. Under a run
@@ -88,6 +103,7 @@ def build_service(project_id, user_id, seen_playbooks=None) -> BuilderService:
         project_id=project_id, user_id=user_id, call=make_call(project_id, catalog), store=DbStore(project_id),
         catalog=catalog, can_write=_can_write(project_id), seen_playbooks=seen_playbooks,
         max_starters=_max_starters(), material=material, tool_schemas=_tool_schemas,
+        agent_of_version=_agent_of_version(project_id),
     )
 
 
