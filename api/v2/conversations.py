@@ -148,6 +148,10 @@ class PromptLibAPI(api_tools.APIModeHandler):
             complexity=run_filters.complexity,
         )
 
+        if isinstance(result, dict) and result.get('unknown_tool_names'):
+            # AC-47a: a value that is not a tool of this MCP, never an empty page that reads as "no runs"
+            return {'code': 'invalid_input', 'error': 'tool_name is not a valid value', 'field': 'tool_name'}, 400
+
         if isinstance(result, dict) and result.get('complexity_unavailable'):
             # Not an empty page: "no run matches" and "the labels cannot be read" must look different
             return {'code': 'complexity_unavailable', 'error': 'Complexity labels are not available right now'}, 503
