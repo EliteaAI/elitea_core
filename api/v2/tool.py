@@ -195,6 +195,13 @@ class PromptLibAPI(api_tools.APIModeHandler):
         payload['project_id'] = project_id
         payload['user_id'] = auth.current_user()['id']
 
+        from ...utils.toolkit_meta import keep_stored_index_schedules, with_local_mcp
+        from ...utils.toolkits_utils import update_keeps_local_mcp
+        with db.with_project_schema_session(project_id) as session:
+            stored = session.query(EliteATool.type, EliteATool.meta).filter(EliteATool.id == tool_id).first()
+        payload['meta'] = with_local_mcp(
+            payload.get('meta'), update_keeps_local_mcp(stored, payload, project_id, payload['user_id']))
+
         try:
             update_data = ToolAPIUpdateModel.model_validate(payload)
         except ValidationError as e:
@@ -207,7 +214,6 @@ class PromptLibAPI(api_tools.APIModeHandler):
         update_data.fix_name(project_id)
 
         from ...utils.web_search import shared_toolkit_error
-        from ...utils.toolkit_meta import keep_stored_index_schedules
         with db.with_project_schema_session(project_id) as session:
             # Read the old flag under a row lock in the same transaction as the update
             current = session.query(EliteATool.meta).filter(EliteATool.id == tool_id).with_for_update().first()
@@ -221,12 +227,12 @@ class PromptLibAPI(api_tools.APIModeHandler):
                 return {'error': share_error}, 403
 
             from tools import serialize, store_secrets
-            from ...utils.toolkits_utils import get_mcp_schemas
+            from ...utils.toolkits_utils import takes_mcp_flag
             wrap_provider_hub_secret_fields(update_data.type, update_data.settings, project_id)
             store_secrets(update_data.dict(), project_id)
 
             user_id = auth.current_user()['id']
-            if not update_data.meta.get('mcp') and update_data.type in get_mcp_schemas(project_id, user_id):
+            if not update_data.meta.get('mcp') and takes_mcp_flag(update_data.type, update_data.meta, update_data.settings, project_id, user_id):
                 update_data.meta['mcp'] = True
 
             old_tool = session.query(EliteATool).filter(

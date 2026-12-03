@@ -8,10 +8,10 @@ from pylon.core.tools import log
 
 from ...models.all import EliteATool
 from ...models.pd.tool import ToolDetails, ToolCreateModel
-from ...utils.toolkits_utils import get_mcp_schemas
+from ...utils.toolkits_utils import get_mcp_schemas, takes_mcp_flag
 from ...utils.constants import PROMPT_LIB_MODE
 from ...utils.application_tools import toolkits_listing, wrap_provider_hub_secret_fields
-from ...utils.toolkit_meta import drop_index_schedules
+from ...utils.toolkit_meta import drop_index_schedules, is_local_mcp, with_local_mcp
 from ...utils.toolkit_security import is_toolkit_blocked
 
 
@@ -157,6 +157,12 @@ class PromptLibAPI(api_tools.APIModeHandler):
         data['user_id'] = data['author_id'] = auth.current_user()['id']
         data['project_id'] = project_id
         data['meta'] = drop_index_schedules(data.get('meta'))
+        data.pop('id', None)
+        user_id = data['user_id']
+        data['meta'] = with_local_mcp(
+            data['meta'],
+            is_local_mcp(data['meta']) and data.get('type') in get_mcp_schemas(project_id, user_id),
+        )
 
         try:
             tool_data = ToolCreateModel.model_validate(data)
@@ -192,12 +198,11 @@ class PromptLibAPI(api_tools.APIModeHandler):
 
         tool_data.fix_name(project_id)
 
-        user_id = auth.current_user()['id']
         from ...utils.web_search import shared_toolkit_error
         if share_error := shared_toolkit_error(
                 project_id, user_id, tool_data.type, tool_data.settings, tool_data.meta):
             return {"ok": False, "error": share_error}, 403
-        if tool_data.type in get_mcp_schemas(project_id, user_id):
+        if takes_mcp_flag(tool_data.type, tool_data.meta, tool_data.settings, project_id, user_id):
             tool_data.meta['mcp'] = True
 
         try:

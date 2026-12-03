@@ -9,7 +9,8 @@ from tools import db, auth, this, openapi_registry, sanitize_property_name
 from ..models.all import ApplicationVersion
 from ..utils.application_tools import toolkits_listing
 from ..utils.application_utils import list_applications_api
-from ..utils.toolkits_utils import get_toolkit_schemas
+from ..utils.toolkit_meta import is_local_mcp
+from ..utils.toolkits_utils import get_listed_mcp_schemas, get_toolkit_schemas, schema_for_toolkit_row
 from ..utils.exceptions import AdmissionDenied, InputGuardrailBlockedError, PoolSaturationError
 from .internal_tools import MCP_CURRENT_PROJECT_SUFFIXES, MCP_PROJECT_SCOPED_SUFFIXES
 from .mcp_session import SseSession
@@ -611,7 +612,8 @@ class McpService:
             log.warning(f"Toolkit {toolkit_id} is not available via MCP")
             return tools
 
-        tk_schemas = get_toolkit_schemas(project_id=self.session.project_id, user_id=auth.current_user()["id"])
+        find_schemas = get_listed_mcp_schemas if is_local_mcp(toolkit.get("meta")) else get_toolkit_schemas
+        tk_schemas = find_schemas(project_id=self.session.project_id, user_id=auth.current_user()["id"])
         tk_type = toolkit.get("type")
         tk_name = toolkit.get("name")
         tk_description = toolkit.get("description", "")
@@ -651,6 +653,8 @@ class McpService:
             if toolkit.get("meta", {}).get("mcp_options", {}).get("available_by_mcp", False)
         ]
         tk_schemas = get_toolkit_schemas(project_id=self.session.project_id, user_id=auth.current_user()["id"]) if toolkits else {}
+        mcp_schemas = get_listed_mcp_schemas(project_id=self.session.project_id, user_id=auth.current_user()["id"]) \
+            if any(is_local_mcp(toolkit.get("meta")) for toolkit in toolkits) else {}
         #
         # Track exported tool names across toolkits, agents, and API tools so
         # a non-unique name can't silently shadow another tool (dispatch in
@@ -663,7 +667,7 @@ class McpService:
             tk_name = toolkit.get("name")
             tk_description = toolkit.get("description", "")
             selected_tools = toolkit.get('settings', {}).get('selected_tools', [])
-            tk_schema = tk_schemas.get(tk_type, {})
+            tk_schema = schema_for_toolkit_row(tk_type, toolkit.get("meta"), tk_schemas, mcp_schemas)
             #
             for tool in selected_tools:
                 tool_name = _build_agent_identifier(f"{tk_name}_{tool}")
