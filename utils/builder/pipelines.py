@@ -122,7 +122,9 @@ def _connection_findings(instructions, toolkits) -> list:
         if 'tools' not in toolkit:  # a version's attached tool: its names are under settings.selected_tools
             selected = (toolkit.get('settings') or {}).get('selected_tools') or []
             toolkit = {**toolkit, 'tools': [t for t in selected if isinstance(t, str)]}
-        for name in (toolkit.get('name'), toolkit.get('toolkit_name'), toolkit.get('type')):
+        # Only the names the runtime matches on: a node's toolkit_name is compared with the tool metadata's
+        # toolkit_name, which is the toolkit's own name, never its type (SDK select_tools_for_binding).
+        for name in (toolkit.get('name'), toolkit.get('toolkit_name')):
             if name:
                 by_key.setdefault(_toolkit_key(name), toolkit)
     findings = []
@@ -137,7 +139,8 @@ def _connection_findings(instructions, toolkits) -> list:
                 'message': f'`{node_type}` node `{node_id}` calls toolkit `{toolkit_name}`, which is not attached to '
                            f'this pipeline, so the run fails with "not found in the provided tools". '
                            f'Attached: {attached}.',
-                'suggestion': f'Attach it: add its id to `{TOOLKITS_FIELD}` in this propose (the id from '
+                'suggestion': f'Set `toolkit_name` to the toolkit\'s name (not its type), one of: {attached}; or '
+                              f'attach it: add its id to `{TOOLKITS_FIELD}` in this propose (the id from '
                               f'post_elitea_core_builder_find with type "toolkit").'})
             continue
         tools = toolkit.get('tools') or []

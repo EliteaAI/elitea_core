@@ -19,18 +19,31 @@ def pipeline(toolkit_name='Pokemon api', tool='getPokemonByName'):
          'transition': 'END'}]})
 
 
-class Calls:
-    """The endpoints the Builder reads and writes, for one project with two toolkits and one draft pipeline."""
+def _list_toolkits(rows, args):
+    """GET tools/... as api/v2/tools.py answers it: newest first, `limit` default 10, `ids` lifts the limit."""
+    ids = [int(i) for i in str(args.get('ids') or '').split(',') if i.strip()]
+    if ids:
+        rows = [r for r in rows if r['id'] in ids]
+    limit = max(int(args.get('limit') or 10), len(ids))
+    return {'rows': sorted(rows, key=lambda r: -r['id'])[:limit]}
 
-    def __init__(self, attached=None, link_error=None):
+
+class Calls:
+    """The endpoints the Builder reads and writes, for one project with toolkits and one draft pipeline."""
+
+    def __init__(self, attached=None, link_error=None, toolkits=None, list_error=None):
         self.writes = []
         self.link_error = link_error
+        self.list_error = list_error
+        self.toolkits = toolkits or [POKEMON, COUNTRIES]
         self.version = {'id': 690, 'name': 'base', 'status': 'draft', 'agent_type': 'pipeline', 'llm_settings': {},
                         'instructions': pipeline(), 'instructions_sha256': 'a' * 64, 'tools': attached or []}
 
     def __call__(self, op, args):
         if op == 'list_toolkits':
-            return {'rows': [] if args.get('mcp') else [POKEMON, COUNTRIES]}
+            if self.list_error:
+                return {'error': self.list_error}
+            return {'rows': []} if args.get('mcp') else _list_toolkits(self.toolkits, args)
         if op == 'get_application':
             return {'id': 476, 'name': 'Pokemon Card', 'versions': [{'id': 690, 'name': 'base', 'status': 'draft'}],
                     'version_details': {'id': 690, 'agent_type': 'pipeline'}}
@@ -199,6 +212,50 @@ def test_skills_cannot_take_toolkits(builder):
     result = service(builder, Calls()).propose('skill', 'create', {'name': 'x', 'description': 'd',
                                                                    'instructions': 'i', 'toolkits': [486]})
     assert result['status'] == 'invalid'
+
+
+# ---- review of #817 ---------------------------------------------------------------------------------------------------
+
+def test_an_older_toolkit_beyond_the_default_listing_limit_can_be_attached(builder):
+    # 15 toolkits: the default listing (limit 10, newest first) doesn't include Pokemon api (486 is the oldest here)
+    newer = [{'id': 1000 + i, 'name': f'Toolkit {i}', 'type': 'openapi', 'settings': {'selected_tools': ['x']}}
+             for i in range(14)]
+    calls = Calls(toolkits=[POKEMON] + newer)
+    assert 486 not in [r['id'] for r in _list_toolkits(calls.toolkits, {})['rows']]  # the case the review describes
+    result = create(service(builder, calls), toolkits=[486])
+    assert result['status'] in ('ready', 'needs_confirmation'), result
+
+
+def test_a_failed_toolkit_listing_is_reported_not_called_unknown(builder):
+    result = create(service(builder, Calls(list_error='database is unavailable')), toolkits=[486])
+    assert result == {'status': 'error', 'message': 'database is unavailable'}
+
+
+def test_proposals_that_differ_only_in_toolkits_are_separate_changesets(builder):
+    calls = Calls()
+    svc = service(builder, calls)
+    first = svc.propose('pipeline', 'update', {'toolkits': [486]}, entity_id=476, version_id=690)
+    second = svc.propose('pipeline', 'update', {'toolkits': [485]}, entity_id=476, version_id=690)
+    assert first['changeset_id'] != second['changeset_id']
+    svc.apply(second['changeset_id'])
+    assert [a['tool_id'] for op, a in calls.writes if op == 'link_toolkit'] == [485]
+
+
+def test_the_same_proposal_repeated_keeps_its_changeset(builder):
+    # re-issued when a HITL card resumes the run: still one changeset
+    svc = service(builder, Calls())
+    first = svc.propose('pipeline', 'update', {'toolkits': [486]}, entity_id=476, version_id=690)
+    again = svc.propose('pipeline', 'update', {'toolkits': [486]}, entity_id=476, version_id=690)
+    assert first['changeset_id'] == again['changeset_id']
+
+
+def test_a_node_naming_the_toolkit_type_is_refused(builder):
+    # the runtime matches toolkit_name against the toolkit's name only: "openapi" (its type) would not connect
+    result = service(builder, Calls()).propose('pipeline', 'create', {
+        'name': 'Pokemon Card', 'instructions': pipeline(toolkit_name='openapi'), 'toolkits': [486]})
+    assert result['status'] == 'invalid' and rules(result) == ['R37']
+    assert result['errors'][0]['field'] == 'instructions.nodes.fetch.toolkit_name'
+    assert 'Pokemon api' in result['errors'][0]['suggestion']
 
 
 def test_playbook_tells_the_model_to_attach_and_not_guess(builder):
