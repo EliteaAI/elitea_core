@@ -272,12 +272,12 @@ def test_a_version_filter_also_matches_the_test_chats_own_meta_version():
     source = (PLUGIN_ROOT / 'rpc' / 'chat_conversation.py').read_text()
     assert "'version_id'].astext.in_([str(value) for value in _as_values(run_version_id)])" in source
     # Only a version alone may match through the meta: any other run option still needs the run record
-    assert "only_version = len(run_conditions) == 1 and version_in_meta is not None" in source
+    assert "only_version = len(conditions) == 1 and version_in_meta is not None" in source
 
 
 def test_the_meta_version_is_read_only_with_an_entity_filter():
     source = (PLUGIN_ROOT / 'rpc' / 'chat_conversation.py').read_text()
-    guard = source.index("if participant_id is not None:\n                    version_in_meta")
+    guard = source.index("if run_version_id is not None and participant_id is not None:\n                # A test chat")
     assert guard < source.index("'version_id'].astext.in_(")
 
 
