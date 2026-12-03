@@ -435,3 +435,24 @@ def test_a_version_create_with_an_id_that_has_no_row_is_checked_against_the_serv
         _create(tool, LOCAL, selected_tools=('get_issue',), toolkit_id=7)
 
     assert "no longer available: 'get_issue'" in raised.value.errors()[0]['msg']
+
+
+def test_a_local_server_named_like_a_platform_kind_gets_its_toolkit_name(tool_models):
+    tool, env = tool_models
+    details = tool.ToolDetails.model_validate({
+        'id': 9, 'type': 'prompt', 'name': 'Prompt Tools', 'settings': {}, 'meta': LOCAL, 'author_id': USER_ID,
+        'created_at': '2026-12-03T00:00:00'})
+
+    assert details.toolkit_name == 'PromptTools'
+    assert env.static_name_lookups == []
+
+
+@pytest.mark.parametrize('toolkit_type', ['prompt', 'application'])
+def test_a_platform_kind_row_still_gets_no_toolkit_name(tool_models, toolkit_type):
+    tool, env = tool_models
+    details = tool.ToolDetails.model_validate({
+        'id': 9, 'type': toolkit_type, 'name': 'Prompt Tools', 'settings': {}, 'meta': {}, 'author_id': USER_ID,
+        'created_at': '2026-12-03T00:00:00'})
+
+    assert details.toolkit_name is None
+    assert env.static_name_lookups == []

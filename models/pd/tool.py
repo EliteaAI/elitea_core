@@ -167,11 +167,11 @@ class ToolDetails(ToolBase):
 
     @model_validator(mode='after')
     def set_toolkit_name(self) -> 'ToolDetails':
-        if self.type in {'application', 'prompt'}:
-            return self
         if is_local_mcp(self.meta):
             if self.name is not None:
                 self.toolkit_name = _sanitized_toolkit_name(self.name)
+            return self
+        if self.type in {'application', 'prompt'}:
             return self
         
         from pylon.core.tools import log
