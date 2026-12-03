@@ -69,7 +69,7 @@ def prerun(monkeypatch):
     module.check_principal = lambda schedule: None
     module.check_owner_access = lambda project_id, owner_id: None
     module.check_owner_rights = lambda *a, **k: None
-    module.check_stored_login = lambda project_id, owner_id, key, uuid, refresh: rec.login
+    module.check_stored_login = lambda project_id, owner_id, key, uuid, refresh, fresh=False: rec.login
     module.check_owner_credentials = lambda *a: pytest.fail('an index run has no version to expand')
     rec.module = module
     return rec
