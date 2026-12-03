@@ -67,13 +67,16 @@ class PromptLibAPI(api_tools.APIModeHandler):
             {"name": "trigger", "in": "query", "required": False,
              "schema": {"type": "string", "enum": list(get_args(RunTrigger))},
              "description": "Only conversations of a schedule run with this trigger: cron (scheduled), manual, webhook or test. "
-                            "Unknown value: 400."},
+                            "webhook also lists the runs shown as Webhook that have another trigger or no run record "
+                            "(a sample run, an old pipeline webhook run). Used together with execution_type, a run "
+                            "matching either one is listed. Unknown value: 400."},
             {"name": "version_id", "in": "query", "required": False, "schema": {"type": "integer", "minimum": 1},
              "description": "Only conversations of a schedule run of this version. Not an id: 400."},
             {"name": "execution_type", "in": "query", "required": False,
              "schema": {"type": "string", "enum": list(get_args(ExecutionType))},
              "description": "Only conversations of this execution type: chat, api or mcp (runs without a schedule "
-                            "run record). Unknown value: 400."},
+                            "run record). Used together with trigger, a run matching either one is listed. "
+                            "Unknown value: 400."},
         ],
         available_to_users=True,
     )

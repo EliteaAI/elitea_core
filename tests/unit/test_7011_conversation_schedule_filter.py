@@ -599,6 +599,53 @@ def test_the_execution_type_combines_with_the_run_options(rpc_module):
     assert "entity_schedule_runs.status = 'failed'" in sql
 
 
+RUN_OF_TRIGGER = "chat_conversations.id IN (SELECT entity_schedule_runs.conversation_id FROM entity_schedule_runs WHERE {})"
+
+
+def test_7852_event_options_of_different_kinds_are_or_ed(rpc_module):
+    """Chat (an execution type) together with Manual (a run trigger) lists both kinds, not their intersection."""
+    sql = _run_filter_sql(rpc_module, run_trigger='manual', execution_type='chat')
+    assert RUN_OF_TRIGGER.format("entity_schedule_runs.trigger = 'manual'") in sql
+    assert f"({STORED_TYPE}) = 'chat'" in sql
+    run_at = sql.index("entity_schedule_runs.trigger = 'manual'")
+    chat_at = sql.index(f"({STORED_TYPE}) = 'chat'")
+    between = sql[run_at:chat_at]
+    assert ') OR (' in between or ' OR ' in between
+
+
+def test_7852_webhook_option_also_keeps_the_rows_listed_as_webhook(rpc_module):
+    """A sample run (stored trigger test) and an old webhook run (no run record) both list as Webhook."""
+    sql = _run_filter_sql(rpc_module, run_trigger='webhook')
+    assert RUN_OF_TRIGGER.format("entity_schedule_runs.trigger = 'webhook'") in sql
+    assert f"({STORED_TYPE}) = 'webhook'" in sql
+    assert ' OR ' in sql
+
+
+@pytest.mark.parametrize('trigger', ['cron', 'manual', 'test'])
+def test_7852_the_other_trigger_options_keep_matching_the_run_record_only(rpc_module, trigger):
+    sql = _run_filter_sql(rpc_module, run_trigger=trigger)
+    assert f"entity_schedule_runs.trigger = '{trigger}'" in sql
+    assert "'webhook'" not in sql
+
+
+def test_7852_webhook_with_another_trigger_adds_the_webhook_rows_once(rpc_module):
+    sql = _run_filter_sql(rpc_module, run_trigger=['cron', 'webhook'])
+    assert "entity_schedule_runs.trigger IN ('cron', 'webhook')" in sql
+    assert sql.count(f"({STORED_TYPE}) = 'webhook'") == 1
+
+
+def test_7852_status_still_holds_for_every_event_option(rpc_module):
+    sql = _run_filter_sql(rpc_module, run_trigger='webhook', execution_type='chat', run_status='failed')
+    # The run record branch, the webhook rows and the typed rows each read the status
+    assert sql.count("entity_schedule_runs.status = 'failed'") == 3
+
+
+def test_7852_schedule_and_version_hold_for_the_webhook_rows_too(rpc_module):
+    sql = _run_filter_sql(rpc_module, run_trigger='webhook', schedule_id=5, run_version_id=9)
+    assert sql.count('entity_schedule_runs.schedule_id = 5') == 2
+    assert sql.count('entity_schedule_runs.version_id = 9') == 2
+
+
 @pytest.mark.parametrize('value', ['chat', 'api', 'mcp'])
 def test_a_valid_execution_type_reaches_the_rpc(api, value):
     _, status = _get(api, execution_type=value)
@@ -642,3 +689,4 @@ def test_the_filter_keeps_exactly_the_rows_the_column_shows_as_that_type(rpc_mod
     finally:
         engine.dispose()
     assert kept == {row_id for row_id, (_, shown) in enumerate(META_SHAPES) if shown == execution_type}
+
