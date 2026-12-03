@@ -42,7 +42,7 @@ def _ensure_bucket(client) -> None:
     bucket_name = client.format_bucket_name(SKILL_FILES_BUCKET)
     if bucket_name in _ensured_buckets:
         return
-    if SKILL_FILES_BUCKET in client.list_bucket():
+    if client.bucket_exists(SKILL_FILES_BUCKET):
         if _lifecycle_rules(client):
             log.warning('skill files: bucket %s had an expiry rule; removing it', bucket_name)
             _drop_lifecycle(client)
@@ -158,6 +158,6 @@ def delete_content(project_id: int, sha256: str) -> None:
 def list_contents(project_id: int) -> list:
     """Every object of the project's bucket as ``{name, size, modified}``; empty when the bucket does not exist."""
     client = MinioClient.from_project_id(project_id)
-    if SKILL_FILES_BUCKET not in client.list_bucket():
+    if not client.bucket_exists(SKILL_FILES_BUCKET):
         return []
     return client.list_files(SKILL_FILES_BUCKET)
