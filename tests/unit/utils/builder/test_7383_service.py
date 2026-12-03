@@ -351,6 +351,39 @@ def test_adding_a_sub_agent_returns_the_parent_agent_chip(builder, calls):
     assert result['chip'] == {'type': 'agent', 'id': 1, 'version_id': 10, 'name': 'Daily Summary'}
 
 
+SKILL_TOOLS = [{'value': 'patch_elitea_core_skill', 'method': 'PATCH',
+                'path': '/api/v2/elitea_core/skill/{mode}/{project_id}/{skill_id}',
+                'args_schema': {'type': 'object', 'properties': {
+                    'project_id': {'type': 'integer'}, 'skill_id': {'type': 'integer'},
+                    'entity_version_id': {'type': 'integer'}, 'entity_type': {'type': 'string'},
+                    'has_relation': {'type': 'boolean'}, 'skill_version_id': {'type': 'integer'}}}}]
+
+
+def _skill_link(builder, calls, has_relation, agent_of_version):
+    service = builder.service.BuilderService(project_id=PID, user_id=5, call=calls, store=builder.service.MemoryStore(),
+                                             catalog=builder.catalog.Catalog(SKILL_TOOLS), can_write=True,
+                                             agent_of_version=agent_of_version)
+    proposal = service.propose('operation', 'call', {'skill_id': 8, 'entity_version_id': 10, 'entity_type': 'agent',
+                                                     'has_relation': has_relation, 'skill_version_id': 80},
+                               entity_id='patch_elitea_core_skill')
+    return service.apply(proposal['changeset_id'])
+
+
+@pytest.mark.parametrize('has_relation', [True, False])
+def test_linking_a_skill_returns_the_agent_chip(builder, calls, has_relation):
+    """#7875: the skill link names only the agent version; the chip still names the agent so its drawer reloads."""
+    result = _skill_link(builder, calls, has_relation, lambda version_id: 1 if version_id == 10 else None)
+    assert result['status'] == 'applied'
+    assert result['chip'] == {'type': 'agent', 'id': 1, 'version_id': 10, 'name': 'Daily Summary'}
+
+
+@pytest.mark.parametrize('agent_of_version', [None, lambda version_id: None])
+def test_a_skill_link_without_a_known_agent_has_no_chip_but_applies(builder, calls, agent_of_version):
+    result = _skill_link(builder, calls, True, agent_of_version)
+    assert result['status'] == 'applied'
+    assert 'chip' not in result
+
+
 def test_linking_with_a_version_id_as_the_agent_id_is_refused(builder, calls):
     """E2E: the model sent the version id (819) as entity_id; the link would have gone to no agent."""
     tools = [{'value': 'patch_elitea_core_tool', 'method': 'PATCH', 'path': '/api/v2/elitea_core/tool/{mode}/{project_id}/{tool_id}',
