@@ -22,6 +22,7 @@ from ..models.pd.schedule_list import ExecutionType
 from ..models.message_group import ConversationMessageGroup
 from ..models.message_items.text import TextMessageItem
 from ..utils.running_conversations import running_conversation_ids
+from ..utils.run_tool_names import toolkit_tool_names, unknown_tool_names
 from ..utils.run_outcome import (
     outcome_condition,
     run_outcomes,
@@ -625,6 +626,8 @@ class RPC:
             run_status, run_trigger, run_version_id: Optional run options (`run_trigger` is a stored trigger: cron, manual, test,
                 webhook); status, version and `schedule_id` combine with each other on the same run row. `run_trigger`
                 webhook also keeps the runs listed as Webhook without that trigger (a sample run, an old webhook run)
+            tool_name: Optional tool names called in the run. For an MCP toolkit (`entity_name` toolkit) a name that
+                is not one of its tools comes back as `unknown_tool_names`, so the API can answer 400 (AC-47a)
             execution_type: Optional list execution type of the conversation (chat, api, mcp): the runs that
                 have no run record. It is OR-ed with `run_trigger`: both are options of the Event filter
         """
@@ -755,6 +758,15 @@ class RPC:
                 base_query = base_query.filter(or_(*(outcome_condition(o) for o in _as_values(run_outcome))))
 
             if tool_name:  # AC-45: a run matches when any of its tool calls matches (MCP Run History)
+                if participant_id is not None and entity_name == ParticipantTypes.toolkit.value:
+                    # AC-47a: a name that is not a tool of this MCP is a 400, not an empty page
+                    wanted = _as_values(tool_name)
+                    # Read from the caller's own project only: entity_project_id is a client value, and a 400 against
+                    # another project's toolkit would tell which tools it has
+                    allowed = toolkit_tool_names(session, participant_id)
+                    unknown = unknown_tool_names(wanted, allowed)
+                    if unknown:
+                        return {'total': 0, 'rows': [], 'unknown_tool_names': unknown}
                 base_query = base_query.filter(tool_name_condition(_as_values(tool_name)))
 
             base_query = base_query.order_by(sorting(sorting_by))
