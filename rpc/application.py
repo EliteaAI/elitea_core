@@ -437,6 +437,7 @@ class RPC:
                     mandate_ticket: Optional[str] = None,
                     authoring: bool = False,
                     unattended: bool = False,
+                    owner_absent: bool = False,
                     ) -> dict:
         if start_event_content is None:
             start_event_content = {}
@@ -603,6 +604,8 @@ class RPC:
             # Usage analytics separates automated runs from human ones (#6881)
             if trigger_source:
                 payload['trigger_source'] = trigger_source
+            if owner_absent:
+                payload['owner_absent'] = True
             if applied_skills:
                 payload['applied_skills'] = [*applied_skills, *payload.get('applied_skills', [])]
         except PredictPayloadError as e:
