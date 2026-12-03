@@ -862,6 +862,93 @@ class Method:  # pylint: disable=E1101,R0903,W0201
         return result
 
     @web.method()
+    def sweep_api_runs(self, *args, **kwargs):
+        """Admin task: delete REST and MCP runs older than the retention now (R-2.0.9, #7812). Dry run by default.
+
+        The nightly schedule ``api_run_retention`` runs the same sweep. Only agent and pipeline runs whose
+        ``execution_type`` is api or mcp are deleted; a live run, a run with a working share link and a run an
+        unfinished history evaluation reads are kept. The age defaults to Admin -> Features -> Run History.
+
+        Param format (optional):
+            "project_id=<all|N>[;older_than_days=N][;dry_run=false]"
+
+        Examples:
+            "project_id=all"                                - count what would be deleted (default; changes nothing)
+            "project_id=all;dry_run=false"                  - delete everywhere, at the configured age
+            "project_id=34;older_than_days=7;dry_run=false" - project 34, runs older than a week
+        """
+        from ..rpc.api_run_retention import run_sweep  # pylint: disable=C0415
+        from ..utils.admin_task_params import dry_run_flag  # pylint: disable=C0415
+        from ..utils.api_run_retention import older_than_days_param, retention_days  # pylint: disable=C0415
+
+        param = kwargs.get("param")
+        try:
+            days = older_than_days_param(param) or retention_days(self.descriptor.config)
+        except ValueError:
+            log.error("sweep_api_runs: older_than_days must be a positive integer")
+            return {"error": "older_than_days must be a positive integer"}
+        if days <= 0:
+            log.info("sweep_api_runs: retention is off; pass older_than_days to sweep anyway")
+            return {"skipped": "retention is off", "retention_days": 0}
+        try:
+            project_ids = _target_project_ids(self.context.rpc_manager, param)
+        except Exception:  # pylint: disable=W0703
+            log.exception("sweep_api_runs: failed to list projects")
+            return {"error": "failed to list projects"}
+
+        dry_run = dry_run_flag(param)
+        if dry_run:  # a count only; quick, so the result comes back with the task
+            result = run_sweep(self, project_ids, days, dry_run=True)
+            log.info("sweep_api_runs: %s", result)
+            return result
+
+        # A real sweep can take up to its 20 minute budget: run it off the task, under the same lock as the nightly
+        # one, so a retried start finds the lock and is refused instead of running a second sweep
+        from threading import Thread  # pylint: disable=C0415
+
+        def _run():
+            try:
+                result = run_sweep(self, project_ids, days)
+                for failed in result.get("failed_projects", []):
+                    log.error("sweep_api_runs: project %s failed", failed["project_id"])
+                log.info("sweep_api_runs: %s", result)
+            except Exception:  # pylint: disable=W0703
+                log.exception("sweep_api_runs: sweep failed")
+
+        Thread(target=_run, name="api-run-retention-task", daemon=True).start()
+        log.info("sweep_api_runs: started for %s project(s), older than %s days", len(project_ids), days)
+        return {"started": True, "retention_days": days, "projects": len(project_ids)}
+
+    @web.method()
+    def index_api_run_retention(self, *args, **kwargs):
+        """Admin task: index the REST and MCP runs by age for the retention sweep (R-2.0.9, #7812). Idempotent.
+
+        A partial index on chat_conversations (created_at) over api and mcp rows only, built CONCURRENTLY so writes
+        are not locked. The sweep builds it itself in each project before its first delete; this task builds it ahead
+        of time, or reports where it is missing.
+
+        Param format (optional):
+            "project_id=<all|N>[;dry_run=false]"
+
+        Examples:
+            "project_id=all"               - dry run across all projects (default; changes nothing)
+            "project_id=all;dry_run=false" - build it in every project
+        """
+        from ..utils.admin_task_params import dry_run_flag  # pylint: disable=C0415
+        from ..utils.api_run_retention import RETENTION_INDEX_CREATE, RETENTION_INDEX_NAME  # pylint: disable=C0415
+        from ..utils.message_group_index import ConcurrentIndex, run_concurrent_index  # pylint: disable=C0415
+
+        param = kwargs.get("param")
+        try:
+            project_ids = _target_project_ids(self.context.rpc_manager, param)
+        except Exception:  # pylint: disable=W0703
+            log.exception("index_api_run_retention: failed to list projects")
+            return {"error": "failed to list projects"}
+
+        index = ConcurrentIndex(RETENTION_INDEX_NAME, RETENTION_INDEX_CREATE, "api run retention index")
+        return run_concurrent_index(index, project_ids, dry_run_flag(param))
+
+    @web.method()
     def create_agent_identity_tables(self, *args, **kwargs):
         """Admin task: create the agent identity tables in each project schema (R-2.0.8, #6756, C-1009).
 
