@@ -713,40 +713,59 @@ def test_7854_the_api_passes_the_tool_name_and_the_toolkit_entity_to_the_rpc(api
     assert api.calls[0]['participant_id'] == 7
 
 
-def _toolkit_list(rpc_module, allowed, **kwargs):
+def _toolkit_list(rpc_module, known, entity_project_id=PROJECT_ID, **kwargs):
+    """Lists a toolkit history whose helper answers which of the asked names are unknown (the real one reads the DB)."""
     seen = []
+    # A real subquery, as the list builds it: the check selects the conversation ids from it
+    rpc_module._visible_conversation_ids = lambda session, user_id, is_admin: select(Conversation.id).subquery()
     # The enum module is a stub in this file: give it the real participant values the check compares with
     rpc_module.ParticipantTypes = types.SimpleNamespace(
         toolkit=types.SimpleNamespace(value='toolkit'), skill=types.SimpleNamespace(value='skill'),
         user=types.SimpleNamespace(value='user'))
-    rpc_module.toolkit_tool_names = lambda *args: seen.append(args) or set(allowed)
-    rpc_module.unknown_tool_names = lambda wanted, ok: [name for name in wanted if name not in ok]
+    rpc_module.unknown_tool_names = lambda session, toolkit_id, wanted, visible: (
+        seen.append((toolkit_id, visible)) or [name for name in wanted if name not in known])
     kwargs.setdefault('is_admin', False)
     result = rpc_module.RPC().list_conversations_rpc(
-        PROJECT_ID, CALLER_ID, participant_id=7, entity_name='toolkit', entity_project_id=PROJECT_ID, **kwargs)
-    return result, seen, rpc_module.session
+        PROJECT_ID, CALLER_ID, participant_id=7, entity_name='toolkit', entity_project_id=entity_project_id, **kwargs)
+    return result, seen
 
 
 @pytest.mark.parametrize('tool_name', ['nope', ['getUser', 'nope']])
 def test_7854_a_name_that_is_not_a_tool_of_the_mcp_is_reported_not_listed(rpc_module, tool_name):
-    result, seen, _ = _toolkit_list(rpc_module, {'getUser', 'getPost'}, tool_name=tool_name)
+    result, seen = _toolkit_list(rpc_module, {'getUser', 'getPost'}, tool_name=tool_name)
 
     assert result == {'total': 0, 'rows': [], 'unknown_tool_names': ['nope']}
-    assert seen[0][1] == 7  # the toolkit id, from the participant
+    assert seen[0][0] == 7  # the toolkit id, from the participant
+
+
+def test_7854_the_names_are_checked_against_the_runs_the_caller_may_list(rpc_module):
+    # The list's own visibility subquery goes to the check, so the answer never reveals a private run of someone else
+    _, seen = _toolkit_list(rpc_module, {'getUser'}, tool_name='getUser')
+
+    visible_sql = ' '.join(str(seen[0][1].compile(dialect=postgresql.dialect())).split())
+    assert visible_sql.startswith('SELECT anon_1.id FROM (SELECT chat_conversations.id')
 
 
 def test_7854_a_tool_of_the_mcp_is_filtered_as_before(rpc_module):
-    result, _, _ = _toolkit_list(rpc_module, {'getUser', 'getPost'}, tool_name=['getUser', 'getPost'])
+    result, _ = _toolkit_list(rpc_module, {'getUser', 'getPost'}, tool_name=['getUser', 'getPost'])
 
     assert 'unknown_tool_names' not in result
     rpc_module.tool_name_condition.assert_called_once_with(['getUser', 'getPost'])
+
+
+def test_7854_a_toolkit_of_another_project_is_not_checked(rpc_module):
+    # Its tool list lives in that project: reading it here would be wrong, and a 400 would reveal it
+    result, seen = _toolkit_list(rpc_module, set(), entity_project_id=PROJECT_ID + 1, tool_name='anything')
+
+    assert seen == []
+    assert 'unknown_tool_names' not in result
 
 
 def test_7854_a_history_of_something_else_than_a_toolkit_keeps_the_filter_unchecked(rpc_module):
     rpc_module.ParticipantTypes = types.SimpleNamespace(
         toolkit=types.SimpleNamespace(value='toolkit'), skill=types.SimpleNamespace(value='skill'),
         user=types.SimpleNamespace(value='user'))
-    rpc_module.toolkit_tool_names = lambda *args: pytest.fail('only an MCP toolkit history checks the names')
+    rpc_module.unknown_tool_names = lambda *args: pytest.fail('only an MCP toolkit history checks the names')
     result = rpc_module.RPC().list_conversations_rpc(
         PROJECT_ID, CALLER_ID, participant_id=7, entity_name='application', tool_name='anything', is_admin=False)
 
