@@ -59,9 +59,8 @@ PLAYBOOKS = {
 - Instructions: role, task, rules, output format, in second person, covering only what the user asked.
 - Attach only the toolkits, agents, pipelines and skills the user named; post_elitea_core_builder_find each one first.
   If one doesn't exist, ask; don't create a substitute. An MCP server is a toolkit: find it with type "toolkit".
-  Toolkits are not an agent field: link one with the operation patch_elitea_core_tool (tool_id = the toolkit id
-  from post_elitea_core_builder_find, entity_id = the agent id, entity_version_id = its version_id from
-  post_elitea_core_builder_read, entity_type "agent", has_relation true). Use only ids a tool returned.
+  Attach toolkits with "toolkits": [<toolkit id from post_elitea_core_builder_find>] in the same propose (create or
+  update); apply links them. Use only ids a tool returned.
   An agent or pipeline in Tools: link it with the operation patch_elitea_core_application_relation.
   application_id and version_id = the agent or pipeline being added; entity_id and entity_version_id = the agent
   whose Tools receive it (usually the one being edited); has_relation true. Don't swap them.
@@ -75,7 +74,11 @@ PLAYBOOKS = {
   and the node types you will use, e.g. "pipeline:overview,node:llm,node:router"; add a pattern when the task fits one
   (pattern:loop, pattern:approval, ...). Use only the node types the overview lists.
 - Every pipeline needs an entry_point, a path to END and no orphan nodes. Only the final node writes to messages.
+- A toolkit or mcp node calls a toolkit attached to the pipeline. post_elitea_core_builder_find it with type
+  "toolkit": the result has its id and its tool names. Set toolkit_name to its name and tool to one of its tool names,
+  never a guess, and attach it with "toolkits": [<id>] in the same propose. Toolkits are not part of the YAML.
 - propose refuses YAML that would not build or run and lists each error with a fix: fix them all and propose again.
+- If apply returns "partial", say which toolkits were not attached; never report the pipeline as ready.
 - To change a pipeline, patch only the affected nodes with old_text / new_text; keep untouched nodes as they are.
 - If the goal fits a single agent better (no fixed steps), say so once and build what the user chooses.
 </playbook>""",
