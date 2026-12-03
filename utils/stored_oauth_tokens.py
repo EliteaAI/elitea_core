@@ -140,6 +140,7 @@ def get_access_token(redis, config: dict, login: dict, refresh_fn: Callable, sle
     """
     suffix = f"{config['configuration_uuid']}:{_login_fingerprint(config, login)}"
     cache_key, lock_key = f"{CACHE_PREFIX}{suffix}", f"{LOCK_PREFIX}{suffix}"
+    stale = redis.get(cache_key) if fresh else None
     cached = None if fresh else redis.get(cache_key)
     if cached:
         return cached
@@ -148,7 +149,7 @@ def get_access_token(redis, config: dict, login: dict, refresh_fn: Callable, sle
         for _ in range(int(LOCK_WAIT_SECONDS / LOCK_POLL_SECONDS)):
             sleep(LOCK_POLL_SECONDS)
             cached = redis.get(cache_key)
-            if cached:
+            if cached and cached != stale:  # a fresh check never takes the token it was asked to look past
                 return cached
         return None
     try:
@@ -186,12 +187,21 @@ def get_access_token(redis, config: dict, login: dict, refresh_fn: Callable, sle
         return token
     except Exception as e:  # pylint: disable=W0703
         if getattr(e, "error", None) in EXPIRED_ERRORS:
+            _forget_tokens(redis, cache_key, config["configuration_uuid"])
             raise StoredLoginExpired(config["configuration_uuid"], e.error) from None
         log.warning("Stored OAuth login refresh failed for credential %s: %s",
                     config.get("configuration_uuid"), type(e).__name__)
         return None
     finally:
         redis.delete(lock_key)
+
+
+def _forget_tokens(redis, cache_key: str, configuration_uuid: str) -> None:
+    # A dead login's token must not serve the next runs; rotations cached it under older fingerprints too
+    keys = {cache_key, *getattr(redis, "scan_iter", lambda **k: ())(match=f"{CACHE_PREFIX}{configuration_uuid}:*",
+                                                                     count=100)}
+    for key in keys:
+        redis.delete(key)
 
 
 def make_rotation_saver(rpc) -> Callable:
