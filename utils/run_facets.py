@@ -7,10 +7,12 @@ One read answers all the filters of a page.
 """
 from sqlalchemy import String, cast, select
 
+from ..models.all import Application
 from ..models.conversation import Conversation
 from ..models.entity_schedule import EntitySchedule, EntityScheduleRun
 from ..models.message_group import ConversationMessageGroup
 from ..models.message_trace_step import MessageTraceStep
+from ..utils.deleted_versions import deleted_version_names, ledger_version_names
 from ..utils.schedule_run_detail import version_labels
 
 
@@ -35,17 +37,48 @@ def _runs_of_entity(entity_id: int, visible_conversation_ids):
     )
 
 
-def _version_facets(session, entity_id: int, visible_conversation_ids) -> list[dict]:
-    """The versions the caller's visible runs of this entity used, by name; a deleted version is marked deleted."""
+def _chat_version_ids(session, entity_id: int, visible_conversation_ids) -> set[int]:
+    """The versions the visible chats of this entity were run with, read from the chat's own meta.
+
+    A chat run from the entity page (Run panel) has no run record: the version is the one the page wrote into the
+    chat's meta, and the run table shows that one (the version filter reads it too). Without this, a version used
+    only in chat, or deleted after its chat, never reaches the facets. The value is client-written text, so only
+    whole numbers are read.
+    """
+    version_text = Conversation.meta['single_participant']['entity_settings']['version_id'].astext
+    return {
+        int(value) for value in session.execute(
+            select(version_text).where(
+                Conversation.id.in_(visible_conversation_ids),
+                Conversation.id.in_(_entity_conversations(entity_id)),
+                version_text.op('~')(r'^[0-9]{1,9}$'),
+            ).distinct()
+        ).scalars().all()
+    }
+
+
+def _version_facets(session, project_id: int, entity_id: int, visible_conversation_ids) -> list[dict]:
+    """The versions the caller's visible runs of this entity used, by name; a deleted version is marked deleted.
+
+    Both kinds of run count: the ones with a run record (schedule, webhook, Test Run) and the chats without one.
+    A deleted version is listed with `deleted` set and the best name there is: the one saved when it was deleted, else
+    the one the usage ledger kept (a version deleted before the name was saved), else null.
+    """
     runs = _runs_of_entity(entity_id, visible_conversation_ids).subquery()
     version_ids = {
         row[0] for row in session.execute(
             select(runs.c.version_id).where(runs.c.version_id.isnot(None)).distinct()
         ).all()
     }
+    version_ids |= _chat_version_ids(session, entity_id, visible_conversation_ids)
     labels = version_labels(session, version_ids)
+    gone = {}
+    if version_ids - labels.keys():
+        gone = deleted_version_names(session, Application, entity_id)
+        unnamed = version_ids - labels.keys() - gone.keys()
+        gone = {**ledger_version_names(project_id, entity_id, unnamed), **gone}
     return [
-        {'id': version_id, 'name': labels.get(version_id), 'deleted': version_id not in labels}
+        {'id': version_id, 'name': labels.get(version_id, gone.get(version_id)), 'deleted': version_id not in labels}
         for version_id in sorted(version_ids)
     ]
 
@@ -89,14 +122,14 @@ def _tool_facets(session, entity_id: int, visible_conversation_ids) -> list[str]
     return list(names)
 
 
-def run_facets(session, entity_id: int, visible_conversation_ids) -> dict:
+def run_facets(session, project_id: int, entity_id: int, visible_conversation_ids) -> dict:
     """Every filter option of a page in one read, limited to the caller's visible conversations.
 
     `visible_conversation_ids` is a SELECT of the conversation ids the caller may list, used as a subquery so the
     page never holds those ids in memory.
     """
     return {
-        'versions': _version_facets(session, entity_id, visible_conversation_ids),
+        'versions': _version_facets(session, project_id, entity_id, visible_conversation_ids),
         'schedules': _schedule_facets(session, entity_id, visible_conversation_ids),
         'tools': _tool_facets(session, entity_id, visible_conversation_ids),
     }
