@@ -3007,17 +3007,18 @@ class RPC:
             response_msg.meta = retire_all_interrupts(response_msg.meta)
             response_msg.meta = retire_all_authorization_requests(response_msg.meta)
             flag_modified(response_msg, 'meta')
-        if not response_msg.message_items:
+        timed_out_without_answer = not response_msg.message_items
+        if timed_out_without_answer:
             session.add(TextMessageItem(
                 message_group=response_msg,
                 item_type=TextMessageItem.__mapper_args__['polymorphic_identity'],
                 content=TIMEOUT_CANCEL_TEXT,
                 order_index=0,
             ))
-        response_msg.meta = dict(response_msg.meta or {})
-        response_msg.meta['is_error'] = True
-        response_msg.meta['error'] = 'the run timed out without a final answer'
-        flag_modified(response_msg, 'meta')
+            response_msg.meta = dict(response_msg.meta or {})
+            response_msg.meta['is_error'] = True
+            response_msg.meta['error'] = 'the run timed out without a final answer'
+            flag_modified(response_msg, 'meta')
         schedule_run_id = (response_msg.conversation.meta or {}).get('schedule_run_id')
         session.commit()
 
@@ -3032,8 +3033,8 @@ class RPC:
             finish_schedule_run(
                 project_id,
                 schedule_run_id,
-                'failed',
-                'the run timed out without a final answer',
+                'failed' if timed_out_without_answer else 'success',
+                'the run timed out without a final answer' if timed_out_without_answer else None,
                 response_msg.conversation.id,
                 author_id=response_msg.conversation.author_id,
             )
@@ -3483,12 +3484,6 @@ class RPC:
                 msg_group.meta = retire_all_interrupts(msg_group.meta)
                 msg_group.meta = retire_all_authorization_requests(msg_group.meta)
                 flag_modified(msg_group, 'meta')
-            if stopped_without_answer:
-                msg_group.meta = dict(msg_group.meta or {})
-                msg_group.meta['is_error'] = True
-                msg_group.meta['error'] = 'the run was stopped without a final answer'
-                flag_modified(msg_group, 'meta')
-
             msg_group_deleted = False
             room = get_chat_room(msg_group.conversation.uuid)
             # Read now: the delete branch below removes the row (EL-7385)
@@ -3544,6 +3539,12 @@ class RPC:
                         },
                         room=room,
                     )
+
+            if stopped_without_answer and not msg_group_deleted:
+                msg_group.meta = dict(msg_group.meta or {})
+                msg_group.meta['is_error'] = True
+                msg_group.meta['error'] = 'the run was stopped without a final answer'
+                flag_modified(msg_group, 'meta')
 
             session.commit()
 

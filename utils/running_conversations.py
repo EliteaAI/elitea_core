@@ -8,13 +8,18 @@ Neither counts as "running"; the admin task ``close_stuck_chat_runs`` ends the o
 """
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, or_
+from pylon.core.tools import log
+from sqlalchemy import and_, case, exists, literal, or_, update
 
+from ..models.conversation import Conversation
 from ..models.message_group import ConversationMessageGroup
+from ..models.message_items.base import MessageItem
 
 NOT_STARTED_GRACE = timedelta(minutes=5)
 # Past the longest run the platform allows (a mandate's max_runtime_s is at most 86400 s)
 RUN_MAX_AGE = timedelta(hours=24)
+CLEANUP_BATCH_SIZE = 500
+STUCK_RUN_ERROR = 'the run worker died or stopped responding'
 
 
 def _utc_now():
@@ -65,34 +70,86 @@ def count_stuck_runs(session, older_than: timedelta) -> int:
 
 
 def close_stuck_runs(session, older_than: timedelta, project_id: int | None = None) -> int:
-    """End stuck rows and mark plain/scheduled runs failed instead of leaving them Running."""
-    stuck = session.query(ConversationMessageGroup).filter(is_stuck_run(older_than)).all()
+    """End stuck rows and finalize linked runs according to whether the response produced message items."""
+    stuck_filter = is_stuck_run(older_than)
+    has_message_items = exists().where(MessageItem.message_group_id == ConversationMessageGroup.id)
     schedule_ids = []
-    for group in stuck:
-        meta = dict(getattr(group, 'meta', None) or {})
-        meta['is_error'] = True
-        meta['error'] = 'the run worker died or stopped responding'
-        if hasattr(group, 'meta'):
-            group.meta = meta
-        group.is_streaming = False
-        conversation = getattr(group, 'conversation', None)
-        if conversation is not None:
-            schedule_id = (conversation.meta or {}).get('schedule_run_id')
+    closed = 0
+    last_id = 0
+    while True:
+        rows = session.query(
+            ConversationMessageGroup.id,
+            ConversationMessageGroup.meta,
+            Conversation.id,
+            Conversation.meta,
+            has_message_items,
+        ).join(
+            Conversation, Conversation.id == ConversationMessageGroup.conversation_id,
+        ).filter(
+            stuck_filter,
+            ConversationMessageGroup.id > last_id,
+        ).order_by(
+            ConversationMessageGroup.id,
+        ).limit(CLEANUP_BATCH_SIZE).all()
+        if not rows:
+            break
+
+        group_ids = [row[0] for row in rows]
+        error_meta = {
+            group_id: {
+                **(meta or {}),
+                'is_error': True,
+                'error': STUCK_RUN_ERROR,
+            }
+            for group_id, meta, _conversation_id, _conversation_meta, has_items in rows
+            if not has_items
+        }
+        typed_error_meta = {
+            group_id: literal(meta, type_=ConversationMessageGroup.meta.type)
+            for group_id, meta in error_meta.items()
+        }
+        session.execute(
+            update(ConversationMessageGroup)
+            .where(ConversationMessageGroup.id.in_(group_ids))
+            .values(is_streaming=False)
+        )
+        if error_meta:
+            session.execute(
+                update(ConversationMessageGroup)
+                .where(ConversationMessageGroup.id.in_(error_meta))
+                .values(meta=case(
+                    typed_error_meta,
+                    value=ConversationMessageGroup.id,
+                    else_=ConversationMessageGroup.meta,
+                ))
+            )
+        for _group_id, _meta, conversation_id, conversation_meta, _has_items in rows:
+            schedule_id = (conversation_meta or {}).get('schedule_run_id')
             if schedule_id:
-                schedule_ids.append((schedule_id, conversation.id))
-    closed = len(stuck)
+                schedule_ids.append((schedule_id, conversation_id, _has_items))
+        closed += len(rows)
+        last_id = group_ids[-1]
+
     if closed:
         session.commit()
         if project_id is not None and schedule_ids:
             from .schedule_runs import finish_schedule_run
-            for schedule_id, conversation_id in schedule_ids:
-                finish_schedule_run(
-                    project_id,
-                    schedule_id,
-                    'failed',
-                    'the run worker died or stopped responding',
-                    conversation_id,
-                )
+            for schedule_id, conversation_id, has_items in schedule_ids:
+                try:
+                    finish_schedule_run(
+                        project_id,
+                        schedule_id,
+                        'success' if has_items else 'failed',
+                        None if has_items else STUCK_RUN_ERROR,
+                        conversation_id,
+                    )
+                except Exception:  # noqa: BLE001 -- one schedule must not prevent other stale runs closing
+                    log.exception(
+                        'Could not finish stale schedule run %s for conversation %s in project %s',
+                        schedule_id,
+                        conversation_id,
+                        project_id,
+                    )
     return closed
 
 

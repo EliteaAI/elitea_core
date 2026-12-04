@@ -226,8 +226,15 @@ def test_plain_hitl_and_authorization_pauses_read_waiting():
 def test_timeout_and_manual_stop_persist_failed_run_metadata():
     """Timeout and manual stop without an answer must not remain Running or become Success."""
     chat_all = (PLUGIN_ROOT / 'rpc' / 'chat_all.py').read_text()
-    assert "'the run timed out without a final answer'" in chat_all
-    assert "'the run was stopped without a final answer'" in chat_all
+    timeout = chat_all[chat_all.index('def finalize_timed_out_response'):chat_all.index('def _end_chat_run')]
+    stop = chat_all[chat_all.index('def chat_stop_task'):chat_all.index('return {"success": True}')]
+    assert timeout.index('timed_out_without_answer = not response_msg.message_items') \
+        < timeout.index("'the run timed out without a final answer'")
+    assert 'if schedule_run_id:' in timeout
+    assert "'failed' if timed_out_without_answer else 'success'" in timeout
+    assert "'the run timed out without a final answer' if timed_out_without_answer else None" in timeout
+    assert stop.index('if latest_text:') < stop.index('if stopped_without_answer and not msg_group_deleted:')
+    assert "'the run was stopped without a final answer'" in stop
     assert 'finish_schedule_run(' in chat_all
 
 
