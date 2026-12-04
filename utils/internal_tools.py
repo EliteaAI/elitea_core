@@ -17,6 +17,7 @@ from .mcp_config import is_mcp_exposure_enabled
 from .platform_buckets import is_platform_managed_bucket
 from .support_utils import get_support_config
 from .builder_keys import BUILDER_KEY, is_builder_enabled
+from .toolkit_meta import is_local_mcp
 
 
 # ImageGen Constants
@@ -828,7 +829,7 @@ def _match_internal_mcp(toolkit_config: dict) -> tuple[bool, str | None]:
     """Single internal-MCP matcher shared by the resolver and the PAT gate so they can't drift.
     Returns (is_internal, prebuilt_url); prebuilt_url is the admin-configured URL to substitute into
     (None when the toolkit's own settings already carry the URL)."""
-    if not isinstance(toolkit_config, dict):
+    if not isinstance(toolkit_config, dict) or is_local_mcp(toolkit_config.get('meta')):
         return False, None
     type_ = toolkit_config.get('type', '')
     settings = toolkit_config.get('settings')

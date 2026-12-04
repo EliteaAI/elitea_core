@@ -105,12 +105,15 @@ def pd_models():
         raise ValidationError.from_exception_data(model.__name__, errors)
 
     stubs = {
+        'plugins.elitea_core.models.elitea_tools': {'EliteATool': type('EliteATool', (), {})},
         'plugins.elitea_core.models.all': {
             'Application': type('Application', (), {}),
             'ApplicationVersion': type('ApplicationVersion', (), {}),
         },
         'plugins.elitea_core.utils.authors': {'get_authors_data': lambda **k: []},
         'plugins.elitea_core.utils.toolkits_utils': {'get_mcp_schemas': lambda *a, **k: {}},
+        'plugins.elitea_core.utils.toolkit_meta': {'is_local_mcp': lambda meta: False,
+                                                    'with_local_mcp': lambda meta, local_mcp: dict(meta or {})},
         'plugins.elitea_core.utils.pipeline_utils': {'validate_yaml_from_str': noop},
         'plugins.elitea_core.utils.trigger_write_rule': {'strip_trigger_secrets': noop},
         'plugins.elitea_core.utils.conversation_starters_utils': {'ABSOLUTE_MAX_CONVERSATION_STARTERS': 10},

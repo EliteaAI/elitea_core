@@ -3,6 +3,7 @@ from tools import this, context
 from pylon.core.tools import log
 
 from ..utils.application_tools import find_suggested_toolkit_name_field
+from ..utils.toolkit_meta import is_local_mcp
 from ..utils.toolkit_security import filter_blocked_toolkits, filter_tools_in_schema, get_toolkit_security_config
 
 
@@ -14,6 +15,43 @@ def get_mcp_schemas(project_id: int, user_id: int) -> dict:
     """
 
     return this.module.get_tool_schemas_mcp_sse(project_id, user_id)
+
+
+def get_listed_mcp_schemas(project_id: int, user_id: int) -> dict:
+    """The local MCP server schemas the toolkit listing shows, without the toolkits and tools the admin blocked."""
+    security_config = get_toolkit_security_config()
+    mcp_schemas = filter_blocked_toolkits(get_mcp_schemas(project_id, user_id), config=security_config)
+    return {
+        toolkit_type: filter_tools_in_schema(schema, config=security_config)
+        for toolkit_type, schema in mcp_schemas.items()
+    }
+
+
+def takes_mcp_flag(toolkit_type: str, meta, settings, project_id: int, user_id: int) -> bool:
+    """Whether a saved toolkit is flagged ``meta.mcp``: a local MCP, or a type only a local MCP server provides
+    (a provider hub toolkit carries its loader ``module`` in its settings)."""
+    if is_local_mcp(meta):
+        return True
+    if isinstance(settings, dict) and settings.get('module'):
+        return False
+    return toolkit_type not in this.module.toolkit_schemas and toolkit_type in get_mcp_schemas(project_id, user_id)
+
+
+def update_keeps_local_mcp(stored, payload: dict, project_id: int, user_id: int) -> bool:
+    """Whether an updated toolkit is a local MCP: as its stored row says while its type is unchanged, else as on
+    create, a claim on a server registered for the user."""
+    if stored is not None and payload.get('type') == stored.type:
+        return is_local_mcp(stored.meta)
+    settings = payload.get('settings')
+    if isinstance(settings, dict) and settings.get('module'):
+        return False
+    return is_local_mcp(payload.get('meta')) and payload.get('type') in get_mcp_schemas(project_id, user_id)
+
+
+def schema_for_toolkit_row(toolkit_type: str, meta, toolkit_schemas: dict, mcp_schemas: dict) -> dict:
+    """The schema a saved toolkit resolves to: its local MCP server's for a local MCP, else the listed one."""
+    schemas = mcp_schemas if is_local_mcp(meta) else toolkit_schemas
+    return schemas.get(toolkit_type) or {}
 
 
 def get_toolkit_schemas(project_id: int, user_id: int, status: dict = None) -> dict:
@@ -66,8 +104,13 @@ def get_toolkit_schemas(project_id: int, user_id: int, status: dict = None) -> d
         project_id, user_id, personal_project_id=personal_project_id
     )
 
-    # Step 3: apply filtering and set name_required only for dynamic (non-static) schemas
-    dynamic_schemas = {**provider_hub_schemas, **mcp_schemas}
+    # Step 3: a built-in or provider hub toolkit keeps its name in this map; a local MCP server sharing it is listed
+    # by ?mcp=true only (#7876)
+    dynamic_schemas = {
+        **{name: schema for name, schema in mcp_schemas.items()
+           if name not in this.module.toolkit_schemas and name not in provider_hub_schemas},
+        **provider_hub_schemas,
+    }
     dynamic_schemas = filter_blocked_toolkits(dynamic_schemas, config=security_config)
     for k in list(dynamic_schemas.keys()):
         dynamic_schemas[k] = filter_tools_in_schema(dynamic_schemas[k], config=security_config)
