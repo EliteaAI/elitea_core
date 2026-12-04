@@ -7,8 +7,6 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy import Boolean, Integer, String, DateTime, func, ForeignKey, JSON, Table, Column, UniqueConstraint
 from sqlalchemy.ext.mutable import MutableDict
-from sqlalchemy import event
-from sqlalchemy.orm import object_session
 
 from .enums.all import AgentTypes, PublishStatus, ToolEntityTypes, SkillEntityTypes
 from ..models.elitea_tools import EliteATool, EntityToolMapping
@@ -177,19 +175,6 @@ class ApplicationVersion(db_tools.AbstractBaseMixin, db.Base):
 
         return app_version_dict
 
-
-@event.listens_for(ApplicationVersion, 'before_delete')
-def _remember_deleted_version_name(_mapper, connection, target):
-    """Keep the name of a deleted version on its application, so Run History can still name it (#7855).
-
-    Every delete path goes through the ORM, so one listener covers them all. Skipped when the whole application is
-    being deleted: its runs go with it.
-    """
-    session = object_session(target)
-    if session is not None and target.application in session.deleted:
-        return
-    from ..utils.deleted_versions import remember_deleted_version  # pylint: disable=C0415
-    remember_deleted_version(connection, Application.__table__, target.application_id, target.id, target.name)
 
 class ApplicationVariable(db_tools.AbstractBaseMixin, db.Base):
     __tablename__ = 'application_variables'
