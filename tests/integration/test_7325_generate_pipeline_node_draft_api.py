@@ -191,6 +191,10 @@ def _install(state):
         return {'pipeline_settings': state['versions'][(application_id, version_id)]}
 
     handler._load_version = load_version
+    # EL-7873: the schedule lookup reads the DB; the fake answers from state['schedules'] = {(application_id, version_id)}
+    handler._real_has_active_schedule = handler._has_active_schedule
+    handler._has_active_schedule = lambda project_id, application_id, version_id: (
+        (application_id, version_id) in state['schedules'])
     return handler
 
 
@@ -199,10 +203,13 @@ def api():
     saved = {n: sys.modules.get(n) for n in ('flask', 'tools', 'pylon', 'pylon.core', 'pylon.core.tools')}
     state = {
         'versions': {(5, 50): {}},
+        'schedules': set(),
         'public_prompts': {},
         'project_prompts': {},
         'shipped': {'pipeline_node_build': 'CORE BUILD', 'pipeline_node_edit': 'CORE EDIT',
-                    'pipeline_node_spec_llm': 'Node type: llm. SPEC', 'pipeline_node_spec_code': 'Node type: code. C'},
+                    'pipeline_node_spec_llm': 'Node type: llm. SPEC', 'pipeline_node_spec_code': 'Node type: code. C',
+                    'pipeline_node_spec_printer': 'Node type: printer. P',
+                    'pipeline_node_spec_hitl': 'Node type: hitl. H'},
         'candidates': [{'kind': 'toolkit', 'entity_type': 'toolkit', 'id': 1, 'name': 'github_elitea',
                         'type': 'github', 'description': 'repo', 'attached': True,
                         'tools': [{'name': 'get_issues', 'description': '', 'params': {'repo': 'str*'}}]}],
@@ -416,3 +423,96 @@ def test_edit_with_a_malformed_current_node_is_not_500(api):
              "node": {"input_mapping": {"task": {"type": "fstring", "value": "Use {issues}"}}}}
     payload, status, _ = _post(api, _body(mode='edit', current_node=current), [_answer(patch), _answer(patch)])
     assert status in (200, 422), payload
+
+
+# --- EL-7873: pause warning for a pipeline with an active schedule/webhook (AC-4, AC-5, AC-6) ---------------
+
+PAUSE_WARNING = 'This node pauses the pipeline, so scheduled or webhook runs will stop here.'
+PRINTER_ANSWER = {"summary": "Shows the summary.", "new_state": [], "warnings": [],
+                  "node": {"input_mapping": {"printer": {"type": "fixed", "value": "Done"}}, "transition": "END"}}
+HITL_ANSWER = {"summary": "Asks to approve.", "new_state": [], "warnings": [],
+               "node": {"user_message": {"type": "fixed", "value": "Approve?"},
+                        "routes": {"approve": "summarize", "edit": "", "reject": "END"}, "input": []}}
+
+
+@pytest.mark.parametrize('node_type, answer', [('printer', PRINTER_ANSWER), ('hitl', HITL_ANSWER)])
+def test_active_schedule_adds_the_pause_warning(api, node_type, answer):
+    api.state['schedules'].add((5, 50))
+    payload, status, _ = _post(api, _body(node_type=node_type, node_id='ai_node', current_node={}), [_answer(answer)])
+    assert status == 200 and PAUSE_WARNING in payload['warnings']
+
+
+@pytest.mark.parametrize('node_type, answer', [('printer', PRINTER_ANSWER), ('hitl', HITL_ANSWER)])
+def test_no_schedule_no_pause_warning(api, node_type, answer):
+    payload, status, _ = _post(api, _body(node_type=node_type, node_id='ai_node', current_node={}), [_answer(answer)])
+    assert status == 200 and PAUSE_WARNING not in payload['warnings']
+
+
+def test_active_schedule_is_told_to_the_model_as_unattended(api):
+    api.state['schedules'].add((5, 50))
+    _, _, module = _post(api, _body(node_type='printer', node_id='ai_node', current_node={}), [_answer(PRINTER_ANSWER)])
+    assert '"unattended":true' in module.calls[0]['data']['user_input']
+
+
+def test_an_edit_of_a_printer_in_a_scheduled_pipeline_warns_too(api):
+    api.state['schedules'].add((5, 50))
+    current = {'id': 'ai_node', 'type': 'printer', 'input_mapping': {'printer': {'type': 'fixed', 'value': 'Hi'}},
+               'transition': 'END'}
+    body = _body(node_type='printer', node_id='ai_node', mode='edit', current_node=current)
+    payload, status, _ = _post(api, body, [_answer({"summary": "s", "new_state": [], "warnings": [], "node": {}})])
+    assert status == 200 and PAUSE_WARNING in payload['warnings']
+
+
+# --- EL-7873 review: only a schedule that can still run counts as active (real query on SQLite) --------------
+
+def _schedule_db(rows):
+    from sqlalchemy import Boolean, Column, DateTime, Integer, create_engine  # pylint: disable=C0415
+    from sqlalchemy.orm import declarative_base, sessionmaker  # pylint: disable=C0415
+
+    base = declarative_base()
+
+    class EntitySchedule(base):
+        __tablename__ = 'entity_schedules'
+        id = Column(Integer, primary_key=True)
+        application_id = Column(Integer)
+        version_id = Column(Integer)
+        enabled = Column(Boolean)
+        expires_at = Column(DateTime, nullable=True)
+
+    engine = create_engine('sqlite://')
+    base.metadata.create_all(engine)
+    session = sessionmaker(bind=engine)()
+    session.add_all([EntitySchedule(id=i, **row) for i, row in enumerate(rows, 1)])
+    session.commit()
+    return EntitySchedule, session
+
+
+def _utc_in(days):
+    from datetime import datetime, timedelta, timezone  # pylint: disable=C0415
+    return (datetime.now(timezone.utc) + timedelta(days=days)).replace(tzinfo=None)
+
+
+@pytest.mark.parametrize('row, expected', [
+    ({'enabled': True, 'expires_at': None}, True),
+    ({'enabled': True, 'expires_at': 'future'}, True),
+    ({'enabled': True, 'expires_at': 'past'}, False),
+    ({'enabled': False, 'expires_at': None}, False),
+    ({'enabled': True, 'expires_at': None, 'version_id': 51}, False),
+])
+def test_only_a_schedule_that_can_still_run_counts_as_active(api, row, expected):
+    import contextlib  # pylint: disable=C0415
+
+    row = {'application_id': 5, 'version_id': 50, **row}
+    row['expires_at'] = {'future': _utc_in(1), 'past': _utc_in(-1)}.get(row['expires_at'], row['expires_at'])
+    entity, session = _schedule_db([row])
+
+    model_module = types.ModuleType(f'{PKG}.models.entity_schedule')
+    model_module.EntitySchedule = entity
+    sys.modules[f'{PKG}.models.entity_schedule'] = model_module
+
+    @contextlib.contextmanager
+    def get_session(_project_id):
+        yield session
+
+    sys.modules['tools'].db = types.SimpleNamespace(get_session=get_session)
+    assert api.handler._real_has_active_schedule(PROJECT, 5, 50) is expected

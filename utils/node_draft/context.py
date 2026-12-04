@@ -15,7 +15,9 @@ RESOURCE_KINDS = {'llm': ('toolkit', 'mcp'), 'agent': ('agent',), 'toolkit': ('t
 _WORD = re.compile(r'[a-z0-9]+')
 
 
-def parse_pipeline(pipeline_yaml: str, node_id: str, trigger: Optional[str] = None) -> ParsedPipeline:
+def parse_pipeline(
+    pipeline_yaml: str, node_id: str, trigger: Optional[str] = None, has_active_schedule: bool = False,
+) -> ParsedPipeline:
     try:
         doc = yaml.safe_load(pipeline_yaml or '') or {}
     except yaml.YAMLError as exc:
@@ -37,7 +39,8 @@ def parse_pipeline(pipeline_yaml: str, node_id: str, trigger: Optional[str] = No
         node_ids=[n['id'] for n in nodes] + [END],
         incoming=sorted({n['id'] for n in nodes if n['id'] != node_id and node_id in _targets(n)}),
         entry_point=str(entry_point) if entry_point is not None else None,
-        unattended=(trigger or '').strip().lower() in TRIGGERS_WITHOUT_A_PERSON,
+        # Schedules made on the Schedules page don't set the version's trigger, so they are passed in
+        unattended=has_active_schedule or (trigger or '').strip().lower() in TRIGGERS_WITHOUT_A_PERSON,
         nodes=nodes,
     )
 
