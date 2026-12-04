@@ -68,7 +68,7 @@ class SIO:  # pylint: disable=E1101,R0903
 
 
 def _bind_toolkit_configs(sid, payload):
-    """Attach the socket and timeouts to each server, keeping a per-server call timeout; return the servers and the invalid names."""
+    """Attach the socket and timeouts to each server, keeping a per-server call timeout; return the servers and the declined names."""
     servers, invalid = [], []
     for toolkit_config in payload.toolkit_configs:
         requested_name = toolkit_config.name
@@ -78,18 +78,28 @@ def _bind_toolkit_configs(sid, payload):
         if "timeout_tools_call" not in toolkit_config.model_fields_set:
             toolkit_config.timeout_tools_call = payload.timeout_tools_call
         toolkit_config.name = _sanitize_name(requested_name)
-        if toolkit_config.name:
-            servers.append(toolkit_config)
+        decline_reason = _decline_reason(toolkit_config.name)
+        if decline_reason:
+            invalid.append({"name": requested_name, "reason": decline_reason})
         else:
-            invalid.append({"name": requested_name, "reason": "invalid_name"})
+            servers.append(toolkit_config)
     return servers, invalid
+
+
+def _decline_reason(name):
+    """Why a sanitized server name cannot be registered: the platform compares these kind names by equality (#7876)."""
+    if not name:
+        return "invalid_name"
+    if name in {"application", "mcp", "artifact"}:
+        return "reserved_name"
+    return None
 
 
 def _add_servers(module, sid, payload):
     """The path of clients that send no generation: add the new names, never replace or remove."""
     servers, declined = _bind_toolkit_configs(sid, payload)
     for item in declined:
-        mcp_notification_to_sid(sid, f"{item['name']} - declined (invalid name).")
+        mcp_notification_to_sid(sid, f"{item['name']} - declined ({item['reason'].replace('_', ' ')}).")
     registered = []
     for server in servers:
         if module.servers_storage.add_server(payload.project_id, server):
@@ -134,7 +144,7 @@ def _apply_snapshot(module, sid, payload):
 
 def _rename_failed(item):
     item.name = _sanitize_name(item.name)
-    return bool(item.name)
+    return _decline_reason(item.name) is None
 
 
 def _emit_status(module, project_id, name, connected):

@@ -792,7 +792,8 @@ def generate_toolkit_participant_payload(
         'toolkit_name': toolkit_name,
         'toolkit_id': toolkit_id,
         'project_id': toolkit_project_id,
-        'settings': toolkit_settings
+        'settings': toolkit_settings,
+        'meta': toolkit_details.get('meta') or {},
     }
     
     # Build the final payload

@@ -1,4 +1,4 @@
-"""Helpers for toolkit ``meta`` that crosses a project boundary."""
+"""Helpers for toolkit ``meta``."""
 
 
 def drop_index_schedules(meta):
@@ -31,3 +31,32 @@ def keep_stored_index_schedules(meta, stored_meta):
     if stored is not None:
         kept['indexes_meta'] = stored
     return kept
+
+
+def is_local_mcp(meta) -> bool:
+    """Whether a toolkit's ``meta`` marks it as a user's local MCP server (#7876), including rows saved before the
+    ``local_mcp`` marker, which carry ``mcp`` with the MCP schema's ``categories``."""
+    if not isinstance(meta, dict):
+        return False
+    if meta.get('local_mcp') is True:
+        return True
+    return meta.get('mcp') is True and _has_local_mcp_categories(meta)
+
+
+def _has_local_mcp_categories(meta: dict) -> bool:
+    categories = meta.get('categories')
+    return isinstance(categories, (list, tuple)) and tuple(categories) == ('MCP',)
+
+
+def with_local_mcp(meta, local_mcp: bool) -> dict:
+    """Return ``meta`` claiming to be a local MCP exactly when the server decided ``local_mcp``. Always a dict."""
+    decided = dict(meta) if isinstance(meta, dict) else {}
+    if local_mcp:
+        decided['local_mcp'] = True
+        return decided
+    decided.pop('local_mcp', None)
+    if _has_local_mcp_categories(decided):
+        decided.pop('categories')
+        if decided.get('mcp') is True:
+            decided.pop('mcp')
+    return decided
