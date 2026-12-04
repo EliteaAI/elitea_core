@@ -14,6 +14,30 @@ def merge_patch(current: dict, patch: dict) -> dict:
     return merged
 
 
+# Fixed slots whose value objects are emptied, not removed, when the model sends null (EL-7863, spec AC-3):
+# input_mapping.* of these node types, and these top-level keys. Tool parameters (toolkit, mcp) are removed.
+_SLOT_MAPPING_TYPES = ('llm', 'agent')
+_SLOT_KEYS = ('user_message', 'code')
+
+
+def normalise_removed_values(current: dict, patch: dict, node_type: str) -> dict:
+    """A null for an existing value object becomes an empty fixed value ([] for a list) instead of a removed key."""
+    out = copy.deepcopy(patch)
+    for key in _SLOT_KEYS:
+        if out.get(key, _MISSING) is None and _is_value_object(current.get(key)):
+            out[key] = _emptied(current[key])
+    mapping, current_mapping = out.get('input_mapping'), current.get('input_mapping')
+    if node_type in _SLOT_MAPPING_TYPES and isinstance(mapping, dict) and isinstance(current_mapping, dict):
+        for key, value in mapping.items():
+            if value is None and _is_value_object(current_mapping.get(key)):
+                mapping[key] = _emptied(current_mapping[key])
+    return out
+
+
+def _emptied(entry: dict) -> dict:
+    return {'type': 'fixed', 'value': [] if isinstance(entry.get('value'), list) else ''}
+
+
 def _merge_into(target: dict, key: str, value) -> None:
     if value is None:
         target.pop(key, None)

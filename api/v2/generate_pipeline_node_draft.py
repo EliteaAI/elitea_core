@@ -217,6 +217,7 @@ def _build_target(project_id: int, user_id: int, req: GeneratePipelineNodeDraftR
     target = DraftTarget(
         node_id=req.node_id, node_type=req.node_type, mode=mode, current=current,
         base=({**req.draft_node, 'id': req.node_id, 'type': req.node_type} if req.draft_node else None),
+        requirement=req.requirement,
         state={s['name']: s['type'] for s in parsed.state},
         node_ids=set(parsed.node_ids) | {req.node_id},
         resources=index_resources(offered),

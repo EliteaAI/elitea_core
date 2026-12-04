@@ -324,6 +324,24 @@ def test_edit_mode_uses_edit_core_and_current(api):
     assert '"Old task"' in module.calls[0]['data']['user_input']
 
 
+def test_edit_does_not_change_fields_the_request_did_not_name(api):
+    """EL-7863 AC-1, AC-2, AC-4: "Remove the system prompt" must not clear the task."""
+    task = {'type': 'fstring', 'value': 'Summarize these files as a short list: {input}'}
+    current = {'id': 'summarize', 'type': 'llm', 'input': ['input'], 'output': ['summary'], 'transition': 'END',
+               'structured_output': False,
+               'input_mapping': {'chat_history': {'type': 'fixed', 'value': []},
+                                 'system': {'type': 'fixed', 'value': 'You are a file librarian.'}, 'task': task}}
+    empty = {'type': 'fixed', 'value': ''}
+    patch = {"summary": "Removed the system prompt.", "new_state": [], "warnings": [],
+             "node": {"input_mapping": {"system": empty, "task": {'type': 'fixed', 'value': task['value']}}}}
+    body = _body(mode='edit', requirement='Remove the system prompt', current_node=current)
+    payload, status, _module = _post(api, body, [_answer(patch)])
+    assert status == 200
+    assert payload['changed_paths'] == ['input_mapping.system']
+    assert payload['node']['input_mapping']['task'] == task
+    assert payload['node']['input_mapping']['system'] == empty
+
+
 def test_no_resources_for_code_nodes(api):
     body = _body(node_type='code', node_id='count', current_node={})
     code_answer = {"summary": "s", "new_state": [], "warnings": [],

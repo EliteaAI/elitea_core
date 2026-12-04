@@ -48,6 +48,7 @@ class DraftTarget(BaseModel):
     mode: Literal['build', 'edit']
     current: dict
     base: Optional[dict] = None
+    requirement: str = ''
     state: Dict[str, str]
     node_ids: Set[str]
     resources: Dict[str, Dict[str, dict]]
