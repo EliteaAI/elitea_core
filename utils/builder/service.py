@@ -228,9 +228,9 @@ class BuilderService:
             app, version_id = self._application(entity_id, version_id)
             raw = self.call('get_version', {'application_id': entity_id, 'version_id': version_id}) or {}
             flat = {k: v for k, v in raw.items() if k in VERSION_FIELDS or k in ('id', 'status')}
-            if entity_type == 'pipeline':
-                # read-only, for the pipeline check (#6388): which toolkits the YAML's tool nodes can call
-                self._attached[(entity_id, version_id)] = raw.get('tools') or []
+            # read-only: which toolkits the version has. The pipeline check (#6388) reads it, and so does `toolkits`
+            # on any agent or pipeline (#7860), so an already-attached toolkit is not linked again.
+            self._attached[(entity_id, version_id)] = raw.get('tools') or []
             flat.update({'name': app.get('name'), 'description': app.get('description'),
                          'version_name': raw.get('name'), 'version_id': version_id})
             return raw, flat
@@ -431,11 +431,16 @@ class BuilderService:
         toolkit doesn't have: the run would fail with "not found in the provided tools"."""
         if entity_type != 'pipeline' or not (attach or any(f in (changes or {}) for f in self._PIPELINE_CHECKED_FIELDS)):
             return None
-        schemas = self._tool_schemas_for(after, entity_id)  # the attached toolkits are the same on both sides
+        # Each side with its own toolkits: before = what is attached now; after = that plus what this change attaches,
+        # so R36 checks the parameters of a toolkit attached by this same proposal (on create, all of them).
+        after_schemas = self._tool_schemas_for(after, entity_id, extra=attach)  # one lookup covers both sides
+        attached_names = {t.get('name') for t in self._attached.get((entity_id, (after or {}).get('version_id'))) or []
+                          if isinstance(t, dict)}
+        before_schemas = {k: v for k, v in (after_schemas or {}).items() if k in attached_names} or None
         errors = pipelines.new_errors(
             (before or {}).get('instructions'), (after or {}).get('instructions'),
-            after_context=pipelines.context_for(pipelines.trigger_of(after), schemas),
-            before_context=pipelines.context_for(pipelines.trigger_of(before), schemas))
+            after_context=pipelines.context_for(pipelines.trigger_of(after), after_schemas),
+            before_context=pipelines.context_for(pipelines.trigger_of(before), before_schemas))
         attached = [t for t in self._attached.get((entity_id, (after or {}).get('version_id'))) or []
                     if isinstance(t, dict)]
         errors += pipelines.unconnected_tools(
@@ -447,9 +452,10 @@ class BuilderService:
         """The trigger and the attached toolkits' tool schemas, for the checks that need them."""
         return pipelines.context_for(pipelines.trigger_of(state), self._tool_schemas_for(state, entity_id))
 
-    def _tool_schemas_for(self, state, entity_id=None):
-        """``{toolkit_name: {tool: json_schema}}`` for the version's attached built-in toolkits, or None."""
-        attached = self._attached.get((entity_id, (state or {}).get('version_id'))) or []
+    def _tool_schemas_for(self, state, entity_id=None, extra=None):
+        """``{toolkit_name: {tool: json_schema}}`` for the version's attached built-in toolkits, plus `extra` (rows
+        ``{name, type}`` a proposal attaches, #7860), or None."""
+        attached = list(self._attached.get((entity_id, (state or {}).get('version_id'))) or []) + list(extra or [])
         types_by_name = {t.get('name'): t.get('type') for t in attached
                          if isinstance(t, dict) and t.get('type') and t.get('name')}
         if not (self.tool_schemas and types_by_name):
