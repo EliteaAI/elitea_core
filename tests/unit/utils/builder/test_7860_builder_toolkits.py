@@ -258,6 +258,59 @@ def test_a_node_naming_the_toolkit_type_is_refused(builder):
     assert 'Pokemon api' in result['errors'][0]['suggestion']
 
 
+# ---- review of #831 ---------------------------------------------------------------------------------------------------
+
+def test_an_agents_already_attached_toolkit_is_not_linked_again(builder):
+    calls = Calls(attached=[POKEMON])
+    calls.version['agent_type'] = 'openai'
+    calls.version['instructions'] = 'Answer questions about pokemon.'
+    result = service(builder, calls).propose('agent', 'update', {'toolkits': [486]}, entity_id=476, version_id=690)
+    assert result['status'] == 'unchanged'
+    assert not [op for op, _ in calls.writes if op == 'link_toolkit']
+
+
+def _with_schemas(builder, calls, schemas):
+    asked = []
+
+    def lookup(types_):
+        asked.append(sorted(types_))
+        return schemas
+    return builder.service.BuilderService(project_id=PID, user_id=5, call=calls, store=builder.service.MemoryStore(),
+                                          catalog=builder.catalog.Catalog([]), can_write=True,
+                                          tool_schemas=lookup), asked
+
+
+POKEMON_SCHEMA = {'openapi': {'getPokemonByName': {'properties': {'name': {}}, 'required': ['name']}}}
+
+
+def wrong_parameter():
+    doc = yaml.safe_load(pipeline())
+    doc['nodes'][0]['input_mapping'] = {'pokemon': {'type': 'variable', 'value': 'input'}}  # real one is `name`
+    return yaml.safe_dump(doc)
+
+
+def test_parameters_are_checked_for_a_toolkit_attached_by_the_same_create(builder):
+    svc, asked = _with_schemas(builder, Calls(), POKEMON_SCHEMA)
+    result = svc.propose('pipeline', 'create', {'name': 'Pokemon Card', 'instructions': wrong_parameter(),
+                                                'toolkits': [486]})
+    assert asked == [['openapi']]
+    assert result['status'] == 'invalid' and 'R36' in rules(result)
+
+
+def test_parameters_are_checked_for_a_toolkit_attached_by_the_same_update(builder):
+    svc, _ = _with_schemas(builder, Calls(), POKEMON_SCHEMA)  # nothing attached yet
+    result = svc.propose('pipeline', 'update', {'instructions': {'replace': wrong_parameter()}, 'toolkits': [486]},
+                         entity_id=476, version_id=690)
+    assert result['status'] == 'invalid' and 'R36' in rules(result)
+
+
+def test_the_right_parameter_on_a_newly_attached_toolkit_passes(builder):
+    svc, _ = _with_schemas(builder, Calls(), POKEMON_SCHEMA)
+    result = svc.propose('pipeline', 'create', {'name': 'Pokemon Card', 'instructions': pipeline(),
+                                                'toolkits': [486]})
+    assert result['status'] != 'invalid', result
+
+
 def test_playbook_tells_the_model_to_attach_and_not_guess(builder):
     text = builder.prompts.playbook('pipeline')
     assert '"toolkits": [<id>]' in text and 'never a guess' in text and 'partial' in text
