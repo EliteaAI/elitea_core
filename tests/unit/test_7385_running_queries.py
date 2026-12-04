@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta
 
 import pytest
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, create_engine
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, JSON, String, create_engine, event
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from fixtures import identity
@@ -25,11 +25,24 @@ class ConversationMessageGroup(Base):
     __tablename__ = 'chat_message_group'
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     uuid: Mapped[str] = mapped_column(String)
-    conversation_id: Mapped[int] = mapped_column(Integer)
+    conversation_id: Mapped[int] = mapped_column(ForeignKey('chat_conversation.id'))
     reply_to_id: Mapped[int] = mapped_column(ForeignKey('chat_message_group.id'), nullable=True)
     is_streaming: Mapped[bool] = mapped_column(Boolean, default=False)
     task_id: Mapped[str] = mapped_column(String, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime)
+    meta: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class Conversation(Base):
+    __tablename__ = 'chat_conversation'
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    meta: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class MessageItem(Base):
+    __tablename__ = 'chat_message_item'
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    message_group_id: Mapped[int] = mapped_column(ForeignKey('chat_message_group.id'))
 
 NOW = datetime.utcnow()
 OLD = NOW - timedelta(hours=2)
@@ -46,6 +59,15 @@ def running(monkeypatch, isolated_sys_modules):
     model_module = types.ModuleType("plugins.elitea_core.models.message_group")
     model_module.ConversationMessageGroup = ConversationMessageGroup
     monkeypatch.setitem(sys.modules, "plugins.elitea_core.models.message_group", model_module)
+    conversation_module = types.ModuleType("plugins.elitea_core.models.conversation")
+    conversation_module.Conversation = Conversation
+    monkeypatch.setitem(sys.modules, "plugins.elitea_core.models.conversation", conversation_module)
+    items_package = types.ModuleType("plugins.elitea_core.models.message_items")
+    items_package.__path__ = []
+    monkeypatch.setitem(sys.modules, "plugins.elitea_core.models.message_items", items_package)
+    items_module = types.ModuleType("plugins.elitea_core.models.message_items.base")
+    items_module.MessageItem = MessageItem
+    monkeypatch.setitem(sys.modules, "plugins.elitea_core.models.message_items.base", items_module)
     return load("utils/running_conversations.py", fresh=True)
 
 
@@ -78,9 +100,15 @@ def engine():
     engine = create_engine("sqlite://")
     Base.metadata.create_all(engine)
     with Session(engine) as s:
+        s.add_all(Conversation(
+            id=conversation_id,
+            meta={},
+        ) for conversation_id in range(1, 7))
+        s.flush()
         s.add_all(ConversationMessageGroup(**{
-            "is_streaming": False, "reply_to_id": None, "task_id": None, "created_at": OLD, **r,
+            "is_streaming": False, "reply_to_id": None, "task_id": None, "created_at": OLD, "meta": {}, **r,
         }) for r in ROWS)
+        s.add_all([MessageItem(id=1, message_group_id=4), MessageItem(id=2, message_group_id=8)])
         s.commit()
     return engine
 
@@ -131,6 +159,12 @@ class TestCloseStuck:
         session.expire_all()
         for row_id in (4, 8, 11, 13, 15):
             assert streaming(session, row_id) is False
+        assert session.get(ConversationMessageGroup, 4).meta == {}
+        assert session.get(ConversationMessageGroup, 8).meta == {}
+        for row_id in (11, 13, 15):
+            meta = session.get(ConversationMessageGroup, row_id).meta
+            assert meta['is_error'] is True
+            assert meta['error'] == 'the run worker died or stopped responding'
 
     @staticmethod
     def test_live_runs_are_left_alone(running, session):
@@ -155,6 +189,60 @@ class TestCloseStuck:
     @staticmethod
     def test_nothing_to_end_is_zero(running, session):
         assert running.close_stuck_runs(session, timedelta(days=365)) == 0
+
+    @staticmethod
+    def test_schedule_finalization_failure_does_not_stop_later_runs(
+            running, session, monkeypatch):
+        calls, errors = [], []
+
+        def finish(_project_id, schedule_id, *_args):
+            calls.append(schedule_id)
+            if schedule_id == 'schedule-4':
+                raise RuntimeError('schedule unavailable')
+
+        monkeypatch.setitem(
+            sys.modules,
+            f'{running.__package__}.schedule_runs',
+            types.SimpleNamespace(finish_schedule_run=finish),
+        )
+        monkeypatch.setattr(running, 'log', types.SimpleNamespace(exception=lambda *args: errors.append(args)))
+        for conversation_id in (4, 5, 6):
+            session.get(Conversation, conversation_id).meta = {
+                'schedule_run_id': f'schedule-{conversation_id}',
+            }
+        session.commit()
+
+        assert running.close_stuck_runs(session, timedelta(hours=1), project_id=1) == 5
+        assert calls == ['schedule-4', 'schedule-5', 'schedule-6']
+        assert len(errors) == 1
+
+    @staticmethod
+    def test_answered_stuck_schedule_finishes_successfully(running, session, monkeypatch):
+        calls = []
+        session.get(Conversation, 4).meta = {'schedule_run_id': 'schedule-4'}
+        session.add(MessageItem(id=3, message_group_id=11))
+        session.commit()
+        monkeypatch.setitem(
+            sys.modules,
+            f'{running.__package__}.schedule_runs',
+            types.SimpleNamespace(finish_schedule_run=lambda *args: calls.append(args)),
+        )
+
+        assert running.close_stuck_runs(session, timedelta(hours=1), project_id=1) == 5
+        assert calls == [(1, 'schedule-4', 'success', None, 4)]
+        assert session.get(ConversationMessageGroup, 11).meta == {}
+
+    @staticmethod
+    def test_cleanup_reads_stuck_rows_in_batches_not_one_query_per_row(
+            running, session, monkeypatch, engine):
+        statements = []
+        monkeypatch.setattr(running, 'CLEANUP_BATCH_SIZE', 2)
+        event.listen(engine, 'before_cursor_execute',
+                     lambda _conn, _cursor, statement, *_args: statements.append(statement))
+
+        assert running.close_stuck_runs(session, timedelta(hours=1)) == 5
+        selects = [statement for statement in statements if statement.lstrip().upper().startswith('SELECT')]
+        assert len(selects) == 4  # three batches plus the terminating empty batch
 
 
 class TestCleanupHours:

@@ -71,7 +71,7 @@ from ..utils.authors import get_authors_data
 from ..utils.schedule_runs import (
     DECISION_REFUSED, ScheduleApproveAllForbidden, ScheduleApproveAllOff, ScheduleApproveAllWebhook,
     ScheduleDecisionForbidden, ScheduleDecisionInvalid, ScheduleRunNotWaiting, apply_schedule_decision,
-    approves_all, check_schedule_decision, is_running_in_conversation, schedule_run_actor_id,
+    approves_all, check_schedule_decision, finish_schedule_run, is_running_in_conversation, schedule_run_actor_id,
 )
 from ..utils.schedule_settings import is_run_without_asking_allowed
 from ..utils.internal_tools import (
@@ -3000,13 +3000,19 @@ class RPC:
             response_msg.meta = retire_all_interrupts(response_msg.meta)
             response_msg.meta = retire_all_authorization_requests(response_msg.meta)
             flag_modified(response_msg, 'meta')
-        if not response_msg.message_items:
+        timed_out_without_answer = not response_msg.message_items
+        if timed_out_without_answer:
             session.add(TextMessageItem(
                 message_group=response_msg,
                 item_type=TextMessageItem.__mapper_args__['polymorphic_identity'],
                 content=TIMEOUT_CANCEL_TEXT,
                 order_index=0,
             ))
+            response_msg.meta = dict(response_msg.meta or {})
+            response_msg.meta['is_error'] = True
+            response_msg.meta['error'] = 'the run timed out without a final answer'
+            flag_modified(response_msg, 'meta')
+        schedule_run_id = (response_msg.conversation.meta or {}).get('schedule_run_id')
         session.commit()
 
         session.refresh(response_msg)
@@ -3016,6 +3022,15 @@ class RPC:
             room=get_chat_room(response_msg.conversation.uuid),
         )
         self._end_chat_run(session, project_id, response_msg, RunStatus.stopped)
+        if schedule_run_id:
+            finish_schedule_run(
+                project_id,
+                schedule_run_id,
+                'failed' if timed_out_without_answer else 'success',
+                'the run timed out without a final answer' if timed_out_without_answer else None,
+                response_msg.conversation.id,
+                author_id=response_msg.conversation.author_id,
+            )
 
     @web.method()
     def _end_chat_run(self, session, project_id, msg_group, status) -> None:
@@ -3427,6 +3442,10 @@ class RPC:
             task_id = msg_group.task_id
             if not task_id:
                 return {"error": "No active task for this message", "code": "NO_TASK"}
+            schedule_run_id = (msg_group.conversation.meta or {}).get('schedule_run_id')
+            stopped_conversation_id = msg_group.conversation.id
+            stopped_author_id = msg_group.conversation.author_id
+            stopped_without_answer = not msg_group.message_items
 
             # Step 1: Stop task via Arbiter
             self.stop_task(task_id)
@@ -3442,7 +3461,6 @@ class RPC:
                 msg_group.meta = retire_all_interrupts(msg_group.meta)
                 msg_group.meta = retire_all_authorization_requests(msg_group.meta)
                 flag_modified(msg_group, 'meta')
-
             msg_group_deleted = False
             room = get_chat_room(msg_group.conversation.uuid)
             # Read now: the delete branch below removes the row (EL-7385)
@@ -3471,6 +3489,7 @@ class RPC:
                         order_index=0,
                     )
                     session.add(msg)
+                    stopped_without_answer = False
                 else:
                     # No content at all - delete both message groups
                     reply_to_record = session.query(ConversationMessageGroup).filter(
@@ -3498,6 +3517,12 @@ class RPC:
                         room=room,
                     )
 
+            if stopped_without_answer and not msg_group_deleted:
+                msg_group.meta = dict(msg_group.meta or {})
+                msg_group.meta['is_error'] = True
+                msg_group.meta['error'] = 'the run was stopped without a final answer'
+                flag_modified(msg_group, 'meta')
+
             session.commit()
 
             # Step 5b: Emit sync event for non-deleted message
@@ -3511,5 +3536,14 @@ class RPC:
                     room=room,
                 )
 
+        if stopped_without_answer and schedule_run_id:
+            finish_schedule_run(
+                project_id,
+                schedule_run_id,
+                'failed',
+                'the run was stopped without a final answer',
+                stopped_conversation_id,
+                author_id=stopped_author_id,
+            )
         send_notice(self.context.sio, run_notice)
         return {"success": True}
