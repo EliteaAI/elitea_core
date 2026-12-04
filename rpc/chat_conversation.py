@@ -874,7 +874,7 @@ class RPC:
         with db.get_session(project_id) as session:
             visible = _visible_conversation_ids(session, user_id, is_admin)
             visible_ids = select(visible.c.id)
-            return run_facets(session, project_id, entity_id, visible_ids)
+            return run_facets(session, self.context.rpc_manager, project_id, entity_id, visible_ids)
 
     @web.rpc("chat_get_conversation_by_uuid_rpc", "get_conversation_by_uuid_rpc")
     def get_conversation_by_uuid_rpc(

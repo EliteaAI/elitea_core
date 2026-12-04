@@ -5,14 +5,13 @@ the runs the caller may list (the same visibility as the run list), so a filter 
 caller cannot open. A deleted version or schedule that still has runs is listed with `deleted` set.
 One read answers all the filters of a page.
 """
+from pylon.core.tools import log
 from sqlalchemy import String, cast, select
 
-from ..models.all import Application
 from ..models.conversation import Conversation
 from ..models.entity_schedule import EntitySchedule, EntityScheduleRun
 from ..models.message_group import ConversationMessageGroup
 from ..models.message_trace_step import MessageTraceStep
-from ..utils.deleted_versions import deleted_version_names, ledger_version_names
 from ..utils.schedule_run_detail import version_labels
 
 
@@ -57,12 +56,36 @@ def _chat_version_ids(session, entity_id: int, visible_conversation_ids) -> set[
     }
 
 
-def _version_facets(session, project_id: int, entity_id: int, visible_conversation_ids) -> list[dict]:
+# A bounded wait on usage: a slow usage leaves the deleted versions unnamed instead of holding the filter options
+USAGE_TIMEOUT_SECONDS = 3
+
+
+def _deleted_version_names(rpc_manager, project_id: int, entity_id: int, version_ids) -> dict[int, str]:
+    """The names of versions that no longer exist, from the usage plugin: its rows name an entity
+    "<agent name> (<version name>)" and outlive the version.
+
+    Best effort, like the complexity filter's usage call: a timeout, an error or a usage that is off gives no names,
+    and the filter then lists the version by its id. Called only when a version with runs has no row.
+    """
+    if rpc_manager is None or not version_ids:
+        return {}
+    try:
+        names = rpc_manager.timeout(USAGE_TIMEOUT_SECONDS).usage_deleted_version_names(
+            project_id, entity_id, sorted(version_ids),
+        )
+    except Exception:  # pylint: disable=W0703
+        log.warning('Run History: usage could not name the deleted versions', exc_info=True)
+        return {}
+    if not isinstance(names, dict):
+        return {}
+    return {int(key): value for key, value in names.items() if isinstance(value, str) and str(key).isdigit()}
+
+
+def _version_facets(session, rpc_manager, project_id: int, entity_id: int, visible_conversation_ids) -> list[dict]:
     """The versions the caller's visible runs of this entity used, by name; a deleted version is marked deleted.
 
     Both kinds of run count: the ones with a run record (schedule, webhook, Test Run) and the chats without one.
-    A deleted version is listed with `deleted` set and the best name there is: the one saved when it was deleted, else
-    the one the usage ledger kept (a version deleted before the name was saved), else null.
+    A deleted version is listed with `deleted` set and the name usage kept for it, or null when usage has none.
     """
     runs = _runs_of_entity(entity_id, visible_conversation_ids).subquery()
     version_ids = {
@@ -72,11 +95,7 @@ def _version_facets(session, project_id: int, entity_id: int, visible_conversati
     }
     version_ids |= _chat_version_ids(session, entity_id, visible_conversation_ids)
     labels = version_labels(session, version_ids)
-    gone = {}
-    if version_ids - labels.keys():
-        gone = deleted_version_names(session, Application, entity_id)
-        unnamed = version_ids - labels.keys() - gone.keys()
-        gone = {**ledger_version_names(project_id, entity_id, unnamed), **gone}
+    gone = _deleted_version_names(rpc_manager, project_id, entity_id, version_ids - labels.keys())
     return [
         {'id': version_id, 'name': labels.get(version_id, gone.get(version_id)), 'deleted': version_id not in labels}
         for version_id in sorted(version_ids)
@@ -122,14 +141,14 @@ def _tool_facets(session, entity_id: int, visible_conversation_ids) -> list[str]
     return list(names)
 
 
-def run_facets(session, project_id: int, entity_id: int, visible_conversation_ids) -> dict:
+def run_facets(session, rpc_manager, project_id: int, entity_id: int, visible_conversation_ids) -> dict:
     """Every filter option of a page in one read, limited to the caller's visible conversations.
 
     `visible_conversation_ids` is a SELECT of the conversation ids the caller may list, used as a subquery so the
-    page never holds those ids in memory.
+    page never holds those ids in memory. `rpc_manager` reaches the usage plugin, which names deleted versions.
     """
     return {
-        'versions': _version_facets(session, project_id, entity_id, visible_conversation_ids),
+        'versions': _version_facets(session, rpc_manager, project_id, entity_id, visible_conversation_ids),
         'schedules': _schedule_facets(session, entity_id, visible_conversation_ids),
         'tools': _tool_facets(session, entity_id, visible_conversation_ids),
     }
