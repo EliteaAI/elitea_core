@@ -13,7 +13,8 @@ from ...models.pd.node_draft import LIMITS, STATE_TYPES, DraftTarget, GeneratePi
 from ..pipeline_authoring import validate_pipeline
 from ..pipeline_authoring.registry import END, required_paths
 from ..pipeline_authoring.validator import MAPPING_TYPES
-from .merge import changed_paths, merge_patch
+from .guard import guard_patch
+from .merge import changed_paths, merge_patch, normalise_removed_values
 from .schema import apply_defaults, drop_unknown
 
 _STATE_NAME = re.compile(r'^[a-z][a-z0-9_]*$')
@@ -67,19 +68,13 @@ def finalize(parsed, target: DraftTarget) -> GeneratePipelineNodeDraftResponse:
         raise DraftInvalid(errors)
 
     if target.mode == 'edit':
-        node = merge_patch(target.base or target.current, patch)
+        node, guard_warnings = _edit_node(patch, target)
+        warnings.extend(guard_warnings)
     else:
-        node = apply_defaults(target.node_type, patch)
-    node = {'id': target.node_id, 'type': target.node_type,
-            **{k: v for k, v in node.items() if k not in ('id', 'type')}}
-
-    errors = _shape_errors(node)
-    if errors:
-        raise DraftInvalid(errors)
-
-    errors = _content_errors(node)
-    if errors:
-        raise DraftInvalid(errors)
+        node = _with_identity(apply_defaults(target.node_type, patch), target)
+        errors = _node_errors(node)
+        if errors:
+            raise DraftInvalid(errors)
 
     # Before the repairs: a reference they clear already gets its own warning
     warnings.extend(_empty_reference_warnings(node))
@@ -100,6 +95,45 @@ def finalize(parsed, target: DraftTarget) -> GeneratePipelineNodeDraftResponse:
         new_state=new_state,
         warnings=list(dict.fromkeys(warnings)),
     )
+
+
+def _with_identity(node: dict, target: DraftTarget) -> dict:
+    return {'id': target.node_id, 'type': target.node_type,
+            **{k: v for k, v in node.items() if k not in ('id', 'type')}}
+
+
+def _node_errors(node: dict) -> List[dict]:
+    return _shape_errors(node) or _content_errors(node)
+
+
+def _edit_node(patch: dict, target: DraftTarget) -> Tuple[dict, List[str]]:
+    """Merge the patch into the node. Changes the request did not name are dropped first (EL-7863). When that
+    leaves an error the current node did not have (a placeholder renamed in `input` and in `task`), the dropped
+    changes are needed: the whole patch is used and the user is told which ones were kept."""
+    base = target.base or target.current
+
+    def merged(candidate: dict) -> dict:
+        return _with_identity(merge_patch(base, normalise_removed_values(base, candidate, target.node_type)), target)
+
+    guarded, dropped = guard_patch(base, patch, target.requirement)
+    node = merged(guarded)
+    errors = _node_errors(node)
+    if not errors:
+        return node, [f"`{'.'.join(path)}` was not changed: the request did not mention it." for path in dropped]
+    if dropped and _new_errors(errors, _with_identity(base, target)):
+        node = merged(patch)
+        errors = _node_errors(node)
+        if not errors:
+            kept = ', '.join(f"`{'.'.join(path)}`" for path in dropped)
+            return node, [f'Some changes the request did not mention were kept, because the node is not valid '
+                          f'without them: {kept}. Check the diff.']
+    raise DraftInvalid(errors)
+
+
+def _new_errors(errors: List[dict], current: dict) -> List[dict]:
+    """The errors the current node does not already have, so they can come from the dropped changes."""
+    known = {(d['path'], d['message']) for d in _shape_errors(current) + _content_errors(current)}
+    return [d for d in errors if (d['path'], d['message']) not in known]
 
 
 # ---- shape -----------------------------------------------------------------------------------
