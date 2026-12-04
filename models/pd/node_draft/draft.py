@@ -52,6 +52,7 @@ class DraftTarget(BaseModel):
     state: Dict[str, str]
     node_ids: Set[str]
     resources: Dict[str, Dict[str, dict]]
+    unattended: bool = False
 
 
 class ModelReply(BaseModel):

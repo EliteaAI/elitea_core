@@ -11,7 +11,7 @@ import jinja2
 
 from ...models.pd.node_draft import LIMITS, STATE_TYPES, DraftTarget, GeneratePipelineNodeDraftResponse
 from ..pipeline_authoring import validate_pipeline
-from ..pipeline_authoring.registry import END, required_paths
+from ..pipeline_authoring.registry import END, node_spec, required_paths
 from ..pipeline_authoring.validator import MAPPING_TYPES
 from .guard import guard_patch
 from .merge import changed_paths, merge_patch, normalise_removed_values
@@ -24,6 +24,7 @@ _REFERENCE_KEYS = frozenset({'tool', 'routes', 'nodes', 'transition', 'output'})
 _JINJA_FIELDS = {'router': 'condition', 'state_modifier': 'template'}
 _STUB_RULES = ('R27', 'R35')
 _JINJA = jinja2.Environment()
+PAUSE_WARNING = 'This node pauses the pipeline, so scheduled or webhook runs will stop here.'
 
 
 @lru_cache(maxsize=None)
@@ -81,6 +82,8 @@ def finalize(parsed, target: DraftTarget) -> GeneratePipelineNodeDraftResponse:
     _repair_targets(node, target, warnings)
     attachments = _repair_resources(node, target, warnings)
     new_state = _new_state(parsed.get('new_state'), node, target, warnings)
+    if target.unattended and (node_spec(target.node_type) or {}).get('blocks_unattended'):
+        warnings.append(PAUSE_WARNING)
 
     errors = _stub_pipeline_errors(node, target, new_state)
     if errors:
