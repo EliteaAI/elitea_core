@@ -45,7 +45,7 @@ def internal_tools():
     support.get_support_config = lambda: {'enabled': False, 'project_id': None}
     stubs.update({mcp_config.__name__: mcp_config, support.__name__: support})
     sys.modules.update(stubs)
-    for dep in ("governance", "internal_base_url", "platform_buckets", "builder_keys"):
+    for dep in ("governance", "internal_base_url", "platform_buckets", "builder_keys", "toolkit_meta"):
         load_module_with_stubs(PLUGIN_ROOT / "utils" / f"{dep}.py", f"{PKG}.utils.{dep}")
     builder_pkg = types.ModuleType(f"{PKG}.utils.builder")
     builder_pkg.__path__ = []

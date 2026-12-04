@@ -113,6 +113,7 @@ def scan(isolated_sys_modules):
     load_module_with_stubs(PLUGIN_ROOT / 'models' / 'pd' / 'schedule_list.py', f'{PKG}.models.pd.schedule_list')
     load_module_with_stubs(PLUGIN_ROOT / 'models' / 'pd' / 'mcp_oauth.py', f'{PKG}.models.pd.mcp_oauth')
     load_module_with_stubs(PLUGIN_ROOT / 'utils' / 'stored_oauth_tokens.py', f'{PKG}.utils.stored_oauth_tokens')
+    load_module_with_stubs(PLUGIN_ROOT / 'utils' / 'toolkit_meta.py', f'{PKG}.utils.toolkit_meta')
     module = load_module_with_stubs(PLUGIN_ROOT / 'utils' / 'schedule_risk.py', f'{PKG}.utils.schedule_risk')
     state.review = lambda version_id=VERSION_ID: module.scan_schedule(12, version_id, 42)
     state.run = lambda version_id=VERSION_ID: _flat(state.review(version_id))

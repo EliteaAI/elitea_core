@@ -8,9 +8,11 @@ from pylon.core.tools import log
 from tools import auth, this, serialize, db
 
 from ..all import Application, ApplicationVersion
+from ..elitea_tools import EliteATool
 from ...models.enums.all import ToolEntityTypes
 from ...models.pd.collection_base import AuthorBaseModel
 from ...utils.authors import get_authors_data
+from ...utils.toolkit_meta import is_local_mcp, with_local_mcp
 from ...utils.toolkits_utils import get_mcp_schemas
 
 
@@ -33,6 +35,42 @@ SENSITIVE_KEYS = [
 ]
 
 _PROVIDER_HUB_KEY_PREFIX = "toolkit_configuration_"
+
+
+def _sanitized_toolkit_name(name) -> str:
+    return re.sub(sanitization_pattern, '', str(name)).replace('.', '_')
+
+
+def _stored_toolkit(project_id: int, toolkit_id: int):
+    with db.get_session(project_id) as session:
+        return session.query(EliteATool.meta).where(EliteATool.id == toolkit_id).first()
+
+
+def local_mcp_claim_holds(type_: str, settings, toolkit_id, project_id: int, user_id: int) -> bool:
+    """Whether a toolkit claimed to be a local MCP may keep the claim: a saved toolkit as its row says; a new one
+    when it is no provider hub toolkit and no built-in shares its type, or a server of that type is registered."""
+    stored = _stored_toolkit(project_id, toolkit_id) if isinstance(toolkit_id, int) else None
+    if stored is not None:
+        return is_local_mcp(stored.meta)
+    if isinstance(settings, dict) and settings.get('module'):
+        return False
+    if type_ in get_mcp_schemas(project_id, user_id):
+        return True
+    return type_ not in this.module.toolkit_schemas \
+        and type_ not in this.module.get_tool_schemas_provider_hub(project_id, user_id)
+
+
+def unavailable_local_mcp_tool_errors(type_: str, settings, project_id: int, user_id: int) -> list[dict]:
+    """The selected tools a local MCP server that is online no longer has, as the validator reports them."""
+    server_schema = get_mcp_schemas(project_id, user_id).get(type_)
+    if server_schema is None or not isinstance(settings, dict):
+        return []
+    server_tools = server_schema['properties']['selected_tools']['items']['enum']
+    return [
+        {'type': 'literal_error', 'loc': ('selected_tools', index), 'input': tool}
+        for index, tool in enumerate(settings.get('selected_tools') or [])
+        if tool not in server_tools
+    ]
 
 
 class ToolBase(BaseModel):
@@ -129,6 +167,10 @@ class ToolDetails(ToolBase):
 
     @model_validator(mode='after')
     def set_toolkit_name(self) -> 'ToolDetails':
+        if is_local_mcp(self.meta):
+            if self.name is not None:
+                self.toolkit_name = _sanitized_toolkit_name(self.name)
+            return self
         if self.type in {'application', 'prompt'}:
             return self
         
@@ -180,9 +222,7 @@ class ToolDetails(ToolBase):
                           f'elitea_tools at {self.type}::{suggested_toolkit_key}')
                 suggested_max_toolkit_length = 0
 
-        cleaned_string = re.sub(
-            sanitization_pattern, '', str(suggested_toolkit_name)
-        ).replace('.', '_')
+        cleaned_string = _sanitized_toolkit_name(suggested_toolkit_name)
         
         self.toolkit_name = cleaned_string[:suggested_max_toolkit_length] if suggested_max_toolkit_length > 0 else cleaned_string
         return self
@@ -263,6 +303,9 @@ class ToolValidatedDetails(ToolDetails):
         # Skip configuration expansion during export - we want to export raw references
         # Configuration expansion would fail if the referenced configurations don't exist
         if cls._skip_configuration_expansion:
+            return values
+
+        if is_local_mcp(values.get('meta')):
             return values
 
         try:
@@ -405,6 +448,9 @@ class ToolCopyModel(ToolBase):
 
 
 class ToolCreateModel(ToolCopyModel):
+    _local_mcp_marker_is_stored: ClassVar[bool] = False
+    _relinks_by_id: ClassVar[bool] = True
+
     @model_validator(mode='before')
     @classmethod
     def validate_settings(cls, values):
@@ -427,6 +473,20 @@ class ToolCreateModel(ToolCopyModel):
         except KeyError as ex:
             raise ValueError(f"Missing {ex}")
 
+        relinked_id = values.get('id') if cls._relinks_by_id else None
+        if is_local_mcp(values.get('meta')) and not cls._local_mcp_marker_is_stored:
+            values = {**values, 'meta': with_local_mcp(
+                values['meta'], local_mcp_claim_holds(type_, settings, relinked_id, project_id, user_id))}
+
+        if is_local_mcp(values.get('meta')):
+            relinked = isinstance(relinked_id, int) and not cls._local_mcp_marker_is_stored \
+                and _stored_toolkit(project_id, relinked_id) is not None
+            unavailable_tools = [] if relinked else unavailable_local_mcp_tool_errors(
+                type_, settings, project_id, user_id)
+            if unavailable_tools:
+                raise_validation_error_if_any(unavailable_tools, ToolValidatedDetails)
+            return values
+
         try:
             settings = expand_toolkit_settings(type_, settings, project_id, user_id)
         except ValidatorNotSupportedError as ex:
@@ -444,6 +504,7 @@ class ToolCreateModel(ToolCopyModel):
 
 
 class ToolImportModel(ToolCreateModel):
+    _relinks_by_id: ClassVar[bool] = False
     author_id: int
     meta: Optional[dict] = {}
 
@@ -458,7 +519,7 @@ class ToolChatModel(ToolBase):
 
 
 class ToolAPIUpdateModel(ToolCreateModel):
-    pass
+    _local_mcp_marker_is_stored: ClassVar[bool] = True
 
 
 class ToolUpdateRelationModel(BaseModel):

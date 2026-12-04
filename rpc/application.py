@@ -80,7 +80,8 @@ from ..utils.internal_tools import (
     redact_internal_mcp_secrets,
     run_identity_applies,
 )
-from ..utils.toolkit_meta import drop_index_schedules
+from ..utils.toolkit_meta import drop_index_schedules, is_local_mcp, with_local_mcp
+from ..utils.toolkits_utils import get_mcp_schemas
 from ..utils.tracing_utils import add_trace_context_to_meta
 from ..utils.chat_feature_flags import get_context_manager_feature_flag
 from ..utils.vectorstore import get_pgvector_connection_string
@@ -346,6 +347,22 @@ def _stored_index_toolkit(project_id: int, toolkit_config: dict) -> Optional[dic
         'toolkit_id': toolkit_id,
         'settings': details.get('settings') or {},
     }
+
+
+def _test_toolkit_is_local_mcp(project_id: int, user_id, toolkit_config: dict) -> bool:
+    """Whether a tested toolkit is a local MCP (#7876): as its saved row in this project says, or otherwise as the
+    caller says of a server registered for them."""
+    toolkit_id = toolkit_config.get('toolkit_id')
+    try:
+        if isinstance(toolkit_id, int) and toolkit_config.get('project_id', project_id) == project_id:
+            with db.get_session(project_id) as session:
+                stored = session.query(EliteATool.meta).where(EliteATool.id == toolkit_id).first()
+            return bool(stored) and is_local_mcp(stored.meta)
+        return is_local_mcp(toolkit_config.get('meta')) \
+            and toolkit_config.get('type') in get_mcp_schemas(project_id, user_id)
+    except Exception as exc:  # pylint: disable=W0703
+        log.warning("Toolkit test: local MCP check failed (%s), tested as not local", type(exc).__name__)
+        return False
 
 
 def _index_write_refusal(project_id: int, sid, user_id, toolkit: Optional[dict],
@@ -1940,6 +1957,10 @@ class RPC:
                 return _toolkit_run_refused(self, sid, sio_event, data, placeholder_id, denied)
             data['toolkit_config'] = stored_toolkit
 
+        toolkit_config = data.get('toolkit_config') or {}
+        local_mcp = _test_toolkit_is_local_mcp(project_id, user_id, toolkit_config)
+        data['toolkit_config'] = {**toolkit_config, 'meta': with_local_mcp(toolkit_config.get('meta'), local_mcp)}
+
         try:
             if not (run_identity_applies(sid) and not platform_read):   # an admitted run uses the run token (#7229)
                 require_internal_mcp_pat(data.get('toolkit_config', {}), user_id)
@@ -1961,18 +1982,21 @@ class RPC:
             toolkit_config = data.get('toolkit_config', {})
             toolkit_type = toolkit_config.get('type', 'unknown_toolkit')
 
-            toolkit_settings_expanded = expand_toolkit_settings(
-                toolkit_type, toolkit_config.get('settings', {}), project_id=project_id, user_id=user_id
-            )
-            validation_result = self.toolkit_settings_validator(toolkit_settings_expanded, type_=toolkit_type, project_id=project_id, user_id=user_id)
-            if not validation_result.get('ok'):
-                raise ValueError(f"Toolkit settings validation failed: {validation_result.get('error')}")
+            toolkit_settings_expanded = toolkit_config.get('settings', {})
+            if not local_mcp:
+                toolkit_settings_expanded = expand_toolkit_settings(
+                    toolkit_type, toolkit_settings_expanded, project_id=project_id, user_id=user_id
+                )
+                validation_result = self.toolkit_settings_validator(toolkit_settings_expanded, type_=toolkit_type, project_id=project_id, user_id=user_id)
+                if not validation_result.get('ok'):
+                    raise ValueError(f"Toolkit settings validation failed: {validation_result.get('error')}")
 
             data['toolkit_config'] = {
                 'id': toolkit_config.get('toolkit_id', None),
                 'type': toolkit_type,  # Preserve the toolkit type
                 'toolkit_name': toolkit_config.get('toolkit_name', 'unknown_toolkit'),
-                'settings': toolkit_settings_expanded
+                'settings': toolkit_settings_expanded,
+                'meta': with_local_mcp({}, local_mcp),
             }
 
             log.debug("Expanded toolkit_config: %s", _toolkit_config_log_summary(data['toolkit_config']))
@@ -2275,6 +2299,9 @@ class RPC:
                 log.debug(f"No SID provided and no current user session available")
 
         user_id = data.get('user_id')
+        local_mcp = _test_toolkit_is_local_mcp(project_id, user_id, toolkit_config)
+        toolkit_config = {**toolkit_config, 'meta': with_local_mcp(toolkit_config.get('meta'), local_mcp)}
+        data['toolkit_config'] = toolkit_config
 
         try:
             require_internal_mcp_pat(toolkit_config, user_id)
@@ -2291,18 +2318,21 @@ class RPC:
 
         try:
 
-            toolkit_settings_expanded = expand_toolkit_settings(
-                toolkit_type, toolkit_config.get('settings', {}), project_id=project_id, user_id=user_id
-            )
-            validation_result = self.toolkit_settings_validator(toolkit_settings_expanded, type_=toolkit_type, project_id=project_id, user_id=user_id)
-            if not validation_result.get('ok'):
-                raise ValueError(f"Toolkit settings validation failed: {validation_result.get('error')}")
+            toolkit_settings_expanded = toolkit_config.get('settings', {})
+            if not local_mcp:
+                toolkit_settings_expanded = expand_toolkit_settings(
+                    toolkit_type, toolkit_settings_expanded, project_id=project_id, user_id=user_id
+                )
+                validation_result = self.toolkit_settings_validator(toolkit_settings_expanded, type_=toolkit_type, project_id=project_id, user_id=user_id)
+                if not validation_result.get('ok'):
+                    raise ValueError(f"Toolkit settings validation failed: {validation_result.get('error')}")
 
             data['toolkit_config'] = {
                 'id': toolkit_config.get('toolkit_id', None),
                 'type': toolkit_type,
                 'toolkit_name': toolkit_config.get('toolkit_name', 'mcp_connection_test'),
-                'settings': toolkit_settings_expanded
+                'settings': toolkit_settings_expanded,
+                'meta': with_local_mcp({}, local_mcp),
             }
 
         except Exception as e:
