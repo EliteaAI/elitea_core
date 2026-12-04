@@ -64,13 +64,35 @@ def count_stuck_runs(session, older_than: timedelta) -> int:
     return session.query(ConversationMessageGroup.id).filter(is_stuck_run(older_than)).count()
 
 
-def close_stuck_runs(session, older_than: timedelta) -> int:
-    """End the stuck rows of the project in one UPDATE, committed; returns how many."""
-    closed = session.query(ConversationMessageGroup).filter(is_stuck_run(older_than)).update(
-        {ConversationMessageGroup.is_streaming: False}, synchronize_session=False,
-    )
+def close_stuck_runs(session, older_than: timedelta, project_id: int | None = None) -> int:
+    """End stuck rows and mark plain/scheduled runs failed instead of leaving them Running."""
+    stuck = session.query(ConversationMessageGroup).filter(is_stuck_run(older_than)).all()
+    schedule_ids = []
+    for group in stuck:
+        meta = dict(getattr(group, 'meta', None) or {})
+        meta['is_error'] = True
+        meta['error'] = 'the run worker died or stopped responding'
+        if hasattr(group, 'meta'):
+            group.meta = meta
+        group.is_streaming = False
+        conversation = getattr(group, 'conversation', None)
+        if conversation is not None:
+            schedule_id = (conversation.meta or {}).get('schedule_run_id')
+            if schedule_id:
+                schedule_ids.append((schedule_id, conversation.id))
+    closed = len(stuck)
     if closed:
         session.commit()
+        if project_id is not None and schedule_ids:
+            from .schedule_runs import finish_schedule_run
+            for schedule_id, conversation_id in schedule_ids:
+                finish_schedule_run(
+                    project_id,
+                    schedule_id,
+                    'failed',
+                    'the run worker died or stopped responding',
+                    conversation_id,
+                )
     return closed
 
 
@@ -99,7 +121,7 @@ def run_stuck_cleanup(get_session, project_ids, hours: int, dry_run: bool) -> di
         try:
             with get_session(pid) as session:
                 projects[pid] = (
-                    count_stuck_runs(session, older_than) if dry_run else close_stuck_runs(session, older_than)
+                    count_stuck_runs(session, older_than) if dry_run else close_stuck_runs(session, older_than, pid)
                 )
         except Exception:  # pylint: disable=W0703
             failed.append({"project_id": pid})

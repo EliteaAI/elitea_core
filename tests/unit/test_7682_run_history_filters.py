@@ -108,7 +108,7 @@ def _derive(has_record_status, is_running, last_answer_failed, waiting=False):
     (None, True, True, False, 'running'),          # a live task beats a failed earlier answer
     (None, True, False, True, 'running'),          # a resumed run streams again: running, not waiting
     (None, False, True, True, 'waiting_for_approval'),  # a pause after a failed call still waits on a person
-    (None, False, True, False, 'failed'),          # the last answer has a failed tool call
+    (None, False, True, False, 'failed'),          # the last answer has an unrecovered run error
     (None, False, False, False, 'success'),        # a normal chat run, and a stopped one (AC-24a)
 ])
 def test_the_outcome_rule_order(record, running, failed, waiting, expected):
@@ -161,6 +161,14 @@ def test_a_paused_last_answer_reads_waiting_in_the_display(outcome_module, meta,
     assert outcome_module._outcome_of_last_group((1, meta, False)) == expected
 
 
+def test_a_failed_tool_step_alone_does_not_fail_the_last_answer():
+    """The row status uses the final group error flag; individual failed steps stay in the log."""
+    source = (PLUGIN_ROOT / 'utils' / 'run_outcome.py').read_text()
+    failed_condition = source[source.index('def _last_answer_failed_condition'):source.index('def _has_live_run_condition')]
+    assert 'failed_call' not in failed_condition
+    assert "meta.get('is_error') is True" in source
+
+
 # --- AC-24, AC-44: every row has a status; a blank tool name is never listed ------------------------------------
 
 def test_the_list_derives_a_status_for_api_and_mcp_rows():
@@ -197,6 +205,30 @@ def test_the_trace_writer_keeps_is_error_on_the_error_text_only():
     source = (PLUGIN_ROOT / 'utils' / 'trace_step_writer.py').read_text()
     assert "is_error=bool(entry.get('error'))," in source
     assert "entry.get('finish_reason') == 'error'" not in source
+
+
+def test_a_failed_tool_trace_does_not_change_a_recovered_run_status():
+    """A failed tool call remains log detail unless the final message group carries is_error."""
+    source = (PLUGIN_ROOT / 'utils' / 'run_outcome.py').read_text()
+    assert 'failed_call' not in source
+    assert "meta.get('is_error') is True" in source
+
+
+def test_plain_hitl_and_authorization_pauses_read_waiting():
+    """Plain chat/API/MCP pauses have no schedule record, so persisted interrupt metadata is their waiting status."""
+    source = (PLUGIN_ROOT / 'utils' / 'run_outcome.py').read_text()
+    assert "func.jsonb_typeof(meta['hitl_interrupt']) == 'object'" in source
+    assert "non_empty('hitl_interrupts')" in source
+    assert "non_empty('authorization_requests')" in source
+    assert 'if outcome == WAITING:' in source
+
+
+def test_timeout_and_manual_stop_persist_failed_run_metadata():
+    """Timeout and manual stop without an answer must not remain Running or become Success."""
+    chat_all = (PLUGIN_ROOT / 'rpc' / 'chat_all.py').read_text()
+    assert "'the run timed out without a final answer'" in chat_all
+    assert "'the run was stopped without a final answer'" in chat_all
+    assert 'finish_schedule_run(' in chat_all
 
 
 # --- AC-24: a run that failed before its first tool call reads failed, in the filter and the display ----------
