@@ -19,6 +19,7 @@ from ..models.enums.all import NotificationEventTypes
 from ..utils.authors import get_authors_data
 from ..utils.sio_utils import SioEvents
 from .skill_participant_utils import load_skill_participant_target, load_skill_participant_details
+from .toolkit_meta import is_local_mcp
 
 REASONING_EFFORT_OFF = 'none'
 
@@ -108,6 +109,17 @@ def make_query_filter_for_entity(entity_name: ParticipantTypes, entity_meta: Ent
                 ]
 
 
+def toolkit_participant_meta(entity_details: dict) -> dict:
+    """Participant meta of a toolkit, keeping the markers the UI resolves its schema and icon by."""
+    toolkit_meta = entity_details.get('meta') or {}
+    meta = {'name': entity_details.get('name') or entity_details.get('toolkit_name')}
+    if toolkit_meta.get('mcp'):
+        meta['mcp'] = toolkit_meta['mcp']
+    if is_local_mcp(toolkit_meta):
+        meta['local_mcp'] = True
+    return meta
+
+
 def get_or_create_one(
         session,
         entity_name: ParticipantTypes,
@@ -144,12 +156,7 @@ def get_or_create_one(
             case ParticipantTypes.skill:
                 meta = {'name': entity_details.get('name'), 'icon_meta': entity_details.get('icon_meta')}
             case ParticipantTypes.toolkit:
-                meta = {
-                    'name': entity_details.get('name') or entity_details.get('toolkit_name'),
-                }
-                mcp_flag = entity_details.get('meta', {}).get('mcp', False)
-                if mcp_flag:
-                    meta['mcp'] = mcp_flag
+                meta = toolkit_participant_meta(entity_details)
             case _:
                 meta = {}
         p = Participant(
