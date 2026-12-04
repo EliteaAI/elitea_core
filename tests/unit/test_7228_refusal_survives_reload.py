@@ -59,7 +59,8 @@ def admission():
 @pytest.fixture(scope='module')
 def persist():
     namespace = {'json': json, 'flag_modified': lambda *_: None, 'TextMessageItem': Item}
-    return _load('utils/message_stream.py', {'persist_run_refusal'}, namespace)['persist_run_refusal']
+    names = {'persist_run_refusal', '_persist_closed_failed_reply'}
+    return _load('utils/message_stream.py', names, namespace)['persist_run_refusal']
 
 
 def test_refused_reply_keeps_the_card_and_one_text_item(admission, persist):
