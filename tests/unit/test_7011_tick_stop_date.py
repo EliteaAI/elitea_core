@@ -90,7 +90,8 @@ def world(monkeypatch):
         "utils.schedule_timing": {"compute_next_run": next_run},
         "utils.constants": {"LEGACY_INDEX_STEP_DEFAULT": False},
         "utils.schedule_runs": {"record_skipped_run": quiet, "fail_stale_runs": lambda *a: 0,
-                                "expire_waiting_runs": lambda *a: 0},
+                                "expire_waiting_runs": lambda *a: 0,
+                                "probe_project_work": lambda *a: (None, True, True)},
         "models.entity_schedule": {"EntitySchedule": FakeEntitySchedule},
         "models.enums.all": {"NotificationEventTypes": types.SimpleNamespace(
             schedule_expired="schedule_expired", schedule_disabled="schedule_disabled")},

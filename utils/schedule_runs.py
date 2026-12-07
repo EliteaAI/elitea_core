@@ -758,6 +758,27 @@ def block_schedule_run(project_id: int, run_id: int, reason: str, level: str | N
         session.commit()
 
 
+def probe_project_work(project_id: int, stale_minutes: int, entity_types: list[str]) -> tuple:
+    """One query per project: the database clock, whether a sweep has work, whether a cron row is due."""
+    now = func.now()
+    quiet_since = func.coalesce(EntityScheduleRun.resumed_at, EntityScheduleRun.started_at)
+    sweep = or_(
+        select(EntityScheduleRun.id).where(
+            EntityScheduleRun.status == 'running', quiet_since < now - timedelta(minutes=stale_minutes)).exists(),
+        select(EntityScheduleRun.id).where(
+            EntityScheduleRun.status == 'waiting_for_approval', EntityScheduleRun.approval_expires_at < now).exists(),
+        select(EntitySchedule.id).where(
+            EntitySchedule.previous_secret_until.is_not(None), EntitySchedule.previous_secret_until < now).exists(),
+    )
+    due = select(EntitySchedule.id).where(
+        EntitySchedule.enabled.is_(True), EntitySchedule.trigger_kind == 'cron',
+        EntitySchedule.entity_type.in_(entity_types or ['']),
+        or_(EntitySchedule.next_run <= now, EntitySchedule.expires_at <= now),
+    ).exists()
+    with db.get_session(project_id) as session:
+        return session.execute(select(now, sweep, due)).one()
+
+
 def fail_stale_runs(project_id: int, now: datetime, stale_minutes: int) -> int:
     """Fail every running run quiet for more than `stale_minutes`, tell the owners; the number failed.
 
