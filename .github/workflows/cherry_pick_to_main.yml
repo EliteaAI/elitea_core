@@ -14,4 +14,6 @@ permissions:
 jobs:
   cherry_pick:
     uses: EliteaAI/actions/.github/workflows/cherry-pick-to-main.yml@main
+    with:
+      branch_prefix: ''
     secrets: inherit
