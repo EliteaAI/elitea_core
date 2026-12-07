@@ -3518,6 +3518,12 @@ class RPC:
                         room=room,
                     )
 
+            if stopped_without_answer and msg_group_deleted:
+                conversation = msg_group.conversation
+                conversation.meta = dict(conversation.meta or {})
+                conversation.meta['run_history_status'] = RunStatus.failed
+                flag_modified(conversation, 'meta')
+
             if stopped_without_answer and not msg_group_deleted:
                 msg_group.meta = dict(msg_group.meta or {})
                 msg_group.meta['is_error'] = True

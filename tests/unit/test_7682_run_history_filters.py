@@ -160,6 +160,11 @@ def test_a_paused_last_answer_reads_waiting_in_the_display(outcome_module, meta,
     assert outcome_module._outcome_of_last_group((1, meta, False)) == expected
 
 
+def test_an_immediate_stop_without_message_groups_reads_failed_but_later_answers_win(outcome_module):
+    assert outcome_module._outcome_of_last_group((1, None, 'failed')) == 'failed'
+    assert outcome_module._outcome_of_last_group((1, {}, 'failed')) == 'success'
+
+
 def test_a_failed_tool_step_alone_does_not_fail_the_last_answer():
     """The row status uses the final group error flag; individual failed steps stay in the log."""
     source = (PLUGIN_ROOT / 'utils' / 'run_outcome.py').read_text()
@@ -234,6 +239,8 @@ def test_timeout_and_manual_stop_persist_failed_run_metadata():
     assert "'the run timed out without a final answer' if timed_out_without_answer else None" in timeout
     assert stop.index('if latest_text:') < stop.index('if stopped_without_answer and not msg_group_deleted:')
     assert "'the run was stopped without a final answer'" in stop
+    assert 'if stopped_without_answer and msg_group_deleted:' in stop
+    assert "conversation.meta['run_history_status'] = RunStatus.failed" in stop
     assert 'finish_schedule_run(' in chat_all
 
 

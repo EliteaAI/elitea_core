@@ -1,14 +1,15 @@
 """The status of a run row in Run History (EliteaAI/elitea_issues#7682, AC-24, AC-25).
 
 A run with a schedule run record shows that record's status. A plain chat, API or MCP run has no record, so its status
-is worked out from data already stored; nothing is written when a run ends (PO decision 2026-11-23):
+is worked out from data already stored:
 
 1. a schedule run record          -> its stored status
 2. the chat has a live task        -> running
 3. the last answer waits on a person: a pending HITL card or toolkit sign-in (#7814) -> waiting_for_approval
 4. the last answer was refused by an input guardrail -> blocked
 5. the last answer's group is flagged is_error -> failed
-6. otherwise                       -> success
+6. an immediate stop removed all message groups and marked the conversation -> failed
+7. otherwise                       -> success
 
 A pause is stored on the answer's meta (``hitl_interrupt`` / ``hitl_interrupts``, ``authorization_requests``) and
 removed when it is answered or rejected, when the run is stopped or times out, and when the answer is regenerated, so a
@@ -80,13 +81,20 @@ def _last_answer_failed_condition():
 
     An errored trace step is retained as run log detail, but is not itself a run failure. It can belong to a tool
     call that a later agent or pipeline node recovered from. A group the input guardrail refused is not a failure
-    here (see `_last_answer_blocked_condition`).
+    here (see `_last_answer_blocked_condition`). An immediate stop can remove every message group, so its status is
+    kept on the conversation and only applies while the conversation has no groups.
     """
     flagged_group_error = exists().where(
         ConversationMessageGroup.id == _last_group_id_subquery(),
         ConversationMessageGroup.meta['is_error'].as_boolean().is_(True),
     ).correlate(Conversation)
-    return and_(flagged_group_error, ~_last_answer_blocked_condition())
+    stopped_without_groups = and_(
+        Conversation.meta['run_history_status'].astext.is_not_distinct_from(FAILED),
+        ~exists().where(
+            ConversationMessageGroup.conversation_id == Conversation.id,
+        ).correlate(Conversation),
+    )
+    return and_(or_(flagged_group_error, stopped_without_groups), ~_last_answer_blocked_condition())
 
 
 def _has_live_run_condition():
@@ -167,15 +175,25 @@ def run_outcomes(session, conversation_ids, statuses_by_conversation) -> dict[in
         ).distinct().all()
     )
     last_group = (
-        select(func.max(ConversationMessageGroup.id).label('id'))
+        select(
+            ConversationMessageGroup.conversation_id.label('conversation_id'),
+            func.max(ConversationMessageGroup.id).label('id'),
+        )
         .where(ConversationMessageGroup.conversation_id.in_(ids))
         .group_by(ConversationMessageGroup.conversation_id)
         .subquery()
     )
     last = session.query(
-        ConversationMessageGroup.conversation_id,
+        Conversation.id,
         ConversationMessageGroup.meta,
-    ).filter(ConversationMessageGroup.id.in_(select(last_group.c.id))).all()
+        Conversation.meta['run_history_status'].astext,
+    ).outerjoin(
+        last_group, last_group.c.conversation_id == Conversation.id,
+    ).outerjoin(
+        ConversationMessageGroup, ConversationMessageGroup.id == last_group.c.id,
+    ).filter(
+        Conversation.id.in_(ids),
+    ).all()
     last_by_conv = {row[0]: row for row in last}
     outcomes = {}
     for conv_id in ids:
@@ -192,8 +210,11 @@ def _outcome_of_last_group(row) -> str:
     """The chat rule for the last group: a pause is Waiting, a guardrail block Blocked, a failure Failed, else Success."""
     if row is None:
         return SUCCESS
-    _conv_id, meta = row[:2]
-    meta = meta or {}
+    _conv_id, group_meta = row[:2]
+    conversation_status = row[2] if len(row) > 2 else None
+    if group_meta is None and conversation_status == FAILED:
+        return FAILED
+    meta = group_meta or {}
     if _has_pending_pause(meta):
         return WAITING
     if meta.get('input_guardrail') is not None:
