@@ -88,7 +88,6 @@ def world(monkeypatch):
             "start_schedule_run": lambda *a: world.started.append(a[2]) or True, "START_FAILED": "",
         },
         "utils.schedule_timing": {"compute_next_run": next_run},
-        "utils.constants": {"LEGACY_INDEX_STEP_DEFAULT": False},
         "utils.schedule_runs": {"record_skipped_run": quiet, "fail_stale_runs": lambda *a: 0,
                                 "expire_waiting_runs": lambda *a: 0,
                                 "probe_project_work": lambda *a: (None, True, True)},
@@ -102,7 +101,6 @@ def world(monkeypatch):
         project_list=lambda **_: [{"id": 1}], schedules={"dispatch_cap": 100},
         log=types.SimpleNamespace(info=quiet, warning=quiet, exception=quiet),
     )
-    monkeypatch.setattr(tick, "_run_legacy_step", lambda *a: None)
     world.module = tick
     world.tick = tick_caller(tick)
     return world
