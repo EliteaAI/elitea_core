@@ -3,13 +3,17 @@
 Contract under test: rpc/entity_schedules_check.py. The schedule steps find nothing due and the lock
 connection is faked by key, so the test pins that the tick takes no lock and calls no migration.
 """
+import ast
 import contextlib
 import functools
+import pathlib
 import sys
 import types
 
 import pytest
 from unit._tool_spend_loader import load
+
+PLUGIN_ROOT = pathlib.Path(__file__).resolve().parents[3]
 
 
 def _module(name, **attrs):
@@ -155,3 +159,52 @@ def test_both_rpc_names_run_the_tick_bound_as_pylon_binds_them(world):
     for method in (world.module.RPC.entity_schedules_check, world.module.RPC.pipelines_check_scheduling):
         functools.partial(method, plugin_module)()
     assert ticks == [plugin_module, plugin_module]
+
+
+REMOVED_TICK_NAMES = (
+    "_run_legacy_step", "_run_legacy_index_step", "_migrate_legacy_triggers", "_migrate_index_projects",
+    "_has_legacy", "LEGACY_RECHECK_SECONDS", "MIGRATION_RETRY_SECONDS", "INDEX_STEP_LOCK_ID",
+    "INDEX_STEP_PROJECTS_PER_PASS", "_legacy_idle_until", "_legacy_index_idle", "LEGACY_LOCK", "LEGACY_UNLOCK",
+)
+
+
+def test_the_tick_module_defines_no_legacy_step_helper(world):
+    assert [name for name in REMOVED_TICK_NAMES if hasattr(world.module, name)] == []
+
+
+def _defined_names(path):
+    tree = ast.parse((PLUGIN_ROOT / path).read_text())
+    names = set()
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            names.add(node.name)
+        elif isinstance(node, ast.Assign):
+            names.update(target.id for target in node.targets if isinstance(target, ast.Name))
+    return names
+
+
+@pytest.mark.parametrize("path, name", [
+    ("utils/constants.py", "LEGACY_INDEX_STEP_DEFAULT"),
+    ("utils/legacy_schedule_migration.py", "has_legacy_versions"),
+    ("utils/legacy_index_schedule_migration.py", "has_legacy_index_toolkits"),
+])
+def test_the_tick_only_probes_and_constants_are_gone_from_the_utils(path, name):
+    assert name not in _defined_names(path)
+
+
+@pytest.mark.parametrize("path, name", [
+    ("utils/legacy_schedule_migration.py", "migrate_project"),
+    ("utils/legacy_index_schedule_migration.py", "migrate_index_project"),
+])
+def test_the_admin_task_migrate_functions_stay(path, name):
+    assert name in _defined_names(path)
+
+
+def test_both_legacy_admin_tasks_stay_registered():
+    tree = ast.parse((PLUGIN_ROOT / "module.py").read_text())
+    registered = {
+        node.args[0].value for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "register_admin_task" and node.args and isinstance(node.args[0], ast.Constant)
+    }
+    assert {"migrate_legacy_pipeline_schedules", "migrate_legacy_index_schedules"} <= registered
