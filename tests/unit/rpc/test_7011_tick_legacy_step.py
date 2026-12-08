@@ -126,11 +126,12 @@ def world(monkeypatch):
         },
         "utils.schedule_timing": {"compute_next_run": None},
         "utils.schedule_runs": {"record_skipped_run": None, "fail_stale_runs": lambda *a: 0,
-                                "expire_waiting_runs": lambda *a: 0},
+                                "expire_waiting_runs": lambda *a: 0,
+                                "probe_project_work": lambda *a: (None, True, True)},
         "rpc.pipeline_scheduling": {
             "_check_project_pipelines": world.check_project, "_check_pipeline_scheduling_lock": world.legacy_lock,
         },
-        "utils.legacy_schedule_migration": {"migrate_project": world.migrate},
+        "utils.legacy_schedule_migration": {"migrate_project": world.migrate, "has_legacy_versions": lambda pid: True},
         "utils.constants": {"LEGACY_INDEX_STEP_DEFAULT": False},
     }
     for dotted, names in stubs.items():

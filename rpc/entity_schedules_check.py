@@ -80,6 +80,15 @@ def _migrate_legacy_triggers(project_id: int, migrate=None, retry_at: dict | Non
     return report["found"] == 0
 
 
+def _has_legacy(probe, project_id: int) -> bool:
+    """The probe answer; a failed probe counts as work, so the full legacy path still runs for that project."""
+    try:
+        return probe(project_id)
+    except Exception as exc:  # noqa: BLE001 -- unknown means check it
+        log.warning("entity_schedules_check: legacy probe failed: project_id=%s exc=%r", project_id, exc)
+        return True
+
+
 def _run_legacy_step(project_ids: list[int], yield_to_hub, settings: dict) -> None:
     """The legacy pipeline check per project; a project the migration holds waits a minute.
 
@@ -94,6 +103,7 @@ def _run_legacy_step(project_ids: list[int], yield_to_hub, settings: dict) -> No
         _check_pipeline_scheduling_lock,
         _check_project_pipelines,
     )
+    from ..utils.legacy_schedule_migration import has_legacy_versions
     if not _check_pipeline_scheduling_lock.acquire(blocking=False):
         log.warning("entity_schedules_check: previous legacy step still running, skipping it this minute")
         return
@@ -104,6 +114,9 @@ def _run_legacy_step(project_ids: list[int], yield_to_hub, settings: dict) -> No
             for project_id in project_ids:
                 yield_to_hub()
                 end_ambient_transaction()
+                if time.monotonic() >= _migration_retry_at.get(project_id, 0.0) and not _has_legacy(
+                        has_legacy_versions, project_id):
+                    continue  # one query: no legacy version here, so no lock, migration or check
                 # Before the project lock: the migration takes the same lock on its own connection
                 empty_pass &= _migrate_legacy_triggers(project_id)
                 key = {"key": legacy_lock_key(project_id)}
@@ -138,7 +151,7 @@ def _migrate_index_projects(project_ids: list[int], yield_to_hub) -> bool:
     A project that found none is not counted, so a long clean list cannot starve the ones behind it.
     """
     # Imported at call time: the tick loads without the migration's model graph
-    from ..utils.legacy_index_schedule_migration import migrate_index_project
+    from ..utils.legacy_index_schedule_migration import has_legacy_index_toolkits, migrate_index_project
     empty_pass, migrated = True, 0
     for project_id in project_ids:
         if time.monotonic() < _index_migration_retry_at.get(project_id, 0.0):
@@ -147,6 +160,8 @@ def _migrate_index_projects(project_ids: list[int], yield_to_hub) -> bool:
             return False
         yield_to_hub()
         end_ambient_transaction()
+        if not _has_legacy(has_legacy_index_toolkits, project_id):
+            continue  # one query: no toolkit keeps index metadata, so nothing can move
         if not _migrate_legacy_triggers(project_id, migrate_index_project, _index_migration_retry_at):
             empty_pass, migrated = False, migrated + 1
     return empty_pass
@@ -185,20 +200,32 @@ def _database_now(project_id: int) -> datetime:
         return session.execute(select(func.now())).scalar()
 
 
-def _sweep_stale_runs(project_ids: list[int], stale_minutes: int, yield_to_hub) -> None:
-    """Fail the running runs that went quiet, per project, before the claims.
+def _sweep_stale_runs(project_ids: list[int], stale_minutes: int, yield_to_hub,
+                      entity_types: list[str] | None = None) -> list[int]:
+    """Fail the running runs that went quiet, per project, before the claims; return the projects with due rows.
 
     The waiting runs whose approval time ran out fail in the same loop, so a freed slot starts its cron run now.
+    A project the probe finds idle costs one query; the sweeps and the dispatch skip it.
     """
     # Imported at call time, as in _dispatch_project
-    from ..utils.schedule_runs import expire_waiting_runs, fail_stale_runs
+    from ..utils.schedule_runs import expire_waiting_runs, fail_stale_runs, probe_project_work
+    due_projects = []
     for project_id in project_ids:
         yield_to_hub()
         end_ambient_transaction()
         try:
-            now = _database_now(project_id)
-        except Exception as exc:  # noqa: BLE001 -- one bad project must not stop the sweep
-            log.exception("entity_schedules_check: database clock not read: project_id=%s exc=%r", project_id, exc)
+            now, has_sweep, has_due = probe_project_work(project_id, stale_minutes, entity_types or [])
+        except Exception as exc:  # noqa: BLE001 -- a failed probe falls back to the full per-project path
+            log.warning("entity_schedules_check: project probe failed: project_id=%s exc=%r", project_id, exc)
+            try:
+                now, has_sweep, has_due = _database_now(project_id), True, True
+            except Exception as exc2:  # noqa: BLE001 -- one bad project must not stop the sweep
+                log.exception("entity_schedules_check: database clock not read: project_id=%s exc=%r",
+                              project_id, exc2)
+                continue
+        if has_due:
+            due_projects.append(project_id)
+        if not has_sweep:
             continue
         try:
             expire_waiting_runs(project_id, now)
@@ -212,6 +239,7 @@ def _sweep_stale_runs(project_ids: list[int], stale_minutes: int, yield_to_hub) 
             _sweep_previous_secrets(project_id, now)
         except Exception as exc:  # noqa: BLE001 -- an expired previous secret is cleared on a later tick
             log.exception("entity_schedules_check: secret sweep failed: project_id=%s exc=%r", project_id, exc)
+    return due_projects
 
 
 def _sweep_previous_secrets(project_id: int, now: datetime) -> None:
@@ -340,8 +368,8 @@ def _run_tick(self) -> None:
         project_ids = project_ids[offset:] + project_ids[:offset]
     _tick_counter += 1
     # Before the claims, so a schedule blocked by a dead run starts again this minute
-    _sweep_stale_runs(project_ids, _stale_minutes(settings), yield_to_hub)
-    for project_id in project_ids:
+    due_projects = _sweep_stale_runs(project_ids, _stale_minutes(settings), yield_to_hub, entity_types)
+    for project_id in due_projects:
         if not entity_types or dispatched >= cap:
             break
         yield_to_hub()
