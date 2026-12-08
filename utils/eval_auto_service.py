@@ -649,6 +649,22 @@ def run_now(user_id: Optional[int] = None) -> dict:
     return tick(trigger=EvalAutoTrigger.manual, started_by=user_id)
 
 
+def _pin_version(project_id: int, candidate: dict, version_id: int) -> Optional[dict]:
+    """``candidate`` set to evaluate ``version_id`` of its agent live; None when it is not one."""
+    with db.get_session(project_id) as session:
+        version = session.query(ApplicationVersion.id, ApplicationVersion.author_id).filter(
+            ApplicationVersion.id == version_id,
+            ApplicationVersion.application_id == candidate['application_id']).first()
+    if version is None:
+        return None
+    # A new version has no chats to score, so it is run live; pinning it (history_version_ids)
+    # makes the launch evaluate this version, not the default one
+    overrides = {**monitoring_rules.clean_agent_settings(candidate['overrides']), 'mode': monitoring_rules.MODE_LIVE,
+                 'history_version_ids': [version.id]}
+    return {**candidate, 'application_version_id': version.id, 'owner_id': version.author_id,
+            'overrides': overrides, 'why': 'version'}
+
+
 def _join_job(candidates: List[dict], trigger: str, settings: dict,
               failed_projects: Optional[List[int]] = None) -> Optional[dict]:
     """Queue ``candidates`` into the open job under the job lock; None when no job is open.
@@ -686,12 +702,16 @@ def _join_job(candidates: List[dict], trigger: str, settings: dict,
 
 
 def run_now_project(project_id: int, user_id: Optional[int] = None,
-                    application_ids: Optional[List[int]] = None) -> dict:
+                    application_ids: Optional[List[int]] = None, version_id: Optional[int] = None) -> dict:
     """A project admin's Run now: the project's monitored agents (or some of them), whatever their last
     result. Joins the open job when there is one, so the admin never waits for another project's job.
 
     An agent Run now queued less than ``RUN_NOW_COOLDOWN`` ago is skipped (``cooling_down``), and so is
     one the open job already holds (``already_in_job``: one item per job and agent).
+
+    ``version_id`` (one agent only) evaluates that version live instead of the monitored one: the
+    version Analyze with AI just forked, which has no chat traffic yet. Its result lands in the
+    agent's row like any other, so the trend shows the change against the version before it.
     """
     if is_maintenance_active():
         return {'started': False, 'reason': 'maintenance'}
@@ -702,6 +722,13 @@ def run_now_project(project_id: int, user_id: Optional[int] = None,
         candidates = [c for c in candidates if c['application_id'] in wanted]
     if not candidates:
         return {'started': False, 'reason': 'nothing_monitored'}
+    if version_id is not None:
+        if len(candidates) != 1:
+            return {'started': False, 'reason': 'one_agent_for_a_version'}
+        candidate = _pin_version(project_id, candidates[0], version_id)
+        if candidate is None:
+            return {'started': False, 'reason': 'no_such_version'}
+        candidates = [candidate]
 
     now = _now()
     with db.with_project_schema_session(None) as session:
@@ -710,7 +737,10 @@ def run_now_project(project_id: int, user_id: Optional[int] = None,
             EvalAutoItem.application_id.in_([c['application_id'] for c in candidates]),
             EvalAutoItem.meta[monitoring_rules.SOURCE_KEY].as_string() == monitoring_rules.SOURCE_MONITORING,
         ).group_by(EvalAutoItem.application_id).all())
-    waits = {c['application_id']: monitoring_rules.cooldown_left(last_manual.get(c['application_id']), now)
+    # A version given explicitly (one Analyze with AI just forked) is a new thing to score, not a
+    # repeat of the agent's last run, so the repeat cooldown does not hold it back
+    waits = {c['application_id']: 0 if version_id is not None
+             else monitoring_rules.cooldown_left(last_manual.get(c['application_id']), now)
              for c in candidates}
     ready = [c for c in candidates if not waits[c['application_id']]]
     cooling = sorted(app_id for app_id, wait in waits.items() if wait)

@@ -430,3 +430,74 @@ def test_the_agent_tags_come_from_one_join_query():
     tagged = _service_function("tagged_versions")
     assert "ApplicationVersionTagAssociation" in tagged and ".join(Tag," in tagged
     assert "tagged_versions(session, application_ids)" in _monitoring_service_function("_project_tags")
+
+
+# --- Analyze with AI over monitoring ---------------------------------------------------------------
+
+def _api_source(name):
+    return (PLUGIN_ROOT / "api" / "v2" / f"{name}.py").read_text()
+
+
+def test_analyze_is_project_admin_only_and_reads_monitored_agents():
+    source = _api_source("analyze_monitoring")
+    post = source[source.index("def post("):]
+    # The history evaluation consent lets authors and project admins read private chat turns
+    assert "@require_project_settings_admin" in source
+    assert post.index("is_monitored(") < post.index("default_version(") < post.index("load_runs(")
+    assert "load_runs(project_id, items, req.runs, user_id)" in post
+
+
+def test_analyze_calls_no_llm_without_results_problems_or_turns_to_cite():
+    post = _api_source("analyze_monitoring")
+    post = post[post.index("def post("):]
+    assert '"code": NO_RESULTS' in post
+    call = post.index("_call_llm(")
+    assert post.index("NO_RESULTS") < post.index("has_problems(aggr)") < call
+    # Only Not Evaluated results: no run to cite, so the reasons are the answer
+    assert post.index("if not runs:") < call and "not_evaluated_diagnosis(aggr)" in post
+
+
+def test_analyze_validates_each_item_and_logs_no_item_text():
+    source = _api_source("analyze_monitoring")
+    post = source[source.index("def post("):]
+    assert "analysis.keep_valid(grounded" in post
+    # No whole-response 422: one bad item is dropped, and errors with item values are never logged
+    assert "ValidationError as exc:\n            log" not in post and "exc.errors()" not in post
+    assert "_ITEM_MODELS = {" in source
+
+
+def test_analyze_grounds_masks_and_dry_runs_every_item():
+    post = _api_source("analyze_monitoring")
+    post = post[post.index("def post("):]
+    call = post.index("_call_llm(")
+    assert call < post.index("mask_strings(parsed, _mask)") < post.index("analysis.ground(")
+    assert "_patch_applies(_Patch(fix), agent['instructions'])" in post
+    assert "for field, (model, cap) in _ITEM_MODELS.items()" in post
+    source = _api_source("analyze_monitoring")
+    for field in ("'findings'", "'agent_fixes'", "'dataset_cases'", "'advisory'"):
+        assert field in source[source.index("_ITEM_MODELS = {"):]
+    # The chat a citation points at comes from the snapshot, never the model
+    assert "ref['conversation_id'] = conversations.get(" in post
+
+
+def test_analyze_targets_the_default_version():
+    service = (PLUGIN_ROOT / "utils" / "monitoring_analysis_service.py").read_text()
+    assert "application.get_default_version()" in service
+    assert "fetch_evaluated_version(project_id, application_id, version.id)" in service
+
+
+def test_the_result_rows_carry_the_normalised_score():
+    assert "'normalized_score': row.normalized_score" in (PLUGIN_ROOT / "utils" / "enhancement_utils.py").read_text()
+
+
+def test_run_now_can_evaluate_one_given_version_live():
+    run_now = _service_function("run_now_project")
+    assert "if version_id is not None:" in run_now and "_pin_version(project_id, candidates[0], version_id)" in run_now
+    assert "'one_agent_for_a_version'" in run_now and "'no_such_version'" in run_now
+    pin = _service_function("_pin_version")
+    # Live, pinned: the launch then evaluates this version (_default_version honours the pin)
+    assert "'mode': monitoring_rules.MODE_LIVE" in pin and "'history_version_ids': [version.id]" in pin
+    assert "ApplicationVersion.application_id == candidate['application_id']" in pin
+    assert "history_version_ids" in _service_function("_default_version")
+    # A forked version is new: the repeat cooldown does not hold it back
+    assert "0 if version_id is not None" in run_now

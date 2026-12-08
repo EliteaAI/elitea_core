@@ -14,14 +14,16 @@ from ...utils.eval_auto_service import run_now_project
 from ...utils.project_settings_access import require_project_settings_admin
 from .eval_monitoring_agents import MONITORING_READ, MONITORING_ROLES
 
-_REFUSED = {'maintenance': 503, 'cooldown': 429, 'nothing_monitored': 409}
+_REFUSED = {'maintenance': 503, 'cooldown': 429, 'nothing_monitored': 409,
+            'one_agent_for_a_version': 400, 'no_such_version': 404}
 
 
 class PromptLibAPI(api_tools.APIModeHandler):
     @register_openapi(
         name="Run monitored agents now",
         description="Queues the project's monitored agents (or {\"application_ids\": [...]}) for "
-                    "evaluation now, whatever their last result.",
+                    "evaluation now, whatever their last result. With one application id and a "
+                    "\"version_id\", that version is evaluated live (e.g. one Analyze with AI forked).",
         parameters=[
             {"name": "project_id", "in": "path", "schema": {"type": "integer"}},
         ],
@@ -31,14 +33,18 @@ class PromptLibAPI(api_tools.APIModeHandler):
     @api_tools.endpoint_metrics
     @require_project_settings_admin
     def post(self, project_id: int, **kwargs):
-        application_ids = (request.json or {}).get("application_ids") if request.is_json else None
+        body = request.json if request.is_json and isinstance(request.json, dict) else {}
+        application_ids = body.get("application_ids")
+        version_id = body.get("version_id")
+        if version_id is not None and (not isinstance(version_id, int) or isinstance(version_id, bool)):
+            return {"error": "version_id must be an integer"}, 400
         if application_ids is not None and (
                 not isinstance(application_ids, list)
                 or not all(isinstance(i, int) and not isinstance(i, bool) for i in application_ids)):
             return {"error": "application_ids must be a list of integers"}, 400
         try:
             result = run_now_project(project_id, user_id=auth.current_user().get("id"),
-                                     application_ids=application_ids)
+                                     application_ids=application_ids, version_id=version_id)
         except Exception:  # pylint: disable=broad-except
             log.exception("Could not start the monitored agents of project %s", project_id)
             return {"error": "The evaluation could not be started"}, 503
