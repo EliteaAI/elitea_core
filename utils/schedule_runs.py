@@ -9,7 +9,7 @@ from tools import db
 from ..models.entity_schedule import ACTIVE_STATUSES, REFUSAL_STREAK, RUN_FORM, EntitySchedule, EntityScheduleRun
 from .error_text import FAILED_REASON, GENERIC_FAILED_REASON, hide_locations, is_technical, last_exception_line, readable_reason, without_markup
 from .schedule_claim import (
-    RUN_TRIGGERS, TEXT_LIMIT, append_run_events, fail_run, finished_event, lock_project_runs, run_event,
+    RUN_TRIGGERS, TEXT_LIMIT, append_run_events, due_condition, fail_run, finished_event, lock_project_runs, run_event,
 )
 from .schedule_timing import DEFAULT_WEBHOOK_MAX_WAITING, WEBHOOK_LIMIT_CEILING, at_least_one
 
@@ -770,11 +770,7 @@ def probe_project_work(project_id: int, stale_minutes: int, entity_types: list[s
         select(EntitySchedule.id).where(
             EntitySchedule.previous_secret_until.is_not(None), EntitySchedule.previous_secret_until < now).exists(),
     )
-    due = select(EntitySchedule.id).where(
-        EntitySchedule.enabled.is_(True), EntitySchedule.trigger_kind == 'cron',
-        EntitySchedule.entity_type.in_(entity_types or ['']),
-        or_(EntitySchedule.next_run <= now, EntitySchedule.expires_at <= now),
-    ).exists()
+    due = select(EntitySchedule.id).where(due_condition(entity_types or [''])).exists()
     with db.get_session(project_id) as session:
         return session.execute(select(now, sweep, due)).one()
 
