@@ -121,6 +121,14 @@ class TestRuntimeRegistry:
         ]
         assert 'user_invocable' not in registry[2] and 'disable_model_invocation' not in registry[2]
 
+    def test_the_disclosable_entries_carry_the_version_name_of_the_attached_skill(self, skill_utils):
+        version_details = {'instructions': 'Help.', 'skills': [
+            {**_candidate(1, 'deploy'), 'version_name': 'v2'},
+            _candidate(2, 'plain'),
+        ]}
+        registry = skill_utils.resolve_runtime_skills(version_details)
+        assert [(s['name'], s['version_name']) for s in registry] == [('deploy', 'v2'), ('plain', None)]
+
     def test_an_authors_reference_to_a_model_only_skill_is_still_de_sigiled(self, skill_utils):
         version_details = {'instructions': 'Always use ~style-guide.', 'skills': [_candidate(2, 'style-guide', user_invocable=False)]}
         [entry] = skill_utils.resolve_runtime_skills(version_details)
