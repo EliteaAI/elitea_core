@@ -1771,6 +1771,14 @@ class Module(module.ModuleModel):
                     'match_handler': True,
                 },
                 {
+                    'rpc_func': managed['eval_monitoring_run']['rpc_func'],
+                    'rpc_kwargs': {},
+                    'name': 'eval_monitoring_run',
+                    'cron': managed['eval_monitoring_run']['cron'],
+                    'active': managed['eval_monitoring_run']['active'],
+                    'match_handler': True,
+                },
+                {
                     # Settles finished runs and starts queued ones; a no-op with no job open
                     'rpc_func': 'elitea_core_eval_auto_drain',
                     'rpc_kwargs': {},

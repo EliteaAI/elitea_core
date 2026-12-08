@@ -17,6 +17,10 @@ SCHEDULER_CONFIG_BINDINGS = {
         'section': 'schedules',
         'fields': ['eval_auto_run_enabled', 'eval_auto_run_cron'],
     },
+    'eval_monitoring_run': {
+        'section': 'schedules',
+        'fields': ['eval_monitoring_run_enabled', 'eval_monitoring_run_cron'],
+    },
 }
 
 
@@ -24,6 +28,8 @@ SCHEDULER_CONFIG_DEFAULTS = {
     'index_scheduling': {'cron': '* * * * *', 'enabled': True},
     'pipeline_scheduling': {'cron': '* * * * *', 'enabled': True},
     'eval_auto_run': {'cron': '17 2 * * 0', 'enabled': False},
+    # On by default: a project admin who picks agents gets results without a Super Admin step.
+    'eval_monitoring_run': {'cron': '47 2 * * 0', 'enabled': True},
 }
 
 
@@ -33,6 +39,7 @@ SCHEDULER_CONFIG_RPC_FUNCS = {
     'index_scheduling': 'applications_check_index_scheduling',
     'pipeline_scheduling': 'pipelines_check_scheduling',
     'eval_auto_run': 'elitea_core_eval_auto_tick',
+    'eval_monitoring_run': 'elitea_core_eval_monitoring_tick',
 }
 
 

@@ -77,6 +77,36 @@ class EvalHistoryConsentIndex(db_tools.AbstractBaseMixin, db.Base):
     )
 
 
+class EvalMonitoredAgent(db_tools.AbstractBaseMixin, db.Base):
+    """An agent a project admin picked for monitoring, with its own evaluation settings.
+
+    Shared (not per project) so a tick reads every project's selection in one query, next to the
+    items it queues. Not keyed to the agent row, which lives in the project schema: a deleted agent
+    is skipped by the tick and hidden by the list.
+    """
+    __tablename__ = 'eval_monitored_agent'
+    __table_args__ = (
+        UniqueConstraint('project_id', 'application_id', name='_eval_monitored_agent_project_app_uc'),
+        {'schema': c.POSTGRES_SCHEMA},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    project_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    application_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    # 'default' (the agent's default version) or 'tag' (every version carrying ``version_tag``)
+    version_policy: Mapped[str] = mapped_column(String(16), nullable=False, default='default')
+    version_tag: Mapped[str] = mapped_column(String(128), nullable=True)
+    # Read through ``eval_monitoring_rules.clean_agent_settings``: missing keys follow the env config.
+    settings: Mapped[dict] = mapped_column(MutableDict.as_mutable(JSONB), default=dict)
+    created_by: Mapped[int] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=True, onupdate=func.now()
+    )
+
+
 class EvalAutoJob(db_tools.AbstractBaseMixin, db.Base):
     __tablename__ = 'eval_auto_job'
     __table_args__ = ({'schema': c.POSTGRES_SCHEMA},)
