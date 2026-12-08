@@ -29,7 +29,7 @@ class IndexWorld:
             return {'found': self.found.get(project_id, 0), 'errors': [], 'held': self.held.get(project_id, [])}
 
         monkeypatch.setitem(sys.modules, MIGRATION, _module(
-            MIGRATION, migrate_index_project=migrate_index_project))
+            MIGRATION, migrate_index_project=migrate_index_project, has_legacy_index_toolkits=lambda pid: True))
 
         def select_due(session, entity_types, limit):
             self.claimed.append(list(entity_types))

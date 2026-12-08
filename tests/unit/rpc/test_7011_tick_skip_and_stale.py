@@ -74,7 +74,8 @@ def world(monkeypatch):
         "utils.schedule_timing": {"compute_next_run": lambda cron, zone, after: NOW},
         "utils.constants": {"LEGACY_INDEX_STEP_DEFAULT": False},
         "utils.schedule_runs": {"record_skipped_run": world.record_skipped, "fail_stale_runs": world.fail_stale,
-                                "expire_waiting_runs": lambda *a: 0},
+                                "expire_waiting_runs": lambda *a: 0,
+                                "probe_project_work": lambda *a: (None, True, True)},
     }
     tick = load_tick(
         monkeypatch, stubs, db=types.SimpleNamespace(get_session=world.get_session),

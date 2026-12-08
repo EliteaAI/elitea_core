@@ -138,6 +138,21 @@ def _legacy_versions(session) -> list:
 
 
 
+def has_legacy_versions(project_id: int) -> bool:
+    """One EXISTS query: true when the project still holds a pipeline version with a legacy schedule trigger."""
+    from tools import db
+    from ..models.all import ApplicationVersion
+    from ..models.enums.all import AgentTypes
+
+    with db.get_session(project_id) as session:
+        return bool(session.scalar(select(
+            select(ApplicationVersion.id).where(
+                ApplicationVersion.agent_type == AgentTypes.pipeline.value,
+                ApplicationVersion.pipeline_settings.op('->')('trigger').op('->>')('type') == 'schedule',
+            ).exists()
+        )))
+
+
 def _migrate_versions(session, project_id: int, dry_run: bool, enforce_limits: bool = False) -> dict:
     """The project report; each version moves alone, a failed one goes under `errors` and keeps its trigger.
 
