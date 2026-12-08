@@ -38,7 +38,6 @@ def sweep(world, monkeypatch):  # noqa: F811 -- the fixture, extended
     tick = load_tick(
         monkeypatch, stubs, db=tools.db, project_list=lambda **_: [{"id": 34}], schedules={},
         log=types.SimpleNamespace(info=quiet, warning=quiet, exception=lambda msg, *a: state.logged.append(msg % a)))
-    monkeypatch.setattr(tick, "_run_legacy_step", quiet)
 
     def expire_at(offset_minutes, status="waiting_for_approval"):
         with tools.db.get_session(34) as session:

@@ -144,17 +144,6 @@ def _enabled_count(session) -> int:
     return session.scalar(select(func.count()).select_from(EntitySchedule).where(EntitySchedule.enabled.is_(True)))
 
 
-def has_legacy_index_toolkits(project_id: int) -> bool:
-    """One EXISTS query: true when a toolkit still keeps index metadata, the only place legacy index schedules live."""
-    from tools import db
-    from ..models.all import EliteATool
-
-    with db.get_session(project_id) as session:
-        return bool(session.scalar(select(
-            select(EliteATool.id).where(EliteATool.meta['indexes_meta'].is_not(None)).exists()
-        )))
-
-
 def _legacy_toolkits(session) -> list:
     from ..models.all import EliteATool
 
