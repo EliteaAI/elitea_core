@@ -20,7 +20,12 @@ from .next_input_suggestion_utils import next_input_suggestion_config
 from .skill_mentions import merge_disclosable_skills, merge_mention_candidates, strip_skill_bodies
 from .skill_scratch import skill_scratch_for_run
 from .skill_utils import SkillInvocationLimitError, consume_message_skills, merge_invoked_skills, resolve_runtime_skills
-from .stored_oauth_tokens import inject_stored_oauth_tokens, make_rotation_saver
+from .stored_login_store import load_login
+from .credential_slots import STORED_LOGIN_USER_MARK
+from .governance import is_governed
+from .stored_oauth_tokens import (
+    collect_payload_tools, inject_stored_oauth_tokens, make_rotation_saver, strip_mcp_login_secrets,
+)
 from .subagent_prefetch import attach_subagent_prefetch, expand_version_for_runtime
 from ..models.elitea_tools import EliteATool
 from ..models.enums.all import AgentTypes
@@ -319,17 +324,25 @@ def _discovered_token_endpoints(server_url: str) -> set:
     return discovered_token_endpoints(server_url)
 
 
-def inject_stored_logins(payload: dict, project_id: int, expansion_user_id: int) -> None:
-    """Stored OAuth logins (Microsoft toolkits, MCP logins) for runs that carry no browser token, e.g. schedules."""
+def inject_stored_logins(payload: dict, project_id: int, expansion_user_id: int, allowed_uuids=None,
+                         defer: bool = True) -> None:
+    """Stored OAuth logins (Microsoft toolkits, MCP logins, OAuth-app credentials) for runs without a browser token.
+
+    Under enforce a token goes only to a credential the credential-use decision allowed, so the injection is deferred
+    to dispatch (`defer`): here the payload gets the mark and its login secrets are stripped.
+    """
     try:
+        if defer and allowed_uuids is None and is_governed(this.module):
+            strip_mcp_login_secrets(collect_payload_tools(payload))
+            payload[STORED_LOGIN_USER_MARK] = expansion_user_id
+            return
         rpc = rpc_tools.RpcMixin().rpc.timeout(5)
         inject_stored_oauth_tokens(
             payload, this.module.get_redis_client(), refresh_token,
-            lambda uuid_, type_: rpc.configurations_get_stored_login(
-                project_id=project_id, user_id=expansion_user_id,
-                configuration_uuid=uuid_, expected_type=type_),
+            lambda uuid_, type_: load_login(project_id, expansion_user_id, uuid_, type_, rpc),
             save_fn=make_rotation_saver(rpc),
             discover_fn=_discovered_token_endpoints,
+            allowed_uuids=allowed_uuids,
         )
     except Exception as e:  # pylint: disable=W0703
         log.warning("Stored OAuth token injection skipped: %s", type(e).__name__)

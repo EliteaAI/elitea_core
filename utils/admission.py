@@ -55,7 +55,9 @@ from .credential_decision import (
     walk_scope,
     want_configuration_facts,
 )
-from .credential_slots import FREE_FORM_SECRET_MARK, has_free_form_secret, prefetched_tool_lists, seal_payload
+from .credential_slots import (
+    FREE_FORM_SECRET_MARK, STORED_LOGIN_USER_MARK, has_free_form_secret, prefetched_tool_lists, seal_payload,
+)
 from .definition_digest import DIGEST_VERSION, DigestError, definition_digest, digest_for_version, norm_json, toolkit_rows
 from .exceptions import AdmissionDenied
 from .governance import MODE_AUDIT_ONLY, governance_lifecycle_active, is_auditing, is_governed, is_unavailable
@@ -92,7 +94,7 @@ CREDENTIAL_FREE = type("CredentialFreeDispatch", (), {"__repr__": lambda self: "
 UNADMITTED_KWARG = "c1009_unadmitted_read"
 # What only Main puts on a dispatch, and the worker trusts: never taken from a caller's data (C9-SEC-32)
 PLATFORM_KWARGS = ("envelope", "context_ref", PREDICT_RUN_ID_KWARGS_KEY, UNADMITTED_KWARG, internal_obo.TOKEN_KWARG,
-                   FREE_FORM_SECRET_MARK)
+                   FREE_FORM_SECRET_MARK, STORED_LOGIN_USER_MARK)
 
 
 def strip_platform_fields(data, keep=()) -> list:
@@ -1759,6 +1761,22 @@ def _dispatched_view(task_name, payload) -> dict:
     return {"project_id": payload.get("project_id"), "tools": [config] if isinstance(config, dict) else []}
 
 
+def _allowed_login_uuids(view) -> set:
+    """Credentials the run's own decisions and those of its admitted sub-agents allowed (#7915)."""
+    entries = [*(view.allowed_bindings or []), *(e for refs in (view.children or {}).values() for e in refs)]
+    return {str(entry["configuration_uuid"]) for entry in entries if entry.get("configuration_uuid")}
+
+
+def _inject_decided_logins(payload, view_payload, project_id, user_id, allowed) -> None:
+    """Stored-login tokens go on the payload now, for credentials the decision allowed (#7915); `allowed` None: all."""
+    if user_id is None:
+        return
+    from .predict_utils import inject_stored_logins  # pylint: disable=C0415
+    inject_stored_logins(view_payload, project_id, user_id, allowed_uuids=allowed, defer=False)
+    if view_payload is not payload and view_payload.get("mcp_tokens"):
+        payload.setdefault("mcp_tokens", {}).update(view_payload["mcp_tokens"])
+
+
 def _shadow_admit(  # pylint: disable=R0912,R0913
     module, call_kwargs, admission: Optional[AdmissionRequest], unavailable=False, deferred=None, task_name=None,
 ) -> None:
@@ -1905,7 +1923,12 @@ def admit_dispatch(  # pylint: disable=R0911
         module = _AsOf(module, effective)
     else:
         governed, auditing, unavailable = is_governed(module), is_auditing(module), is_unavailable(module)
+    payload = call_kwargs.get("kwargs") if isinstance(call_kwargs.get("kwargs"), dict) else {}
+    login_user = payload.pop(STORED_LOGIN_USER_MARK, None)   # Main-internal: never goes to the worker
     if not governed:
+        if login_user is not None:   # the mode changed since the payload was built: nothing is decided, as before
+            _inject_decided_logins(payload, _dispatched_view(task_name, payload), (call_kwargs.get("meta") or {}).get(
+                "project_id") or payload.get("project_id"), login_user, None)
         if auditing:
             _shadow_admit(module, call_kwargs, admission, unavailable, deferred, task_name)   # never refuses: the run goes on as a legacy run
         if not _carries_parent_context(call_kwargs):
@@ -1974,6 +1997,10 @@ def admit_dispatch(  # pylint: disable=R0911
             meta["context_ref"] = own_ref
         meta.setdefault("context_ref", own_ref)
         inherited_project = meta.get("project_id") or payload.get("project_id")
+        if login_user is not None:   # the parent's decisions are what this dispatch may use (#7915)
+            parent_entries = (parent.get("admission") or ([],))[0]
+            _inject_decided_logins(payload, view_payload, inherited_project, login_user,
+                                   {str(e["configuration_uuid"]) for e in parent_entries or [] if e.get("configuration_uuid")})
         if not _deliver_run_token(payload, lambda internal: internal_obo.mint_for_context(
                 inherited_project, own_ref, task_name, view_payload, internal=internal, row=parent_row), view_payload):
             _refuse_dispatch(module, "INTERNAL_TOKEN_UNAVAILABLE", call_kwargs, run_id)
@@ -1995,6 +2022,7 @@ def admit_dispatch(  # pylint: disable=R0911
             # (a plain LLM chat decided nothing: every configuration of it must be shown not to be a credential)
             _seal_dispatch(view_payload, lambda: view.allowed_bindings, decided=not _is_plain_llm_chat(admission),
                            children=view.children or None)
+            _inject_decided_logins(payload, view_payload, admission.project_id, login_user, _allowed_login_uuids(view))
         except AdmissionDenied as denied:
             track_context(module, None, admission.project_id, view.context_ref)   # nothing is dispatched: end the context
             if denied.reason_code == "CREDENTIAL_REFERENCE_REQUIRED" and _is_plain_llm_chat(admission) \
