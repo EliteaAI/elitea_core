@@ -2214,6 +2214,7 @@ def resolve_runtime_skills(version_details: dict) -> List[dict]:
             'skill_id': s.get('skill_id'),
             'skill_version_id': s.get('skill_version_id'),
             'name': s.get('name'),
+            'version_name': s.get('version_name'),
             'description': s.get('description'),
             'instruction_referenced': s.get('skill_id') in referenced_ids,
             'icon_meta': s.get('icon_meta'),
