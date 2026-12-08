@@ -935,15 +935,6 @@
         "maximum": 1440
       }
     },
-    "legacy_index_step_enabled": {
-      "type": "boolean",
-      "title": "Legacy Index Schedule Migration Enabled",
-      "description": "When enabled, the scheduler tick moves per-index schedules of the toolkit settings to the Schedules page. Off by default: run the admin task migrate_legacy_index_schedules for each project first (dry run, then live), then switch this on. Disable it before restoring legacy index schedules.",
-      "path": "scheduler.schedules.legacy_index_step_enabled",
-      "section": "schedules",
-      "strict_type": true,
-      "default": false
-    },
     "schedules_dispatch_cap": {
       "type": "integer",
       "title": "Schedules Dispatch Cap",
@@ -1071,15 +1062,6 @@
         "minimum": 1,
         "maximum": 1000
       }
-    },
-    "schedules_legacy_step_enabled": {
-      "type": "boolean",
-      "title": "Schedules Legacy Step Enabled",
-      "description": "When enabled, the tick moves legacy pipeline schedule triggers into schedules and still fires the ones it could not move. Disable after every project is migrated. Set it to false before a revert with the RPC schedules_restore_legacy_triggers(project_id); rows migrated before the original trigger was stored cannot be restored.",
-      "path": "scheduler.schedules.legacy_step_enabled",
-      "section": "schedules",
-      "strict_type": true,
-      "default": true
     },
     "index_scheduling_enabled": {
       "type": "boolean",
