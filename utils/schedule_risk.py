@@ -14,7 +14,7 @@ from ..models.all import ApplicationVersion
 from ..models.pd.mcp_oauth import VAULT_SECRET_PATTERN
 from .application_tools import ConfigurationExpandError, expand_toolkit_settings
 from .pipeline_utils import validate_yaml_from_str
-from .stored_oauth_tokens import LOGIN_RESOLVERS, MCP_LOGIN_KEY, mcp_login_fits_tool
+from .stored_oauth_tokens import LOGIN_RESOLVERS, MCP_LOGIN_KEY, STATIC_LOGIN_RESOLVERS, mcp_login_fits_tool
 from .toolkit_meta import is_local_mcp
 
 CREDENTIAL_ERRORS = {'private_credential_not_found', 'credential_not_found', 'credential_type_mismatch'}
@@ -104,7 +104,9 @@ def _uses_personal_token(tool, expanded: dict) -> bool:
         credential = expanded.get(settings_key) or {}
         if tool.type == 'openapi':
             return bool(credential.get('oauth_discovery_endpoint'))
-        delegated = bool(credential.get('oauth_discovery_endpoint')) or bool(LOGIN_RESOLVERS[settings_key](credential))
+        # An app-backed credential of a provider type is delegated by its app reference; the PAT form is not
+        delegated = (bool(credential.get('oauth_discovery_endpoint')) or bool(LOGIN_RESOLVERS[settings_key](credential))
+                     or (settings_key not in STATIC_LOGIN_RESOLVERS and bool(credential.get('oauth_app_id'))))
         return delegated and not _has_saved_login(credential)
     return tool.type == 'openapi' and bool(expanded.get('oauth_discovery_endpoint'))
 

@@ -380,12 +380,12 @@ def check_stored_login(project_id: int, owner_id: int, settings_key: str, config
     run does not rotate the refresh token.
     """
     from .mcp_oauth import refresh_token  # late: pulls in requests
+    from .stored_login_store import load_login  # pylint: disable=C0415
     from .stored_oauth_tokens import LOGIN_RESOLVERS, StoredLoginExpired, get_access_token
     credential_type = settings_key.removesuffix('_configuration')
     try:
-        login_data = rpc_tools.RpcMixin().rpc.timeout(5).configurations_get_stored_login(
-            project_id=project_id, user_id=owner_id, configuration_uuid=configuration_uuid,
-            expected_type=credential_type)
+        login_data = load_login(project_id, owner_id, configuration_uuid, credential_type,
+                                rpc_tools.RpcMixin().rpc.timeout(5))
     except Exception:  # noqa: BLE001 -- a lookup outage is never read as a logout
         log.exception('Stored login of credential %s: the lookup failed', configuration_uuid)
         return LOGIN_TRANSIENT
@@ -412,12 +412,9 @@ def check_stored_login(project_id: int, owner_id: int, settings_key: str, config
 
 def _drop_dead_login(project_id: int, configuration_uuid: str, credential_type: str, dead_token: str) -> None:
     # The MCP bar reads "Connected" from a stored refresh token; pinned, so a newer re-login is never wiped (#7859)
-    try:
-        rpc_tools.RpcMixin().rpc.timeout(5).configurations_save_stored_login(
-            project_id=project_id, configuration_uuid=configuration_uuid, expected_type=credential_type,
-            fields={'refresh_token': None}, expected_refresh_token=dead_token)
-    except Exception:  # noqa: BLE001 -- the login stays expired either way; the next check tries again
-        log.warning('Expired saved login of credential %s was not cleared', configuration_uuid)
+    from .stored_login_store import clear_dead_login  # pylint: disable=C0415
+    clear_dead_login(project_id, configuration_uuid, credential_type, dead_token,
+                     rpc_tools.RpcMixin().rpc.timeout(5))
 
 
 def _browser_only(tool: dict) -> bool:
@@ -441,7 +438,7 @@ def _credentials(tool: dict) -> list:
 
 def _connection_row(project_id: int, owner_id: int, tool: dict, refresh: bool, fresh: bool = False) -> dict:
     from .credential_decision import DELEGATED_AUTH_MODE  # pylint: disable=C0415
-    from .stored_oauth_tokens import UNATTENDED_LOGIN_TYPES, mcp_login_fits_tool  # pylint: disable=C0415
+    from .stored_oauth_tokens import STATIC_LOGIN_RESOLVERS, UNATTENDED_LOGIN_TYPES, mcp_login_fits_tool  # pylint: disable=C0415
     name = tool.get('name') or tool.get('toolkit_name') or tool.get('type')
     row = {'toolkit': name, 'toolkit_type': tool.get('type'), 'status': CONNECTION_OK, 'reason': None}
     credentials = _credentials(tool)
@@ -451,7 +448,7 @@ def _connection_row(project_id: int, owner_id: int, tool: dict, refresh: bool, f
         if credential.get('auth_mode') == DELEGATED_AUTH_MODE:
             return {**row, 'status': CONNECTION_UNSUPPORTED, 'reason': f'Toolkit "{name}" {DELEGATED_TEXT}'}
         login_field = {'dataverse_configuration': 'tenant_id', 'mcp_login_configuration': 'url'}.get(
-            key, 'oauth_discovery_endpoint')
+            key, 'oauth_discovery_endpoint' if key in STATIC_LOGIN_RESOLVERS else 'oauth_app_id')
         if key == 'mcp_login_configuration' and not mcp_login_fits_tool(tool, credential.get('url')):
             return {**row, 'status': CONNECTION_UNSUPPORTED, 'reason': f'Toolkit "{name}" {MCP_LOGIN_MISMATCH_TEXT}'}
         if key in UNATTENDED_LOGIN_TYPES and credential.get(login_field):
