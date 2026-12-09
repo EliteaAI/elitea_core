@@ -47,6 +47,7 @@ late-event tombstones needed for reload/replay. Accepting a card does not settle
 child here; only its later non-paused terminal callback does.
 """
 
+import contextlib
 import json
 from uuid import uuid4
 
@@ -57,6 +58,15 @@ _PARALLEL_TERMINAL_ERROR_KEYS = (
     'code', 'user_message', 'attempts', 'failure_reason', 'stop_reason',
     'partial_output_available',
 )
+
+
+def _inheriting_grant():
+    # Never a reason to fail a child: without the grant module the child keeps the 401 as before
+    try:
+        from ..utils.stored_login_grant import inheriting  # pylint: disable=C0415
+        return inheriting()
+    except ImportError:
+        return contextlib.nullcontext()
 
 
 def _normalize_parallel_terminal_error(value):
@@ -440,13 +450,14 @@ class Method:  # pylint: disable=E1101,R0903,W0201
                     parent_stream_id, parent_message_id,
                 )
             try:
-                child_task_id = self.task_node.start_task(  # pylint: disable=E1101
-                    "indexer_agent",
-                    args=[parent_stream_id, parent_message_id],
-                    kwargs=child_payload,
-                    pool="agents",
-                    meta=child_meta,
-                )
+                with _inheriting_grant():   # #7916: the child gets a grant of its own for the run's logins
+                    child_task_id = self.task_node.start_task(  # pylint: disable=E1101
+                        "indexer_agent",
+                        args=[parent_stream_id, parent_message_id],
+                        kwargs=child_payload,
+                        pool="agents",
+                        meta=child_meta,
+                    )
             except Exception as e:  # pylint: disable=W0703
                 guardrail_error = _input_guardrail_terminal_error(e)
                 if guardrail_error is not None:
@@ -732,13 +743,14 @@ class Method:  # pylint: disable=E1101,R0903,W0201
             # NOT itself a child, so no reconcile_epoch in meta.
         }
         try:
-            task_id = self.task_node.start_task(  # pylint: disable=E1101
-                parent_task_name,
-                args=[stash.get('parent_stream_id'), stash.get('parent_message_id')],
-                kwargs=payload,
-                pool="agents",
-                meta=meta,
-            )
+            with _inheriting_grant():   # #7916: the re-invoked parent gets a grant for the run's logins
+                task_id = self.task_node.start_task(  # pylint: disable=E1101
+                    parent_task_name,
+                    args=[stash.get('parent_stream_id'), stash.get('parent_message_id')],
+                    kwargs=payload,
+                    pool="agents",
+                    meta=meta,
+                )
             if task_id is None:
                 # start_task saturation is retryable. Put the consumed stash back and retain the
                 # epoch keys; deleting them here would permanently strand the parked parent.
@@ -1044,8 +1056,10 @@ class Method:  # pylint: disable=E1101,R0903,W0201
         """Stash a child's launch payload + linkage for HITL resume. The run token Main put on the dispatched payload is
         never stored (#7229): the resume is admitted again and gets one of its own."""
         from ..utils.internal_obo import TOKEN_KWARG  # pylint: disable=C0415
-        if isinstance(child_payload, dict) and TOKEN_KWARG in child_payload:
-            child_payload = {key: value for key, value in child_payload.items() if key != TOKEN_KWARG}
+        # The stored-login grant is a bearer secret too (#7916): never stored, the resume mints its own
+        unstored = (TOKEN_KWARG, "stored_login_grant")
+        if isinstance(child_payload, dict) and any(field in child_payload for field in unstored):
+            child_payload = {key: value for key, value in child_payload.items() if key not in unstored}
         key = f"parallel_child_launch:{child_thread_id}"
         try:
             client = self.get_redis_client()  # pylint: disable=E1101

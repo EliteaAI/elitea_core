@@ -191,14 +191,17 @@ def _mcp_endpoint_trusted(redis, login: dict, server_url: str, discover: Callabl
 
 def get_access_token(redis, config: dict, login: dict, refresh_fn: Callable, sleep: Callable = time.sleep,
                      save_fn: Optional[Callable] = None, discover_fn: Optional[Callable] = None,
-                     fresh: bool = False) -> Optional[str]:
-    """Cached access token for the stored login, refreshing it at most once per lifetime; None on a transient error.
-
-    `fresh` skips the cached token and refreshes, so a login revoked at the provider shows at once (#7859); it still
-    takes the lock, and a refresh another caller is doing serves it.
-    """
+                     fresh: bool = False, rejected_fp: Optional[str] = None) -> Optional[str]:
+    """Cached access token for the stored login, refreshed at most once per lifetime; None on a transient error.
+    `fresh` (#7859) skips the cache; `rejected_fp` (#7916) serves a cached token other than the rejected one."""
     suffix = f"{config['configuration_uuid']}:{_login_fingerprint(config, login)}"
     cache_key, lock_key = f"{CACHE_PREFIX}{suffix}", f"{LOCK_PREFIX}{suffix}"
+    if rejected_fp is not None:
+        from .stored_login_grant import token_fp  # pylint: disable=C0415
+        cached = redis.get(cache_key)
+        if cached and token_fp(cached) != rejected_fp:
+            return cached   # another run already refreshed past the rejected token
+        fresh = True
     stale = redis.get(cache_key) if fresh else None
     cached = None if fresh else redis.get(cache_key)
     if cached:
@@ -212,9 +215,9 @@ def get_access_token(redis, config: dict, login: dict, refresh_fn: Callable, sle
                 return cached
         return None
     try:
-        cached = None if fresh else redis.get(cache_key)
-        if cached:
-            return cached
+        cached = redis.get(cache_key)
+        if cached and (not fresh or cached != stale):
+            return cached   # refreshed by another caller between our check and the lock: never reuse its old token
         if login.get("mcp") and discover_fn and not _mcp_endpoint_trusted(redis, login, config.get("url"), discover_fn):
             # The secret and refresh token never go to an endpoint the server does not advertise (edited credential)
             log.warning("Saved MCP login %s: token endpoint not advertised by its server; not refreshed",
@@ -245,6 +248,8 @@ def get_access_token(redis, config: dict, login: dict, refresh_fn: Callable, sle
             redis.setex(f"{CACHE_PREFIX}{config['configuration_uuid']}:{rotated_fp}", ttl, token)
         return token
     except Exception as e:  # pylint: disable=W0703
+        if getattr(e, "passthrough", False):   # the caller's own refusal (#7916 rate limit), not a provider failure
+            raise
         error = getattr(e, "error", None)
         if error in EXPIRED_ERRORS or error in login.get("expired_errors", ()):
             _forget_tokens(redis, cache_key, config["configuration_uuid"])
@@ -309,11 +314,9 @@ def strip_mcp_login_secrets(tools: list) -> None:
 
 def inject_stored_oauth_tokens(payload: dict, redis, refresh_fn: Callable, load_fn: Callable,
                                save_fn: Optional[Callable] = None, discover_fn: Optional[Callable] = None,
-                               allowed_uuids: Optional[Set] = None) -> int:
-    """Add access tokens for stored logins to payload['mcp_tokens']; browser tokens always win.
-
-    `allowed_uuids`: under governance enforce, only credentials the credential-use decision allowed get a token.
-    """
+                               allowed_uuids: Optional[Set] = None, grant_scope: Optional[tuple] = None) -> int:
+    """Add stored-login access tokens to payload['mcp_tokens'] (browser tokens win); `allowed_uuids` limits them under
+    enforce, `grant_scope` (project_id, user_id) records them for the mid-run refresh grant (#7916)."""
     # Payload tool dicts can be client-supplied: only their uuid is used, the login comes from load_fn (DB)
     tokens = payload.setdefault("mcp_tokens", {})
     strip_mcp_login_secrets(collect_payload_tools(payload))
@@ -354,4 +357,7 @@ def inject_stored_oauth_tokens(payload: dict, redis, refresh_fn: Callable, load_
         elif token:
             tokens[token_key] = {"access_token": token}
             added += 1
+            if grant_scope is not None and not login.get("mcp"):
+                from .stored_login_grant import mark_grantable  # pylint: disable=C0415
+                mark_grantable(redis, payload, *grant_scope, configuration_uuid, credential_type)
     return added

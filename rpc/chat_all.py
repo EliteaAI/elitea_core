@@ -3234,13 +3234,15 @@ class RPC:
             except Exception as exc:  # pylint: disable=W0703
                 log.warning("[PARALLEL] child resume could not extend its run (%s)", type(exc).__name__)
         try:
-            task_id = self.task_node.start_task(
-                "indexer_agent",
-                args=[stream_id, message_id],
-                kwargs=child_payload,
-                pool="agents",
-                meta=child_meta,
-            )
+            from ..utils.stored_login_grant import inheriting  # pylint: disable=C0415
+            with inheriting():   # #7916: the resumed child gets a fresh grant for the run's logins
+                task_id = self.task_node.start_task(
+                    "indexer_agent",
+                    args=[stream_id, message_id],
+                    kwargs=child_payload,
+                    pool="agents",
+                    meta=child_meta,
+                )
         except Exception:
             self.parallel_dispatch_release_child_resume(
                 thread_id, resume_interrupt_ids,
