@@ -32,7 +32,10 @@ class Redis(FakeRedis):
 
     def set(self, key, value, *, nx=False, ex=None):
         with self._lock:
-            return super().set(key, value, nx=nx, ex=ex)
+            done = super().set(key, value, nx=nx, ex=ex)
+            if done:
+                self.ttl[key] = ex
+            return done
 
     def incr(self, key):
         with self._lock:
@@ -369,3 +372,25 @@ def test_cache_hits_do_not_use_the_rate_limit(mods):
     payload = dispatch(mods, tool, redis, store, Rotating(store))
     for _ in range(mods.grant.RATE_LIMIT * 2):
         assert ask(mods, redis, store, Rotating(store), payload, "an-older-token")["ok"]
+
+
+def test_the_fingerprint_matches_the_worker(mods):
+    """Review finding: the worker sends this value (indexer_worker stored_login_refresher.token_fp, same pin)."""
+    assert mods.grant.token_fp("known-token") == "49e2e40e591e6135"
+
+
+def test_the_rate_window_is_set_before_the_first_count(mods):
+    """Review finding: incr-then-expire could leave a counter without TTL and block the credential for the run."""
+    redis = Redis()
+    mods.grant.within_rate(redis, "run-1", "uuid-j")
+    key = "oauth:stored:rate:run-1:uuid-j"
+    assert redis.ttl[key] == mods.grant.RATE_WINDOW_SECONDS and int(redis.data[key]) == 1
+
+
+def test_inheriting_restores_the_outer_value(mods):
+    """Review finding: nested or concurrent use must not leave the flag on (or switch an outer one off)."""
+    with mods.grant.inheriting():
+        with mods.grant.inheriting():
+            pass
+        assert mods.grant._INHERITS.get() is True   # pylint: disable=W0212
+    assert mods.grant._INHERITS.get() is False   # pylint: disable=W0212

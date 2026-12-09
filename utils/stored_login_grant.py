@@ -3,7 +3,7 @@
 import hashlib
 import json
 import secrets
-import threading
+import contextvars
 from typing import Optional
 
 GRANT_PREFIX = "oauth:stored:grant:"
@@ -16,7 +16,7 @@ RATE_WINDOW_SECONDS = 60
 RATE_LIMIT = 10
 
 # Main-internal, out of band: a caller can never put these on a payload
-_INHERITS = threading.local()   # set only while Main dispatches a child or reconcile of a run
+_INHERITS = contextvars.ContextVar("stored_login_inherits", default=False)   # only inside Main's fan-out start_task
 
 
 def token_fp(token: Optional[str]) -> str:
@@ -68,10 +68,10 @@ class inheriting:  # pylint: disable=C0103,R0903
     """`with inheriting():` around Main's own start_task of a fan-out child or reconcile."""
 
     def __enter__(self):
-        _INHERITS.on = True
+        self._token = _INHERITS.set(True)  # pylint: disable=W0201
 
     def __exit__(self, *exc):
-        _INHERITS.on = False
+        _INHERITS.reset(self._token)   # restores the outer value, never a blanket False
 
 
 def _mint(redis, payload: dict, run_id: str, uuids: dict, project_id, user_id, context_ref) -> str:
@@ -95,7 +95,7 @@ def issue_grant(redis, payload: dict, run_id, context_ref=None) -> Optional[str]
             {"project_id": mark.get("project_id"), "user_id": mark.get("user_id")})})
         redis.expire(run_key, GRANT_TTL_SECONDS)
         return _mint(redis, payload, run_id, mark["uuids"], mark.get("project_id"), mark.get("user_id"), context_ref)
-    if getattr(_INHERITS, "on", False):
+    if _INHERITS.get():
         return _inherit(redis, payload, run_id, context_ref)
     return None
 
@@ -134,7 +134,5 @@ def check_grant(redis, run_id, secret, configuration_uuid) -> tuple:
 
 def within_rate(redis, run_id: str, configuration_uuid: str) -> bool:
     key = f"{RATE_PREFIX}{run_id}:{configuration_uuid}"
-    count = redis.incr(key)
-    if count == 1:
-        redis.expire(key, RATE_WINDOW_SECONDS)
-    return count <= RATE_LIMIT
+    redis.set(key, 0, nx=True, ex=RATE_WINDOW_SECONDS)   # the window is set before counting: never a counter without TTL
+    return redis.incr(key) <= RATE_LIMIT
