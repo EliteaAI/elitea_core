@@ -5,7 +5,8 @@ The selection lives in the shared ``eval_monitored_agent`` table; the scheduled 
 selection with each agent's latest item. Every decision is in :mod:`eval_monitoring_rules`.
 """
 
-from typing import List, Optional
+import time
+from typing import Dict, List, Optional, Tuple
 
 from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError
@@ -14,12 +15,10 @@ from pylon.core.tools import log  # pylint: disable=E0611,E0401
 
 from tools import db  # pylint: disable=E0401
 
-from ..models.all import Application, ApplicationVersion
 from ..models.enums.all import AgentTypes
 from ..models.eval_auto import EvalAutoItem, EvalAutoItemState, EvalMonitoredAgent
-from . import eval_auto_rules
 from . import eval_monitoring_rules as rules
-from .eval_auto_service import get_config, item_dict, monitored_dict, tagged_versions
+from .eval_auto_service import applications_with_default, get_config, item_dict, monitored_dict, tagged_versions
 from .eval_history_consent import has_history_consent
 
 
@@ -47,30 +46,18 @@ def _agents(project_id: int, application_ids: List[int], picks: Optional[List[di
     """``application_id -> {name, version_id, version_name, owner_id, is_pipeline}``: the version the
     next evaluation runs (the default one, or for an agent monitored by tag the newest tagged one).
 
-    Three queries whatever the number of agents: applications, their default-or-base versions, and
-    the tagged versions of the agents monitored by tag.
+    Three queries whatever the number of agents: applications, their default-or-base versions (shared
+    with the tick, ``applications_with_default``), and the tagged versions of the agents monitored by tag.
     """
     if not application_ids:
         return {}
-    ids = sorted(set(application_ids))
     with db.get_session(project_id) as session:
-        applications = session.query(Application.id, Application.name, Application.meta).filter(
-            Application.id.in_(ids)).all()
-        default_ids = {(row.meta or {}).get('default_version_id') for row in applications} - {None}
-        by_application = {}
-        for version in session.query(
-                ApplicationVersion.id, ApplicationVersion.application_id, ApplicationVersion.name,
-                ApplicationVersion.author_id, ApplicationVersion.agent_type,
-        ).filter(ApplicationVersion.application_id.in_(ids),
-                 (ApplicationVersion.id.in_(sorted(default_ids))) | (ApplicationVersion.name == 'base')):
-            by_application.setdefault(version.application_id, []).append(version._asdict())
+        pairs = applications_with_default(session, application_ids)
         tag_picks = {p['application_id']: p['version_tag'] for p in picks or []
                      if p.get('version_policy') == rules.POLICY_TAG}
         tagged = tagged_versions(session, list(tag_picks))
     agents = {}
-    for application in applications:
-        version = eval_auto_rules.pick_default_version(
-            (application.meta or {}).get('default_version_id'), by_application.get(application.id, []))
+    for application, version in pairs:
         if application.id in tag_picks:
             newest, _ids = rules.pick_tagged_versions(tagged.get(application.id, []), tag_picks[application.id])
             # A pipeline is never monitored, so the default version still tells whether this is one.
@@ -255,18 +242,34 @@ def _active(session, project_id: int, application_ids: List[int]) -> dict:
         EvalAutoItem.state.in_((EvalAutoItemState.pending, EvalAutoItemState.running)))}
 
 
-def _owner_names(user_ids: List[Optional[int]]) -> dict:
-    """``user_id -> display name`` in one auth call; empty when auth is unreachable (ids are shown)."""
+# The page polls while agents run, and a name hardly ever changes: keep each one a few minutes
+# instead of asking auth on every refresh. Per process, so a restart starts empty.
+OWNER_NAME_TTL_SECONDS = 300
+_OWNER_NAMES: Dict[int, Tuple[float, Optional[str]]] = {}
+
+
+def _owner_names(user_ids: List[Optional[int]], now: Optional[float] = None) -> dict:
+    """``user_id -> display name``, one auth call for the names not cached; empty for those auth
+    could not give (the ids are shown instead), and those are asked again next time."""
+    now = time.monotonic() if now is None else now
     ids = sorted({uid for uid in user_ids if uid})
-    if not ids:
-        return {}
+    names = {uid: _OWNER_NAMES[uid][1] for uid in ids
+             if uid in _OWNER_NAMES and now - _OWNER_NAMES[uid][0] < OWNER_NAME_TTL_SECONDS}
+    missing = [uid for uid in ids if uid not in names]
+    if not missing:
+        return names
     from .authors import get_authors_data  # pylint: disable=C0415 -- late: auth is not loaded in tests
     try:
-        users = get_authors_data(ids)
+        users = get_authors_data(missing)
     except Exception:  # pylint: disable=broad-except
         log.exception('monitoring view: owner names could not be read')
-        return {}
-    return {user['id']: user.get('name') or user.get('email') for user in users if user.get('id')}
+        return names
+    for user in users:
+        if user.get('id'):
+            name = user.get('name') or user.get('email')
+            _OWNER_NAMES[user['id']] = (now, name)
+            names[user['id']] = name
+    return names
 
 
 def monitoring_view(project_id: int, search: Optional[str] = None, status: Optional[str] = None,

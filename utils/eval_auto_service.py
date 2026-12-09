@@ -383,9 +383,9 @@ def _only_agents(application_ids: Optional[List[int]]) -> list:
     return [] if application_ids is None else [EvalAutoItem.application_id.in_(sorted(set(application_ids)))]
 
 
-def _default_versions(session, application_ids: Optional[List[int]] = None) -> List[tuple]:
-    """``(application, version)`` for each agent (or the named ones), loading only the versions that
-    can be default."""
+def applications_with_default(session, application_ids: Optional[List[int]] = None) -> List[tuple]:
+    """``(application, version or None)`` for each agent (or the named ones), loading only the
+    versions that can be default. Two queries whatever the number of agents."""
     query = session.query(Application.id, Application.name, Application.meta)
     if application_ids is not None:
         query = query.filter(Application.id.in_(sorted(set(application_ids))))
@@ -399,13 +399,15 @@ def _default_versions(session, application_ids: Optional[List[int]] = None) -> L
              *([] if application_ids is None else
                [ApplicationVersion.application_id.in_(sorted(set(application_ids)))])):
         by_application.setdefault(version.application_id, []).append(version._asdict())
-    pairs = []
-    for application in applications:
-        version = rules.pick_default_version((application.meta or {}).get('default_version_id'),
-                                             by_application.get(application.id, []))
-        if version is not None:
-            pairs.append((application, version))
-    return pairs
+    return [(application, rules.pick_default_version((application.meta or {}).get('default_version_id'),
+                                                     by_application.get(application.id, [])))
+            for application in applications]
+
+
+def _default_versions(session, application_ids: Optional[List[int]] = None) -> List[tuple]:
+    """``(application, version)`` for each agent (or the named ones) that has a default version."""
+    return [(application, version) for application, version in applications_with_default(session, application_ids)
+            if version is not None]
 
 
 def _candidates(project_id: int, last: dict, attempts: dict, now: datetime, settings: dict) -> List[dict]:

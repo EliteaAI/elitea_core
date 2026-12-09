@@ -166,7 +166,11 @@ def test_a_run_the_pool_never_started_is_settled():
 def test_only_the_versions_that_can_be_default_are_loaded():
     source = (PLUGIN_ROOT / "utils" / "eval_auto_service.py").read_text()
     assert "selectinload" not in source
-    assert "ApplicationVersion.name == 'base'" in _service_function("_default_versions")
+    assert "ApplicationVersion.name == 'base'" in _service_function("applications_with_default")
+    assert "applications_with_default(session, application_ids)" in _service_function("_default_versions")
+    # The Monitoring view reads the same query rather than a copy of it
+    assert "applications_with_default(session, application_ids)" in (
+        PLUGIN_ROOT / "utils" / "eval_monitoring_service.py").read_text()
 
 
 def test_the_back_off_reads_not_evaluated_attempts():
@@ -538,3 +542,53 @@ def test_run_now_can_evaluate_one_given_version_live():
     assert "history_version_ids" in _service_function("_default_version")
     # A forked version has its own limits (per version, and per agent per day), not the repeat cooldown
     assert "monitoring_rules.version_run_wait(manual, candidates[0]['application_id'], version_id, now)" in run_now
+
+
+def _owner_names_with(fake_authors):
+    """``_owner_names`` and its cache, compiled on their own, with ``get_authors_data`` replaced."""
+    import time as time_module
+    import types
+    tree = ast.parse((PLUGIN_ROOT / "utils" / "eval_monitoring_service.py").read_text())
+    wanted = {"OWNER_NAME_TTL_SECONDS", "_OWNER_NAMES", "_owner_names"}
+    body = [node for node in tree.body
+            if (isinstance(node, ast.FunctionDef) and node.name in wanted)
+            or (isinstance(node, (ast.Assign, ast.AnnAssign))
+                and {getattr(t, "id", None) for t in ([node.target] if isinstance(node, ast.AnnAssign) else node.targets)} & wanted)]
+    source = ast.unparse(ast.Module(body=body, type_ignores=[]))
+    source = source.replace("from .authors import get_authors_data", "get_authors_data = FAKE")
+    import typing
+    namespace = {"time": time_module, "log": types.SimpleNamespace(exception=lambda *a, **k: None), "FAKE": fake_authors,
+                 "Dict": typing.Dict, "Tuple": typing.Tuple, "List": typing.List, "Optional": typing.Optional}
+    exec(compile(source, "eval_monitoring_service", "exec"), namespace)  # noqa: S102 -- test-only, our own file
+    return namespace
+
+
+def test_owner_names_are_cached_between_polls_and_refreshed_after_the_ttl():
+    calls = []
+
+    def fake(ids):
+        calls.append(list(ids))
+        return [{"id": uid, "name": f"user {uid}"} for uid in ids]
+
+    ns = _owner_names_with(fake)
+    assert ns["_owner_names"]([3, 4, None, 3], now=100.0) == {3: "user 3", 4: "user 4"}
+    assert ns["_owner_names"]([3, 4], now=200.0) == {3: "user 3", 4: "user 4"}
+    # Only the new id is asked for while the others are fresh
+    ns["_owner_names"]([3, 5], now=250.0)
+    assert calls == [[3, 4], [5]]
+    ns["_owner_names"]([3], now=100.0 + ns["OWNER_NAME_TTL_SECONDS"] + 1)
+    assert calls[-1] == [3]
+
+
+def test_owner_names_fall_back_to_the_cached_ones_when_auth_is_down():
+    state = {"up": True}
+
+    def fake(ids):
+        if not state["up"]:
+            raise RuntimeError("auth down")
+        return [{"id": uid, "name": f"user {uid}"} for uid in ids]
+
+    ns = _owner_names_with(fake)
+    ns["_owner_names"]([3], now=0.0)
+    state["up"] = False
+    assert ns["_owner_names"]([3, 9], now=10.0) == {3: "user 3"}
