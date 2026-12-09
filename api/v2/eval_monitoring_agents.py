@@ -5,10 +5,12 @@ personal project).
 """
 
 from flask import request
+from pydantic import ValidationError
 from pylon.core.tools import log  # pylint: disable=E0611,E0401
 
 from tools import api_tools, config as c, auth, register_openapi
 
+from ...models.pd.eval_monitoring import MonitoredAgentPick, MonitoredAgentsAdd
 from ...utils.constants import PROMPT_LIB_MODE
 from ...utils.eval_monitoring_service import (
     MonitoringError, add_agents, agent_tags, list_selection, remove_agent, update_agent,
@@ -28,6 +30,16 @@ _AGENT_PATH = _PATH + [{"name": "application_id", "in": "path", "schema": {"type
 
 def _failed(exc: MonitoringError):
     return {"error": str(exc)}, exc.status
+
+
+def _invalid(exc: ValidationError):
+    return exc.errors(include_url=False, include_context=False, include_input=False), 400
+
+
+def _picks(model) -> list:
+    """The validated picks as the service takes them: unset settings left out, not sent as None."""
+    return [{**pick.model_dump(exclude={'settings'}), 'settings': pick.settings.model_dump(exclude_none=True)}
+            for pick in model]
 
 
 class PromptLibAPI(api_tools.APIModeHandler):
@@ -57,12 +69,17 @@ class PromptLibAPI(api_tools.APIModeHandler):
     @api_tools.endpoint_metrics
     @require_project_settings_admin
     def post(self, project_id: int, **kwargs):
-        payload = request.json if request.is_json else None
+        payload = request.get_json(silent=True)
         if not isinstance(payload, dict):
             return {"error": "the body must be a JSON object"}, 400
-        entries = payload.get("agents") if isinstance(payload.get("agents"), list) else [payload]
         try:
-            return add_agents(project_id, entries, user_id=auth.current_user().get("id")), 200
+            body = MonitoredAgentsAdd.model_validate(payload if "agents" in payload else {"agents": [payload]})
+        except ValidationError as exc:
+            return _invalid(exc)
+        if any(pick.application_id is None for pick in body.agents):
+            return {"error": "application_id is required for each agent"}, 400
+        try:
+            return add_agents(project_id, _picks(body.agents), user_id=auth.current_user().get("id")), 200
         except MonitoringError as exc:
             return _failed(exc)
 
@@ -78,11 +95,15 @@ class PromptLibAPI(api_tools.APIModeHandler):
     def put(self, project_id: int, application_id: int = None, **kwargs):
         if application_id is None:
             return {"error": "application_id is required"}, 400
-        payload = request.json if request.is_json else None
+        payload = request.get_json(silent=True)
         if not isinstance(payload, dict):
             return {"error": "the body must be a JSON object"}, 400
         try:
-            return update_agent(project_id, application_id, payload), 200
+            pick = MonitoredAgentPick.model_validate(payload)
+        except ValidationError as exc:
+            return _invalid(exc)
+        try:
+            return update_agent(project_id, application_id, _picks([pick])[0]), 200
         except MonitoringError as exc:
             return _failed(exc)
 

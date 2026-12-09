@@ -139,12 +139,13 @@ def test_run_now_cooldown(rules):
 # --- the view ----------------------------------------------------------------
 
 def test_the_trend_uses_scored_items_only(rules):
-    points = [{'headline_score': 80.0, 'status': 'passed'},
-              {'headline_score': None, 'status': 'not_evaluated'},
-              {'headline_score': 72.5, 'status': 'warning'},
-              {'headline_score': 60.0, 'status': 'failed'}]
-    assert rules.trend(points) == {'points': [60.0, 72.5, 80.0], 'delta': 7.5}
-    assert rules.trend(points[:1]) == {'points': [80.0], 'delta': None}
+    points = [{'headline_score': 80.0, 'status': 'passed', 'mode': 'history'},
+              {'headline_score': None, 'status': 'not_evaluated', 'mode': 'history'},
+              {'headline_score': 72.5, 'status': 'warning', 'mode': 'history'},
+              {'headline_score': 60.0, 'status': 'failed', 'mode': 'history'}]
+    assert rules.trend(points) == {'points': [60.0, 72.5, 80.0], 'modes': ['history'] * 3,
+                                   'delta': 7.5, 'delta_mode': 'history'}
+    assert rules.trend(points[:1]) == {'points': [80.0], 'modes': ['history'], 'delta': None, 'delta_mode': None}
     many = [{'headline_score': float(i), 'status': 'passed'} for i in range(20)]
     assert len(rules.trend(many)['points']) == rules.TREND_POINTS
 
@@ -166,7 +167,7 @@ def test_rows_show_never_run_agents_and_skip_deleted_ones(rules):
     quiet, traffic = rows
     assert traffic['status'] == 'passed' and traffic['eval_run_id'] == 58 and traffic['trend']['delta'] == 11.0
     assert quiet['status'] == 'not_evaluated' and quiet['reason_code'] == rules.NEVER_RUN
-    assert quiet['mode'] == 'live' and quiet['configured_mode'] == 'live' and quiet['state'] == 'pending' and quiet['trend'] == {'points': [], 'delta': None}
+    assert quiet['mode'] == 'live' and quiet['configured_mode'] == 'live' and quiet['state'] == 'pending' and quiet['trend'] == {'points': [], 'modes': [], 'delta': None, 'delta_mode': None}
     assert quiet['version_name'] == 'v2' and quiet['owner_id'] == 2 and quiet['evaluated_version_id'] is None
     assert traffic['version_id'] == 50 and traffic['evaluated_version_id'] == 50
 
@@ -195,3 +196,54 @@ def test_filters(rules):
     rows.append({'application_id': 9, 'agent_name': 'H-New', 'status': 'not_evaluated', 'reason_code': 'NEVER_RUN',
                  'mode': None, 'configured_mode': 'hybrid'})
     assert ids(mode='hybrid') == [9]
+
+
+def test_the_delta_compares_results_of_the_same_mode_only(rules):
+    # A fork scored live (90.5) next to the default scored from history (95.07): no delta between them
+    points = [{'headline_score': 90.5, 'status': 'passed', 'mode': 'live'},
+              {'headline_score': 95.07, 'status': 'passed', 'mode': 'history'},
+              {'headline_score': 94.0, 'status': 'passed', 'mode': 'history'}]
+    assert rules.trend(points)['delta'] is None and rules.trend(points)['delta_mode'] is None
+    points.append({'headline_score': 88.0, 'status': 'passed', 'mode': 'live'})
+    assert rules.trend(points)['delta'] == 2.5 and rules.trend(points)['delta_mode'] == 'live'
+    assert rules.trend(points)['modes'] == ['live', 'history', 'history', 'live']
+
+
+def _manual(app_id, minutes_ago, now, version_id=1, why='manual'):
+    return {'application_id': app_id, 'application_version_id': version_id,
+            'created_at': now - timedelta(minutes=minutes_ago), 'why': why}
+
+
+def test_run_now_waits_per_project_and_per_agent(rules):
+    now = datetime(2026, 12, 9, 12, 0)
+    manual = [_manual(5, 0.5, now), _manual(6, 3, now)]
+    assert rules.project_run_now_wait(manual, now) == 30
+    assert rules.project_run_now_wait([_manual(6, 3, now)], now) == 0
+    assert rules.agent_run_now_wait(manual, 6, now) == 120
+    assert rules.agent_run_now_wait(manual, 7, now) == 0
+    # A version run counts against neither
+    assert rules.project_run_now_wait([_manual(5, 0.1, now, why='version')], now) == 0
+
+
+def test_version_runs_have_a_per_version_cooldown_and_a_daily_cap(rules):
+    now = datetime(2026, 12, 9, 12, 0)
+    assert rules.version_run_wait([], 5, 31, now) == (0, None)
+    assert rules.version_run_wait([_manual(5, 2, now, 31, 'version')], 5, 31, now) == (180, 'cooldown')
+    # Another version of the same agent is not held back by it
+    assert rules.version_run_wait([_manual(5, 2, now, 31, 'version')], 5, 32, now) == (0, None)
+    day = [_manual(5, 60 * (i + 1), now, 100 + i, 'version') for i in range(rules.VERSION_RUNS_PER_DAY)]
+    wait, reason = rules.version_run_wait(day, 5, 999, now)
+    assert reason == 'daily_limit' and 0 < wait <= 14 * 3600
+
+
+def test_a_join_that_adds_nothing_names_its_reason(rules):
+    assert rules.join_refusal(2, 2, 0) == 'already_in_job'
+    assert rules.join_refusal(3, 1, 2) == 'job_full'
+    assert rules.join_refusal(0, 0, 0) == 'nothing_due'
+
+
+def test_the_deny_list_keeps_a_project_out_but_the_allow_list_does_not(rules):
+    assert rules.project_may_monitor(4, {'project_scope_mode': 'deny', 'project_ids': [4]}) is False
+    assert rules.project_may_monitor(4, {'project_scope_mode': 'deny', 'project_ids': [2]}) is True
+    assert rules.project_may_monitor(4, {'project_scope_mode': 'allow', 'project_ids': [2]}) is True
+    assert rules.project_may_monitor(4, {'project_scope_mode': 'all'}) is True

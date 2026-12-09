@@ -49,6 +49,14 @@ MAX_TAG_LENGTH = 128
 
 TREND_POINTS = 8
 RUN_NOW_COOLDOWN = timedelta(minutes=5)
+# The whole project's Run now: one request per minute, however the agents are split across calls
+PROJECT_RUN_NOW_COOLDOWN = timedelta(minutes=1)
+# A version run (the version Analyze with AI just forked): per version, and a cap per agent per day
+VERSION_RUN_COOLDOWN = timedelta(minutes=5)
+VERSION_RUNS_PER_DAY = 10
+# How far back the Run now limits look
+RUN_NOW_WINDOW = timedelta(days=1)
+WHY_VERSION = 'version'
 
 
 # ----------------------------------------------------------------------------
@@ -189,11 +197,63 @@ def joinable(candidates: List[dict], in_job: Iterable[Tuple[int, int]]) -> List[
 
 def cooldown_left(last_manual_at: Optional[datetime], now: datetime,
                   cooldown: timedelta = RUN_NOW_COOLDOWN) -> int:
-    """Seconds until a project's next Run now is allowed; 0 when it is."""
+    """Seconds until the next Run now is allowed after one at ``last_manual_at``; 0 when it is."""
     if last_manual_at is None:
         return 0
     left = (last_manual_at + cooldown) - now
     return max(int(left.total_seconds() + 0.999), 0)
+
+
+def _newest(items: Iterable[dict]) -> Optional[datetime]:
+    return max((item['created_at'] for item in items), default=None)
+
+
+def project_run_now_wait(manual: List[dict], now: datetime) -> int:
+    """Seconds until the project's next Run now. ``manual``: its recent manual monitoring items
+    (``{'application_id', 'application_version_id', 'created_at', 'why'}``)."""
+    return cooldown_left(_newest(i for i in manual if i.get('why') != WHY_VERSION), now, PROJECT_RUN_NOW_COOLDOWN)
+
+
+def agent_run_now_wait(manual: List[dict], application_id: int, now: datetime) -> int:
+    """Seconds until the agent's next Run now; a version run does not count against it."""
+    return cooldown_left(_newest(i for i in manual if i['application_id'] == application_id
+                                 and i.get('why') != WHY_VERSION), now)
+
+
+def version_run_wait(manual: List[dict], application_id: int, version_id: int, now: datetime) -> Tuple[int, Optional[str]]:
+    """``(seconds, reason)`` until ``version_id`` of the agent may be run; ``(0, None)`` when it may.
+
+    A version is run again after ``VERSION_RUN_COOLDOWN`` at the earliest, and an agent gets at most
+    ``VERSION_RUNS_PER_DAY`` version runs a day: each one is a paid live run on its author's budget.
+    """
+    runs = [i for i in manual if i['application_id'] == application_id and i.get('why') == WHY_VERSION
+            and i['created_at'] >= now - RUN_NOW_WINDOW]
+    if len(runs) >= VERSION_RUNS_PER_DAY:
+        oldest = min(i['created_at'] for i in runs)
+        return cooldown_left(oldest, now, RUN_NOW_WINDOW), 'daily_limit'
+    wait = cooldown_left(_newest(i for i in runs if i['application_version_id'] == version_id), now,
+                         VERSION_RUN_COOLDOWN)
+    return (wait, 'cooldown') if wait else (0, None)
+
+
+def join_refusal(candidates: int, already: int, deferred: int) -> str:
+    """Why a join added nothing: every agent was held, the job was full, or nothing was due."""
+    if candidates and already == candidates:
+        return 'already_in_job'
+    if deferred:
+        return 'job_full'
+    return 'nothing_due' if not candidates else 'already_in_job'
+
+
+def project_may_monitor(project_id: int, settings: dict) -> bool:
+    """Whether the Super Admin lets this project's picks be evaluated.
+
+    A pick is the project's own opt-in, so an allow list (which only says what the environment job
+    covers) does not exclude it; a deny list does, since it names projects kept out on purpose.
+    """
+    if settings.get('project_scope_mode') == 'deny':
+        return project_id not in set(settings.get('project_ids') or [])
+    return True
 
 
 # ----------------------------------------------------------------------------
@@ -201,15 +261,26 @@ def cooldown_left(last_manual_at: Optional[datetime], now: datetime,
 # ----------------------------------------------------------------------------
 
 def trend(points: List[dict]) -> dict:
-    """``{points, delta}`` from an agent's items, newest first (``{'headline_score', 'status'}``).
+    """``{points, modes, delta, delta_mode}`` from an agent's items, newest first
+    (``{'headline_score', 'status', 'mode'}``).
 
-    Only scored items count; ``delta`` is the newest score minus the one before it.
+    Only scored items count. ``delta`` is the newest score minus the latest earlier score of the
+    same mode: a live run and a history score measure different things (the agent's answers to the
+    dataset, against its answers to real users), so putting one against the other says nothing
+    about a change. None when there is no earlier score of that mode.
     """
-    scores = [p['headline_score'] for p in points
+    scored = [p for p in points
               if p.get('status') in (PASSED, WARNING, FAILED) and p.get('headline_score') is not None]
-    scores = scores[:TREND_POINTS]
-    delta = round(scores[0] - scores[1], 1) if len(scores) >= 2 else None
-    return {'points': list(reversed(scores)), 'delta': delta}
+    scored = scored[:TREND_POINTS]
+    delta = delta_mode = None
+    if scored:
+        newest = scored[0]
+        previous = next((p for p in scored[1:] if p.get('mode') == newest.get('mode')), None)
+        if previous is not None:
+            delta = round(newest['headline_score'] - previous['headline_score'], 1)
+            delta_mode = newest.get('mode')
+    return {'points': [p['headline_score'] for p in reversed(scored)],
+            'modes': [p.get('mode') for p in reversed(scored)], 'delta': delta, 'delta_mode': delta_mode}
 
 
 def build_rows(selection: List[dict], agents: Dict[int, dict], latest: Dict[int, dict],
@@ -256,7 +327,7 @@ def build_rows(selection: List[dict], agents: Dict[int, dict], latest: Dict[int,
             'eval_run_id': last.get('eval_run_id'),
             'item_id': last.get('id'),
             'state': (active.get(app_id) or {}).get('state'),
-            'trend': trends.get(app_id) or {'points': [], 'delta': None},
+            'trend': trends.get(app_id) or {'points': [], 'modes': [], 'delta': None, 'delta_mode': None},
         }
         rows.append(row)
     return sorted(rows, key=lambda r: ((r['agent_name'] or '').lower(), r['application_id']))

@@ -24,6 +24,10 @@ MAX_TURNS_PER_DIMENSION = 3
 MAX_TEXT_CHARS = 1200
 MAX_JUDGE_CHARS = 600
 TRUNCATED = ' […]'
+# The fence each turn is written in: everything between is quoted data, never instructions
+TURN_OPEN = '<<<TURN'
+TURN_CLOSE = '<<<END TURN>>>'
+NOT_RECORDED = '(not recorded)'
 
 IMPACTS = ('high', 'medium', 'low')
 
@@ -102,6 +106,9 @@ def weak_results(run: dict, mask=lambda text: text) -> List[dict]:
             continue
         case = cases.get(row.get('dataset_case_id')) or {}
         source = case.get('source') or {}
+        evidence = row.get('evidence') or {}
+        # A history case carries the chat's answer; a live case's answer is on the result only
+        output = case.get('output') if case.get('output') is not None else evidence.get('output')
         weak.append({
             'run_id': run.get('run_id'),
             'case_id': row.get('dataset_case_id'),
@@ -111,7 +118,8 @@ def weak_results(run: dict, mask=lambda text: text) -> List[dict]:
             'target_missed': bool(missed),
             # Masked before it is cut: a secret cut at the limit may no longer match its pattern
             'input': _truncate(mask(case.get('input')), MAX_TEXT_CHARS),
-            'output': _truncate(mask(case.get('output')), MAX_TEXT_CHARS),
+            'output': _truncate(mask(output), MAX_TEXT_CHARS),
+            'output_recorded': output is not None,
             'expected_output': _truncate(mask(case.get('expected_output')), MAX_TEXT_CHARS),
             'judge': _truncate(mask(_judge_raw(row)), MAX_JUDGE_CHARS),
             'conversation_id': source.get('conversation_id'),
@@ -198,20 +206,36 @@ def has_problems(aggr: dict) -> bool:
 # Rendering
 # ----------------------------------------------------------------------------
 
+def _quoted(text) -> str:
+    """Text quoted inside a turn fence, with anything that could close the fence defused."""
+    return str(text).replace('<<<', '‹‹‹').replace('>>>', '›››')
+
+
+def _answer(turn: dict) -> str:
+    if not turn.get('output_recorded', True):
+        return NOT_RECORDED
+    return _quoted(turn.get('output')) if turn.get('output') else '(empty answer)'
+
+
 def render_turn(turn: dict) -> str:
-    """One weak turn, with the id pair the model must cite it by."""
+    """One weak turn, fenced, with the id pair the model must cite it by.
+
+    The fence and the prompt tell the model that the text inside is quoted data: a user message
+    asking for an instruction change is evidence about the user, not a request to follow.
+    """
     where = 'a real chat turn' if turn.get('from_chat') else 'a dataset case'
     lines = [
-        f"turn (run {turn['run_id']}, case {turn['case_id']}) · {where} · {turn['dimension']} "
+        f"{TURN_OPEN} run={turn['run_id']} case={turn['case_id']}>>> {where} · {turn['dimension']} "
         f"(dimension #{turn['dimension_id']}) scored {turn['score']:.0f}/100"
         + (' · missed its target' if turn.get('target_missed') else ''),
-        f"    user:   {turn.get('input') or '(empty)'}",
-        f"    agent:  {turn.get('output') or '(empty)'}",
+        f"    user:   {_quoted(turn.get('input')) if turn.get('input') else '(empty)'}",
+        f"    agent:  {_answer(turn)}",
     ]
     if turn.get('expected_output'):
-        lines.append(f"    expected: {turn['expected_output']}")
+        lines.append(f"    expected: {_quoted(turn['expected_output'])}")
     if turn.get('judge'):
-        lines.append(f"    judge:  {turn['judge']}")
+        lines.append(f"    judge:  {_quoted(turn['judge'])}")
+    lines.append(TURN_CLOSE)
     return '\n'.join(lines)
 
 
@@ -252,11 +276,11 @@ def render_coverage(coverage: dict) -> str:
 # Grounding
 # ----------------------------------------------------------------------------
 
-def known_turns(runs: Iterable[dict]) -> set:
-    """Every (run_id, case_id) the analysed runs hold: a real case the brief did not sample is
-    still a valid citation."""
-    return {(run.get('run_id'), case.get('id'))
-            for run in runs for case in (run.get('snapshot') or {}).get('cases') or []}
+def known_turns(turns: Iterable[dict]) -> set:
+    """The (run_id, case_id) of the turns the model was shown: the only valid citations. A case of
+    the same runs that was not in the prompt is not evidence the model saw, so citing it (a guessed
+    id) must not make an item look grounded."""
+    return {(turn.get('run_id'), turn.get('case_id')) for turn in turns}
 
 
 def _is_id(value) -> bool:

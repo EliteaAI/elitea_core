@@ -89,6 +89,9 @@ DEFAULT_SETTINGS = {
     'history_reevaluate_after_days': 7,
     # How many agents a project admin may pick for monitoring.
     'max_monitored_agents_per_project': 25,
+    # The Super Admin's stop for every monitoring path (schedules, Run now, version runs, Analyze
+    # with AI); project admins' picks are kept while it is off.
+    'monitoring_enabled': True,
 }
 
 # (minimum, maximum) of each numeric setting; a stored value outside it is clamped.

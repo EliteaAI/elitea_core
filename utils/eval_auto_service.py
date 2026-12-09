@@ -17,7 +17,7 @@ from pylon.core.tools import log  # pylint: disable=E0611,E0401
 from sqlalchemy import case, func, or_, text
 from sqlalchemy.orm import object_session
 
-from tools import context, db  # pylint: disable=E0401
+from tools import context, db, this  # pylint: disable=E0401
 
 from ..models.all import Application, ApplicationVersion, ApplicationVersionTagAssociation, Tag
 from ..models.enums.all import AgentTypes
@@ -50,6 +50,7 @@ from .evaluation_trajectory_checks import builtin_key, registry_seed
 from .maintenance_gate import is_maintenance_active
 from .schedule_prerun import ACCESS_CHECK_UNAVAILABLE, AUTH_TIMEOUT, OWNER_LOST_ACCESS, check_owner_access
 from .schedule_risk import scan_schedule
+from .scheduler_bindings import build_scheduler_sync_plan
 
 HEALTH_CHECK_NAME = 'Platform health check'
 # Set once an admin edits the probes: the boot seed then leaves them as the admin left them.
@@ -61,7 +62,7 @@ MAX_STARTERS = 3
 # job always ends.
 MAX_ATTEMPTS = 5
 # Set on a hybrid item with no consent or traffic: it is queued again for a live slot.
-LIVE_FALLBACK_KEY = 'live_fallback'
+LIVE_FALLBACK_KEY = 'live_fallback'  # the same key as monitoring_rules.LIVE_FALLBACK_KEY, which reads it
 # A claimed item with no run after this long lost its drain (a restart, a failed commit); it is
 # queued again so it neither holds a slot nor keeps its job open forever.
 STALE_CLAIM = timedelta(minutes=15)
@@ -342,7 +343,7 @@ def _open_job(session) -> Optional[EvalAutoJob]:
     return session.query(EvalAutoJob).filter(EvalAutoJob.finished_at.is_(None)).first()
 
 
-def _last_scored(session, project_id: int) -> dict:
+def _last_scored(session, project_id: int, application_ids: Optional[List[int]] = None) -> dict:
     """``application_id -> {application_version_id, finished_at}`` of each agent's latest verdict.
 
     Not Evaluated items are left out: they never count as a result to carry forward.
@@ -353,13 +354,14 @@ def _last_scored(session, project_id: int) -> dict:
         EvalAutoItem.project_id == project_id,
         EvalAutoItem.state == EvalAutoItemState.done,
         EvalAutoItem.status.in_((rules.PASSED, rules.WARNING, rules.FAILED)),
+        *_only_agents(application_ids),
     ).distinct(EvalAutoItem.application_id).order_by(
         EvalAutoItem.application_id, EvalAutoItem.finished_at.desc()).all()
     return {row.application_id: {'application_version_id': row.application_version_id,
                                  'finished_at': row.finished_at} for row in rows}
 
 
-def _last_attempt(session, project_id: int) -> dict:
+def _last_attempt(session, project_id: int, application_ids: Optional[List[int]] = None) -> dict:
     """``application_id -> {application_version_id, finished_at, status, reason_code, mode}`` of
     each agent's latest finished item, Not Evaluated included: what the back-off is decided on."""
     rows = session.query(
@@ -368,6 +370,7 @@ def _last_attempt(session, project_id: int) -> dict:
     ).filter(
         EvalAutoItem.project_id == project_id,
         EvalAutoItem.state == EvalAutoItemState.done,
+        *_only_agents(application_ids),
     ).distinct(EvalAutoItem.application_id).order_by(
         EvalAutoItem.application_id, EvalAutoItem.finished_at.desc()).all()
     return {row.application_id: {'application_version_id': row.application_version_id,
@@ -375,15 +378,26 @@ def _last_attempt(session, project_id: int) -> dict:
                                  'reason_code': row.reason_code, 'mode': row.mode} for row in rows}
 
 
-def _default_versions(session) -> List[tuple]:
-    """``(application, version)`` for each agent, loading only the versions that can be default."""
-    applications = session.query(Application.id, Application.name, Application.meta).all()
+def _only_agents(application_ids: Optional[List[int]]) -> list:
+    """An ``EvalAutoItem`` filter on the named agents; none when every agent is wanted."""
+    return [] if application_ids is None else [EvalAutoItem.application_id.in_(sorted(set(application_ids)))]
+
+
+def _default_versions(session, application_ids: Optional[List[int]] = None) -> List[tuple]:
+    """``(application, version)`` for each agent (or the named ones), loading only the versions that
+    can be default."""
+    query = session.query(Application.id, Application.name, Application.meta)
+    if application_ids is not None:
+        query = query.filter(Application.id.in_(sorted(set(application_ids))))
+    applications = query.all()
     default_ids = {(row.meta or {}).get('default_version_id') for row in applications} - {None}
     by_application = {}
     for version in session.query(
             ApplicationVersion.id, ApplicationVersion.application_id, ApplicationVersion.name,
             ApplicationVersion.author_id, ApplicationVersion.agent_type,
-    ).filter(or_(ApplicationVersion.id.in_(sorted(default_ids)), ApplicationVersion.name == 'base')):
+    ).filter(or_(ApplicationVersion.id.in_(sorted(default_ids)), ApplicationVersion.name == 'base'),
+             *([] if application_ids is None else
+               [ApplicationVersion.application_id.in_(sorted(set(application_ids)))])):
         by_application.setdefault(version.application_id, []).append(version._asdict())
     pairs = []
     for application in applications:
@@ -464,7 +478,8 @@ def _monitored_candidates(project_id: int, picks: List[dict], last: dict, attemp
     """The project's monitored agents with whether each is due. ``force`` (Run now) queues them all."""
     due = []
     with db.get_session(project_id) as session:
-        defaults = {application.id: (application, version) for application, version in _default_versions(session)}
+        defaults = {application.id: (application, version) for application, version in
+                    _default_versions(session, [p['application_id'] for p in picks])}
         tagged = tagged_versions(session, [p['application_id'] for p in picks
                                             if p['version_policy'] == monitoring_rules.POLICY_TAG])
         for pick in picks:
@@ -500,37 +515,42 @@ def _monitored_candidates(project_id: int, picks: List[dict], last: dict, attemp
     return due
 
 
-def _monitored_picks(project_id: Optional[int] = None) -> dict:
-    """``project_id -> [pick]`` of the monitoring selection, as plain dicts."""
+def _monitored_picks(project_id: Optional[int] = None, application_ids: Optional[List[int]] = None) -> dict:
+    """``project_id -> [pick]`` of the monitoring selection (or the named agents of it), as plain dicts."""
     with db.with_project_schema_session(None) as session:
         query = session.query(EvalMonitoredAgent)
         if project_id is not None:
             query = query.filter(EvalMonitoredAgent.project_id == project_id)
+        if application_ids is not None:
+            query = query.filter(EvalMonitoredAgent.application_id.in_(sorted(set(application_ids))))
         by_project = {}
         for row in query.order_by(EvalMonitoredAgent.id.asc()):
             by_project.setdefault(row.project_id, []).append(monitored_dict(row))
         return by_project
 
 
-def _enumerate_monitored(settings: dict, project_id: Optional[int] = None, force: bool = False) -> tuple:
+def _enumerate_monitored(settings: dict, project_id: Optional[int] = None, force: bool = False,
+                         application_ids: Optional[List[int]] = None) -> tuple:
     """Every monitored agent with its due decision, and the projects that could not be read.
 
-    The Super Admin's project scope does not apply: a project admin's pick is the project's opt-in.
-    Projects that no longer exist (or never finished creating) are skipped.
+    A project admin's pick is the project's opt-in, so the Super Admin's allow list does not apply;
+    the deny list does (``monitoring_rules.project_may_monitor``). Projects that no longer exist (or
+    never finished creating) are skipped. Only the projects that have picks are looked up.
     """
-    by_project = _monitored_picks(project_id)
+    by_project = _monitored_picks(project_id, application_ids)
     if not by_project:
         return [], []
-    live_projects = {int(project['id']) for project in
-                     context.rpc_manager.timeout(120).project_list(filter_={'create_success': True})}
+    live_projects = {int(project['id']) for project in context.rpc_manager.timeout(30).project_list(
+        filter_={'create_success': True}, ids_=sorted(by_project))}
     now = _now()
     candidates, failed_projects = [], []
     for pid, picks in by_project.items():
-        if pid not in live_projects:
+        if pid not in live_projects or not monitoring_rules.project_may_monitor(pid, settings):
             continue
+        picked = [pick['application_id'] for pick in picks]
         try:
             with db.with_project_schema_session(None) as session:
-                last, attempts = _last_scored(session, pid), _last_attempt(session, pid)
+                last, attempts = _last_scored(session, pid, picked), _last_attempt(session, pid, picked)
             candidates.extend(_monitored_candidates(pid, picks, last, attempts, now, settings, force=force))
         except Exception:  # pylint: disable=broad-except
             log.exception('eval auto tick: monitored agents of project %s could not be enumerated', pid)
@@ -559,6 +579,21 @@ SCOPE_ENVIRONMENT = 'environment'
 SCOPE_MONITORING = 'monitoring'
 
 
+def monitoring_schedule_enabled() -> bool:
+    """Whether the Features -> Schedules "Agent monitoring" schedule is on."""
+    for entry in build_scheduler_sync_plan(this.descriptor.config.get('scheduler')):
+        if entry['name'] == 'eval_monitoring_run':
+            return entry['active']
+    return False
+
+
+def monitoring_merged_into_environment(settings: dict) -> bool:
+    """The environment job also queues monitored agents, but only while monitoring is on and its own
+    schedule is: switching that schedule off must stop scheduled monitoring, not just one of the two
+    paths to it. Project Run now does not depend on either schedule."""
+    return bool(settings['monitoring_enabled']) and monitoring_schedule_enabled()
+
+
 def tick(trigger: str = EvalAutoTrigger.scheduled, started_by: Optional[int] = None,
          scope: str = SCOPE_ENVIRONMENT) -> dict:
     """Open a job and queue the agents due for evaluation.
@@ -570,13 +605,18 @@ def tick(trigger: str = EvalAutoTrigger.scheduled, started_by: Optional[int] = N
     settings = get_config()
     if is_maintenance_active():
         return {'started': False, 'reason': 'maintenance'}
+    if scope == SCOPE_MONITORING and not settings['monitoring_enabled']:
+        return {'started': False, 'reason': 'monitoring_disabled'}
     if trigger == EvalAutoTrigger.scheduled and not rules.in_window(settings['window'], _now()):
         return {'started': False, 'reason': 'outside_window'}
 
     # Enumerated before the job exists: a drain closes any open job with nothing pending, so a job
     # committed ahead of its items would be closed under it, and a failed listing would leave a
     # job behind.
-    monitored, failed_monitored = _enumerate_monitored(settings)
+    if scope == SCOPE_MONITORING or monitoring_merged_into_environment(settings):
+        monitored, failed_monitored = _enumerate_monitored(settings)
+    else:
+        monitored, failed_monitored = [], []
     if scope == SCOPE_MONITORING:
         candidates, failed_projects = monitored, failed_monitored
     else:
@@ -670,7 +710,9 @@ def _join_job(candidates: List[dict], trigger: str, settings: dict,
     """Queue ``candidates`` into the open job under the job lock; None when no job is open.
 
     An agent the open job already holds is left as it is (an item is unique per job and agent).
-    The job's ``max_agents_per_job`` counts the agents it already holds; the rest are deferred.
+    The job's ``max_agents_per_job`` counts the agents it already holds; the rest are deferred and
+    named in ``deferred``, so the caller can say they were not queued. A join that adds nothing says
+    why in ``reason`` (``monitoring_rules.join_refusal``).
     """
     with db.with_project_schema_session(None) as session:
         session.execute(_JOB_LOCK)
@@ -697,8 +739,13 @@ def _join_job(candidates: List[dict], trigger: str, settings: dict,
         session.commit()
         job_id = job.id
     log.info('eval auto: %s agent(s) joined open job %s', len(added), job_id)
-    return {'started': False, 'joined': bool(added), 'job_id': job_id,
-            'counters': {'queued': len(added), 'deferred': len(deferred)}, 'already_in_job': already}
+    result = {'started': False, 'joined': bool(added), 'job_id': job_id,
+              'counters': {'queued': len(added), 'deferred': len(deferred)}, 'already_in_job': already,
+              'deferred': sorted(c['application_id'] for c in deferred),
+              'queued_version_ids': sorted({c['application_version_id'] for c in added})}
+    if not added:
+        result['reason'] = monitoring_rules.join_refusal(len(candidates), len(already), len(deferred))
+    return result
 
 
 def run_now_project(project_id: int, user_id: Optional[int] = None,
@@ -706,20 +753,27 @@ def run_now_project(project_id: int, user_id: Optional[int] = None,
     """A project admin's Run now: the project's monitored agents (or some of them), whatever their last
     result. Joins the open job when there is one, so the admin never waits for another project's job.
 
+    ``application_ids`` None means every monitored agent; the API refuses an empty list.
+
     An agent Run now queued less than ``RUN_NOW_COOLDOWN`` ago is skipped (``cooling_down``), and so is
-    one the open job already holds (``already_in_job``: one item per job and agent).
+    one the open job already holds (``already_in_job``: one item per job and agent). The project as a
+    whole may Run now once per ``PROJECT_RUN_NOW_COOLDOWN``.
 
     ``version_id`` (one agent only) evaluates that version live instead of the monitored one: the
-    version Analyze with AI just forked, which has no chat traffic yet. Its result lands in the
-    agent's row like any other, so the trend shows the change against the version before it.
+    version Analyze with AI just forked, which has no chat traffic yet. It has its own, shorter
+    cooldown per version and a daily cap per agent, and it is refused (``agent_busy``) while the open
+    job holds the agent: an item is unique per job and agent, so it could not be queued, and saying
+    "started" would promise a score that never comes.
     """
     if is_maintenance_active():
         return {'started': False, 'reason': 'maintenance'}
     settings = get_config()
-    candidates, _failed = _enumerate_monitored(settings, project_id=project_id, force=True)
-    if application_ids:
-        wanted = {int(app_id) for app_id in application_ids}
-        candidates = [c for c in candidates if c['application_id'] in wanted]
+    if not settings['monitoring_enabled']:
+        return {'started': False, 'reason': 'monitoring_disabled'}
+    if not monitoring_rules.project_may_monitor(project_id, settings):
+        return {'started': False, 'reason': 'project_excluded'}
+    candidates, _failed = _enumerate_monitored(settings, project_id=project_id, force=True,
+                                               application_ids=application_ids)
     if not candidates:
         return {'started': False, 'reason': 'nothing_monitored'}
     if version_id is not None:
@@ -731,27 +785,56 @@ def run_now_project(project_id: int, user_id: Optional[int] = None,
         candidates = [candidate]
 
     now = _now()
+    app_ids = [c['application_id'] for c in candidates]
     with db.with_project_schema_session(None) as session:
-        last_manual = dict(session.query(EvalAutoItem.application_id, func.max(EvalAutoItem.created_at)).filter(
+        manual = session.query(EvalAutoItem.application_id, EvalAutoItem.application_version_id,
+                               EvalAutoItem.created_at, EvalAutoItem.meta['why'].as_string()).filter(
             EvalAutoItem.project_id == project_id, EvalAutoItem.trigger == EvalAutoTrigger.manual,
-            EvalAutoItem.application_id.in_([c['application_id'] for c in candidates]),
             EvalAutoItem.meta[monitoring_rules.SOURCE_KEY].as_string() == monitoring_rules.SOURCE_MONITORING,
-        ).group_by(EvalAutoItem.application_id).all())
-    # A version given explicitly (one Analyze with AI just forked) is a new thing to score, not a
-    # repeat of the agent's last run, so the repeat cooldown does not hold it back
-    waits = {c['application_id']: 0 if version_id is not None
-             else monitoring_rules.cooldown_left(last_manual.get(c['application_id']), now)
-             for c in candidates}
-    ready = [c for c in candidates if not waits[c['application_id']]]
-    cooling = sorted(app_id for app_id, wait in waits.items() if wait)
-    if not ready:
-        return {'started': False, 'reason': 'cooldown', 'retry_after': max(waits.values()),
-                'cooling_down': cooling}
+            EvalAutoItem.created_at >= now - monitoring_rules.RUN_NOW_WINDOW,
+        ).all()
+        held = _held_by_open_job(session, project_id, app_ids) if version_id is not None else None
+    manual = [{'application_id': row[0], 'application_version_id': row[1], 'created_at': row[2], 'why': row[3]}
+              for row in manual]
+    if version_id is not None:
+        if held is not None:
+            return {'started': False, 'reason': 'agent_busy', 'job_id': held}
+        wait, reason = monitoring_rules.version_run_wait(manual, candidates[0]['application_id'], version_id, now)
+        if wait:
+            return {'started': False, 'reason': reason, 'retry_after': wait}
+        ready, cooling = candidates, []
+    else:
+        project_wait = monitoring_rules.project_run_now_wait(manual, now)
+        if project_wait:
+            return {'started': False, 'reason': 'cooldown', 'retry_after': project_wait, 'cooling_down': app_ids}
+        waits = {app_id: monitoring_rules.agent_run_now_wait(manual, app_id, now) for app_id in app_ids}
+        ready = [c for c in candidates if not waits[c['application_id']]]
+        cooling = sorted(app_id for app_id, wait in waits.items() if wait)
+        if not ready:
+            return {'started': False, 'reason': 'cooldown', 'retry_after': max(waits.values()),
+                    'cooling_down': cooling}
 
     result = _queue_due(ready, [], settings, EvalAutoTrigger.manual, user_id)
     result.setdefault('already_in_job', [])
     result['cooling_down'] = cooling
+    if version_id is not None:
+        queued = result.get('started') or version_id in (result.get('queued_version_ids') or [])
+        result['queued_version_id'] = version_id if queued else None
+        if not queued and result.get('reason') == 'already_in_job':
+            # The open job took the agent between the check above and the join
+            result['reason'] = 'agent_busy'
     return result
+
+
+def _held_by_open_job(session, project_id: int, application_ids: List[int]) -> Optional[int]:
+    """The open job's id when it holds any of the agents, else None."""
+    job = _open_job(session)
+    if job is None:
+        return None
+    held = session.query(EvalAutoItem.id).filter(
+        EvalAutoItem.job_id == job.id, EvalAutoItem.project_id == project_id,
+        EvalAutoItem.application_id.in_(application_ids)).first()
+    return job.id if held else None
 
 # ----------------------------------------------------------------------------
 # Drain: launch and settle
@@ -930,7 +1013,9 @@ def _default_version(session, item: EvalAutoItem):
     if application is None:
         return None, None
     if ((item.meta or {}).get(monitoring_rules.OVERRIDES_KEY) or {}).get('history_version_ids'):
-        pinned = next((v for v in application.versions if v.id == item.application_version_id), None)
+        pinned = session.query(ApplicationVersion).filter(
+            ApplicationVersion.id == item.application_version_id,
+            ApplicationVersion.application_id == item.application_id).first()
         return application, pinned
     return application, application.get_default_version()
 

@@ -84,6 +84,9 @@ class AnalyzeMonitoringResponse(BaseModel):
     instructions_sha256: Optional[str] = None
     instructions: Optional[str] = None
     default_dataset_id: Optional[int] = None
+    # The version whose results were read: only its turns are evidence about its instructions
+    evidence_version_id: Optional[int] = None
+    evidence_version_name: Optional[str] = None
     diagnosis: str = ''
     findings: List[Finding] = Field(default_factory=list)
     agent_fixes: List[MonitoringAgentFix] = Field(default_factory=list)

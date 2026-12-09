@@ -197,6 +197,22 @@ def update_agent(project_id: int, application_id: int, payload: dict) -> dict:
     return {**result, 'warnings': _warnings(project_id, values['settings'])}
 
 
+def forget_agent(project_id: int, application_id: int) -> None:
+    """Drop the pick of an agent that was deleted (its results and runs are kept)."""
+    with db.with_project_schema_session(None) as session:
+        session.query(EvalMonitoredAgent).filter(
+            EvalMonitoredAgent.project_id == project_id,
+            EvalMonitoredAgent.application_id == application_id).delete()
+        session.commit()
+
+
+def forget_project(project_id: int) -> None:
+    """Drop every pick of a deleted project."""
+    with db.with_project_schema_session(None) as session:
+        session.query(EvalMonitoredAgent).filter(EvalMonitoredAgent.project_id == project_id).delete()
+        session.commit()
+
+
 def remove_agent(project_id: int, application_id: int) -> bool:
     """Take an agent out of monitoring. Its past items and runs stay."""
     with db.with_project_schema_session(None) as session:
@@ -226,7 +242,7 @@ def _latest_and_trends(session, project_id: int, application_ids: List[int]) -> 
         if rank == 1:
             latest[item.application_id] = item_dict(item)
         history.setdefault(item.application_id, []).append(
-            {'headline_score': item.headline_score, 'status': item.status})
+            {'headline_score': item.headline_score, 'status': item.status, 'mode': item.mode})
     return latest, {app_id: rules.trend(points) for app_id, points in history.items()}
 
 
@@ -271,11 +287,13 @@ def monitoring_view(project_id: int, search: Optional[str] = None, status: Optio
         row['owner_name'] = names.get(row['owner_id'])
     picked = rules.filter_rows(rows, search=search, status=status, reason=reason, mode=mode)
     start = max(offset, 0)
+    config = get_config()
     return {
         'tiles': rules.tiles(rows),
         'total': len(picked),
         'items': picked[start:start + min(max(limit, 1), 500)],
         'active': bool(active),
-        'limit': get_config()['max_monitored_agents_per_project'],
+        'limit': config['max_monitored_agents_per_project'],
         'history_consent': has_history_consent(project_id),
+        'monitoring_enabled': config['monitoring_enabled'],
     }

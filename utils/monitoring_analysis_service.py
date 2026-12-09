@@ -3,7 +3,8 @@ version, and its default eval dataset. Every decision on that data is in :mod:`m
 
 from typing import List, Optional
 
-from tools import db  # pylint: disable=E0401
+from pylon.core.tools import log  # pylint: disable=E0611,E0401
+from tools import auth, db  # pylint: disable=E0401
 
 from ..models.all import Application
 from ..models.eval_auto import EvalAutoItem, EvalAutoItemState
@@ -18,6 +19,9 @@ from .evaluation_human_score_utils import EvalRunNotFoundError
 DEFAULT_EVAL_DATASET_KEY = 'default_eval_dataset_id'
 # Not Evaluated reasons and the score trend read further back than the runs analysed
 AGGREGATE_ITEMS = 10
+# Each analysis is one model call that holds a request for up to 90 s
+ANALYSES_PER_PROJECT = 20
+ANALYSIS_WINDOW_SECONDS = 3600
 
 
 def is_monitored(project_id: int, application_id: int) -> bool:
@@ -28,14 +32,40 @@ def is_monitored(project_id: int, application_id: int) -> bool:
             EvalMonitoredAgent.application_id == application_id).first() is not None
 
 
-def recent_items(project_id: int, application_id: int, limit: int = AGGREGATE_ITEMS) -> List[dict]:
-    """The agent's finished items, newest first (monitoring or environment: both scored the agent)."""
+def recent_items(project_id: int, application_id: int, version_id: Optional[int] = None,
+                 limit: int = AGGREGATE_ITEMS) -> List[dict]:
+    """The agent's finished items, newest first (monitoring or environment: both scored the agent),
+    only those that evaluated ``version_id`` when it is given."""
     with db.with_project_schema_session(None) as session:
-        rows = session.query(EvalAutoItem).filter(
+        query = session.query(EvalAutoItem).filter(
             EvalAutoItem.project_id == project_id, EvalAutoItem.application_id == application_id,
-            EvalAutoItem.state == EvalAutoItemState.done,
-        ).order_by(EvalAutoItem.finished_at.desc(), EvalAutoItem.id.desc()).limit(limit).all()
+            EvalAutoItem.state == EvalAutoItemState.done)
+        if version_id is not None:
+            query = query.filter(EvalAutoItem.application_version_id == version_id)
+        rows = query.order_by(EvalAutoItem.finished_at.desc(), EvalAutoItem.id.desc()).limit(limit).all()
         return [item_dict(row) for row in rows]
+
+
+def analysis_rate_limit(project_id: int) -> int:
+    """Seconds to wait when the project has used its analyses for the hour, else 0 (and counts this one).
+
+    A Redis counter per project and hour. Without Redis the call is let through: the limit protects
+    the model pool, and failing closed would take Analyze down with the cache.
+    """
+    try:
+        redis = auth.get_cache_redis_client()
+        if redis is None:
+            return 0
+        key = f'elitea_core:analyze_monitoring:{project_id}'
+        count = redis.incr(key)
+        if count == 1:
+            redis.expire(key, ANALYSIS_WINDOW_SECONDS)
+        if count > ANALYSES_PER_PROJECT:
+            return max(int(redis.ttl(key) or ANALYSIS_WINDOW_SECONDS), 1)
+        return 0
+    except Exception:  # pylint: disable=broad-except
+        log.warning('analyze_monitoring: rate limit unavailable for project %s, let through', project_id)
+        return 0
 
 
 def load_runs(project_id: int, items: List[dict], runs: int, viewer_id: Optional[int]) -> tuple:

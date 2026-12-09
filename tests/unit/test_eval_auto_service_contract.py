@@ -388,9 +388,43 @@ def test_monitored_agents_ignore_the_super_admin_scope_but_not_dead_projects():
 
 def test_project_run_now_is_rate_limited_per_agent_and_joins_an_open_job():
     run_now = _service_function("run_now_project")
-    assert "monitoring_rules.cooldown_left(" in run_now and "'cooldown'" in run_now
+    assert "monitoring_rules.project_run_now_wait(" in run_now and "monitoring_rules.agent_run_now_wait(" in run_now
+    assert "'cooldown'" in run_now
     assert "_queue_due(ready" in run_now
     assert "force=True" in run_now
+    # The kill switch comes before anything is read or queued
+    assert run_now.index("'monitoring_disabled'") < run_now.index("_enumerate_monitored(")
+    # A project the Super Admin excluded says so, rather than "nothing monitored"
+    assert run_now.index("'project_excluded'") < run_now.index("_enumerate_monitored(")
+    # Only the named agents are read, not the whole project
+    assert "application_ids=application_ids" in run_now
+
+
+def test_a_version_run_is_refused_while_the_open_job_holds_the_agent():
+    run_now = _service_function("run_now_project")
+    assert "_held_by_open_job(" in run_now and "'agent_busy'" in run_now
+    assert "monitoring_rules.version_run_wait(" in run_now
+    # The answer says whether that version was queued, so the UI never promises a score that won't come
+    assert "result['queued_version_id']" in run_now
+
+
+def test_a_join_that_adds_nothing_says_why():
+    join = _service_function("_join_job")
+    assert "monitoring_rules.join_refusal(" in join and "'deferred'" in join
+
+
+def test_the_environment_tick_merges_picks_only_while_monitoring_and_its_schedule_are_on():
+    tick = _service_function("tick")
+    assert "monitoring_merged_into_environment(settings)" in tick
+    assert "'monitoring_disabled'" in tick
+    merged = _service_function("monitoring_merged_into_environment")
+    assert "settings['monitoring_enabled']" in merged and "monitoring_schedule_enabled()" in merged
+
+
+def test_enumeration_reads_only_the_projects_with_picks_and_honours_the_deny_list():
+    enumerate_ = _service_function("_enumerate_monitored")
+    assert "ids_=sorted(by_project)" in enumerate_
+    assert "monitoring_rules.project_may_monitor(pid, settings)" in enumerate_
 
 
 def test_a_tag_pinned_item_evaluates_the_version_it_was_queued_with():
@@ -486,8 +520,11 @@ def test_analyze_targets_the_default_version():
     assert "fetch_evaluated_version(project_id, application_id, version.id)" in service
 
 
-def test_the_result_rows_carry_the_normalised_score():
-    assert "'normalized_score': row.normalized_score" in (PLUGIN_ROOT / "utils" / "enhancement_utils.py").read_text()
+def test_the_result_rows_carry_the_normalised_score_and_the_judged_answer():
+    utils = (PLUGIN_ROOT / "utils" / "enhancement_utils.py").read_text()
+    assert "'normalized_score': row.normalized_score" in utils
+    # A live run's answer is only on the result's evidence, never on the snapshot case
+    assert "'evidence': row.evidence or {}" in utils
 
 
 def test_run_now_can_evaluate_one_given_version_live():
@@ -499,5 +536,5 @@ def test_run_now_can_evaluate_one_given_version_live():
     assert "'mode': monitoring_rules.MODE_LIVE" in pin and "'history_version_ids': [version.id]" in pin
     assert "ApplicationVersion.application_id == candidate['application_id']" in pin
     assert "history_version_ids" in _service_function("_default_version")
-    # A forked version is new: the repeat cooldown does not hold it back
-    assert "0 if version_id is not None" in run_now
+    # A forked version has its own limits (per version, and per agent per day), not the repeat cooldown
+    assert "monitoring_rules.version_run_wait(manual, candidates[0]['application_id'], version_id, now)" in run_now

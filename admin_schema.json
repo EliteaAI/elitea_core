@@ -872,7 +872,7 @@
     "eval_monitoring_run_enabled": {
       "type": "boolean",
       "title": "Scheduled Agent Monitoring Enabled",
-      "description": "Evaluates the agents project admins picked on their project's Monitoring page, on the cron below, with each agent's own mode and sampling. Off stops the scheduled runs only; project admins can still use Run now.",
+      "description": "Evaluates the agents project admins picked on their project's Monitoring page, on the cron below, with each agent's own mode and sampling. Off stops every scheduled monitoring run: the environment evaluation no longer picks them up either. Project admins can still use Run now. To stop monitoring everywhere, turn off Project agent monitoring in the Agent Evaluation settings.",
       "path": "scheduler.eval_monitoring_run.enabled",
       "section": "schedules",
       "strict_type": true,
