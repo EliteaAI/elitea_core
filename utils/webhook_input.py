@@ -4,6 +4,7 @@ import json
 from .input_guardrail import redacted_input
 
 PREVIEW_LIMIT = 500
+PROMPT_PREVIEW_LIMIT = 2000
 # Redacted before the cut; wider than the guardrail's longest match (16 KB), so no value is cut in half
 REDACT_WINDOW = 32_768
 
@@ -18,19 +19,24 @@ def parse_body(payload: bytes) -> str:
         return json.dumps({'raw_payload': text}, indent=2)
 
 
-def shape_input(entity_type: str, prompt: str, body_json: str) -> str:
-    """Pipelines get the body; agents get the prompt plus the body as a fenced JSON block, or the body alone."""
-    if entity_type == 'pipeline' or not (prompt or '').strip():
+def shape_input(prompt: str, body_json: str) -> str:
+    """The prompt plus the body as a fenced JSON block, or the body alone when there is no prompt."""
+    if not (prompt or '').strip():
         return body_json
     return f'{prompt}\n\n```json\n{body_json}\n```'
 
 
+def _preview(text: str, limit: int) -> str:
+    preview = redacted_input(text[:REDACT_WINDOW])
+    cut = len(preview) > limit or len(text) > REDACT_WINDOW
+    return preview[:limit] + '...' if cut else preview
+
+
 def payload_preview(body_json: str) -> str:
-    preview = redacted_input(body_json[:REDACT_WINDOW])
-    cut = len(preview) > PREVIEW_LIMIT or len(body_json) > REDACT_WINDOW
-    return preview[:PREVIEW_LIMIT] + '...' if cut else preview
+    return _preview(body_json, PREVIEW_LIMIT)
 
 
-def trigger_message(webhook_type: str, body_json: str) -> str:
-    """The trigger message of the run conversation, as the legacy webhook writes it."""
-    return f'[Webhook triggered: {webhook_type}]\n\nPayload:\n```json\n{payload_preview(body_json)}\n```'
+def trigger_message(webhook_type: str, body_json: str, prompt: str = '') -> str:
+    """The trigger message of the run conversation; the filled prompt and the payload are both redacted and cut."""
+    start = f'Starting input:\n{_preview(prompt, PROMPT_PREVIEW_LIMIT)}\n\n' if (prompt or '').strip() else ''
+    return f'[Webhook triggered: {webhook_type}]\n\n{start}Payload:\n```json\n{payload_preview(body_json)}\n```'
