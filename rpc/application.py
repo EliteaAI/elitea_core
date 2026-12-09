@@ -43,7 +43,6 @@ from ..utils.application_utils import (
 from ..models.pd.admission import ENTRY_EDITOR_CHAT, ENTRY_INDEX_ON_DEMAND, ENTRY_TOOLKIT_TEST, admission_request_from
 from ..utils.mandate_admission import take_trigger_admission
 from ..utils.admission import CREDENTIAL_FREE, strip_platform_fields
-from ..utils.credential_slots import STORED_LOGIN_USER_MARK
 from ..utils.credential_slots import (
     has_free_form_secret, has_secret_template, is_credential_type, mark_free_form_secret, mask_credential_values,
     mask_schema_secrets,
@@ -2349,9 +2348,8 @@ class RPC:
         login_payload = {'tools': [data['toolkit_config']], 'mcp_tokens': dict(data.get('mcp_tokens') or {})}
         # A (re-)login check must reach the sign-in, so the current saved login does not answer it
         if not data.pop('skip_stored_logins', False):
-            inject_stored_logins(login_payload, project_id, user_id)
-            if STORED_LOGIN_USER_MARK in login_payload:   # enforce: the tokens follow the credential-use decision
-                data[STORED_LOGIN_USER_MARK] = login_payload[STORED_LOGIN_USER_MARK]
+            # Not an admitted task: no credential decision is made, so nothing to wait for at dispatch
+            inject_stored_logins(login_payload, project_id, user_id, defer=False)
         else:
             from ..utils.stored_oauth_tokens import strip_mcp_login_secrets  # pylint: disable=C0415
             strip_mcp_login_secrets(login_payload['tools'])

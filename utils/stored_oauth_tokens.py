@@ -99,13 +99,12 @@ _provider_types = {"at": 0.0, "types": frozenset()}
 
 
 def provider_login_keys() -> frozenset:
-    """Settings keys of credential types a registered provider serves; a lookup outage keeps the last answer."""
-    now = time.monotonic()
-    if now - _provider_types["at"] >= PROVIDER_TYPES_TTL_SECONDS:
-        _provider_types["at"] = now
+    """Settings keys of credential types a registered provider serves; a failed read keeps the last answer."""
+    if time.monotonic() - _provider_types["at"] >= PROVIDER_TYPES_TTL_SECONDS:
         try:
             from .stored_login_store import oauth_login_types  # pylint: disable=C0415
             _provider_types["types"] = frozenset(f"{t}_configuration" for t in oauth_login_types())
+            _provider_types["at"] = time.monotonic()   # stamped on success only: a failure is retried next call
         except Exception as e:  # pylint: disable=W0703
             log.warning("OAuth provider types not read: %s", type(e).__name__)
     return _provider_types["types"]

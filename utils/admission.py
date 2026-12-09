@@ -1915,6 +1915,8 @@ def admit_dispatch(  # pylint: disable=R0911
     A child or reconcile dispatch of a run admitted under enforce is sealed against its parent's decisions whatever
     the mode is now: the parent's admission outlives a switch."""
     if task_name not in ADMITTED_TASKS:
+        if isinstance(call_kwargs.get("kwargs"), dict):
+            call_kwargs["kwargs"].pop(STORED_LOGIN_USER_MARK, None)   # Main-internal: never reaches a worker
         return None
     if effective is None:
         effective = getattr(module, "governance_effective", None)

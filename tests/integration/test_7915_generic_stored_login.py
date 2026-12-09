@@ -157,6 +157,24 @@ def test_static_resolvers_win_over_the_generic_one(svc, providers):
     assert svc.LOGIN_RESOLVERS[svc.MCP_LOGIN_KEY] is svc.STATIC_LOGIN_RESOLVERS[svc.MCP_LOGIN_KEY]
 
 
+def test_a_failed_first_read_is_retried_on_the_next_call(svc, providers):
+    # A cold start whose first read fails must not leave the types empty for a whole cache period
+    calls = []
+
+    def flaky(rpc=None):
+        calls.append(1)
+        if len(calls) == 1:
+            raise TimeoutError
+        return frozenset({"jira"})
+
+    providers.oauth_login_types = flaky
+    svc._provider_types.update(at=0.0, types=frozenset())
+
+    assert "jira_configuration" not in svc.UNATTENDED_LOGIN_TYPES
+    assert "jira_configuration" in svc.UNATTENDED_LOGIN_TYPES
+    assert len(calls) == 2
+
+
 def test_a_registry_outage_keeps_the_last_answer(svc, providers):
     assert "jira_configuration" in svc.UNATTENDED_LOGIN_TYPES
 
