@@ -7,6 +7,8 @@ from pylon.core.tools import log
 from .stored_login_grant import check_grant, token_fp, within_rate
 
 REQUEST_KEYS = ("run_id", "grant", "configuration_uuid", "rejected_token_fp", "caller")
+# Provider call + rotation save (5 s RPC) must finish inside the worker's 20 s wait (stored_login_refresher.TIMEOUT_S)
+PROVIDER_TIMEOUT_S = 10
 
 
 class _RateLimited(Exception):
@@ -48,7 +50,7 @@ def access_token(redis, run_id, grant, configuration_uuid, rejected_token_fp, ca
         def limited_refresh(**kwargs):   # a cache hit never counts; only a call to the provider does
             if not within_rate(redis, run_id, configuration_uuid):
                 raise _RateLimited()
-            return refresh_fn(**kwargs)
+            return refresh_fn(**kwargs, timeout=PROVIDER_TIMEOUT_S)
 
         token = get_access_token(redis, config, login, limited_refresh, save_fn=save_fn, rejected_fp=rejected_fp)
     except _RateLimited:
@@ -84,6 +86,16 @@ def register_handler(worker_client, handler) -> None:
         log.exception("Failed to register stored_login_access_token")
 
 
+def parse_request(model, kwargs: dict):
+    """The validated request (bounded ids, fingerprint format, caller of the same run), or None."""
+    from pydantic import ValidationError  # pylint: disable=C0415
+    try:
+        request = model.model_validate({key: kwargs.get(key) for key in REQUEST_KEYS})
+    except ValidationError:
+        return None
+    return request if request.caller.run_id == request.run_id else None
+
+
 def serve(module, kwargs: dict) -> dict:
     """The worker-bus handler body, wired to the real store, refresh and admission check."""
     try:
@@ -91,9 +103,13 @@ def serve(module, kwargs: dict) -> dict:
         from .admission import validate_context  # pylint: disable=C0415
         from .mcp_oauth import refresh_token  # pylint: disable=C0415
         from .stored_login_store import load_login, rotation_saver  # pylint: disable=C0415
+        from ..models.pd.stored_login_refresh import StoredLoginRefreshRequest  # pylint: disable=C0415
+        request = parse_request(StoredLoginRefreshRequest, kwargs)
+        if request is None:
+            return _refused("NO_GRANT")   # malformed: refused before any lookup, nothing of it is logged
         rpc = rpc_tools.RpcMixin().rpc.timeout(5)
         return access_token(
-            module.get_redis_client(), **{key: kwargs.get(key) for key in REQUEST_KEYS},
+            module.get_redis_client(), **request.model_dump(exclude={"caller"}), caller=request.caller.model_dump(),
             load_fn=lambda project_id, user_id, uuid_, type_: load_login(project_id, user_id, uuid_, type_, rpc),
             refresh_fn=refresh_token, save_fn=rotation_saver(rpc),
             validate_fn=lambda project_id, context_ref, caller: validate_context(

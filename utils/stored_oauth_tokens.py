@@ -215,9 +215,9 @@ def get_access_token(redis, config: dict, login: dict, refresh_fn: Callable, sle
                 return cached
         return None
     try:
-        cached = None if fresh else redis.get(cache_key)
-        if cached:
-            return cached
+        cached = redis.get(cache_key)
+        if cached and (not fresh or cached != stale):
+            return cached   # refreshed by another caller between our check and the lock: never reuse its old token
         if login.get("mcp") and discover_fn and not _mcp_endpoint_trusted(redis, login, config.get("url"), discover_fn):
             # The secret and refresh token never go to an endpoint the server does not advertise (edited credential)
             log.warning("Saved MCP login %s: token endpoint not advertised by its server; not refreshed",

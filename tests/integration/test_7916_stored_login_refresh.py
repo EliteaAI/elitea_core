@@ -394,3 +394,73 @@ def test_inheriting_restores_the_outer_value(mods):
             pass
         assert mods.grant._INHERITS.get() is True   # pylint: disable=W0212
     assert mods.grant._INHERITS.get() is False   # pylint: disable=W0212
+
+
+# --- review round 2 -------------------------------------------------------------------------------------------------
+
+def test_a_refresh_finished_while_waiting_for_the_lock_is_served_not_repeated(mods):
+    """Review finding: run B checks the cache (still the rejected A1), then A refreshes to A2 and releases the lock.
+    B takes the lock: it must serve A2, not call Jira again with the refresh token A already rotated."""
+    tool = jira_tool()
+    store, redis = Store(tool), Redis()
+    payload = dispatch(mods, tool, redis, store, Rotating(store))
+    rejected = token_of(payload)
+    original_set = redis.set
+
+    def set_after_a_published(key, value, *, nx=False, ex=None):
+        if key.startswith("oauth:stored:lock:"):   # A finished between B's first check and B's lock
+            for cache_key in [k for k in redis.data if k.startswith("oauth:stored:at:")]:
+                redis.data[cache_key] = "A2"
+        return original_set(key, value, nx=nx, ex=ex)
+
+    redis.set = set_after_a_published
+    provider = Rotating(store)
+    provider.n = 50   # any refresh would answer at-51: the test sees it
+    reply = ask(mods, redis, store, provider, payload, rejected)
+    assert reply == {"ok": True, "access_token": "A2"} and provider.calls == []
+
+
+def test_the_provider_call_fits_the_worker_deadline(mods):
+    """Review finding: the worker waits 20 s; provider + rotation save must finish before that."""
+    tool = jira_tool()
+    store, redis = Store(tool), Redis()
+    payload = dispatch(mods, tool, redis, store, Rotating(store))
+    provider = Rotating(store)
+    ask(mods, redis, store, provider, payload, token_of(payload))
+    assert provider.calls[0]["timeout"] == mods.refresh.PROVIDER_TIMEOUT_S <= 10
+
+
+@pytest.mark.parametrize("bad", [
+    {"run_id": "x" * 500},
+    {"run_id": "run-1\nforged log line"},
+    {"grant": "short"},
+    {"configuration_uuid": "../../etc"},
+    {"rejected_token_fp": "not-hex-at-all!"},
+    {"caller": {"kind": "browser", "task_name": "indexer_agent", "run_id": "run-1"}},
+    {"caller": "nope"},
+    {"caller": {"kind": "indexer_worker", "task_name": "indexer_agent", "run_id": "another-run"}},
+])
+def test_a_malformed_request_is_refused_before_any_lookup(mods, bad):
+    """Review finding: the bus payload is validated (bounded ids, fingerprint format, caller) before Redis or logs."""
+    model = _load_model()
+    good = {"run_id": "run-1", "grant": "g" * 43, "configuration_uuid": "6beb5c6a-7641-4fa6-bb81-a08233976294",
+            "rejected_token_fp": "0123456789abcdef",
+            "caller": {"kind": "indexer_worker", "task_name": "indexer_agent", "run_id": "run-1"}}
+    assert mods.refresh.parse_request(model, good) is not None   # the well-formed request passes
+    assert mods.refresh.parse_request(model, {**good, **bad}) is None
+
+
+
+def _load_model():
+    spec = importlib.util.spec_from_file_location(
+        "t7916_refresh_model", _PATH.parents[1] / "models" / "pd" / "stored_login_refresh.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.StoredLoginRefreshRequest
+
+
+def test_main_finishes_inside_the_worker_wait(mods, svc):  # noqa: F811
+    """Review finding: lock wait + provider call + rotation save must stay under the worker's 30 s
+    (indexer_worker stored_login_refresher.TIMEOUT_S); the store RPC timeout is 5 s."""
+    worst = svc.LOCK_WAIT_SECONDS + mods.refresh.PROVIDER_TIMEOUT_S + 5
+    assert worst + 5 <= 30

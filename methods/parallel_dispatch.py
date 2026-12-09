@@ -1056,8 +1056,10 @@ class Method:  # pylint: disable=E1101,R0903,W0201
         """Stash a child's launch payload + linkage for HITL resume. The run token Main put on the dispatched payload is
         never stored (#7229): the resume is admitted again and gets one of its own."""
         from ..utils.internal_obo import TOKEN_KWARG  # pylint: disable=C0415
-        if isinstance(child_payload, dict) and TOKEN_KWARG in child_payload:
-            child_payload = {key: value for key, value in child_payload.items() if key != TOKEN_KWARG}
+        # The stored-login grant is a bearer secret too (#7916): never stored, the resume mints its own
+        unstored = (TOKEN_KWARG, "stored_login_grant")
+        if isinstance(child_payload, dict) and any(field in child_payload for field in unstored):
+            child_payload = {key: value for key, value in child_payload.items() if key not in unstored}
         key = f"parallel_child_launch:{child_thread_id}"
         try:
             client = self.get_redis_client()  # pylint: disable=E1101
