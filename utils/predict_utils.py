@@ -343,6 +343,7 @@ def inject_stored_logins(payload: dict, project_id: int, expansion_user_id: int,
             save_fn=make_rotation_saver(rpc),
             discover_fn=_discovered_token_endpoints,
             allowed_uuids=allowed_uuids,
+            grant_scope=(project_id, expansion_user_id),
         )
     except Exception as e:  # pylint: disable=W0703
         log.warning("Stored OAuth token injection skipped: %s", type(e).__name__)

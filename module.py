@@ -679,6 +679,7 @@ class Module(module.ModuleModel):
         self._ensure_schedule_streak_column()
         self._ensure_agent_identity_schema()
         self._start_governance()
+        self._register_stored_login_refresh()
         self._start_internal_obo()
         self._start_token_scope()
         self._check_entra_obo()
@@ -799,6 +800,11 @@ class Module(module.ModuleModel):
                         log.exception("Failed to register %s", name)
             self.governed_handlers_registered = any(self._governed_handlers.values())
             return self._governed_handlers["validate"] and self._governed_handlers["release"]
+
+    def _register_stored_login_refresh(self):
+        """Worker bus `stored_login_access_token` (#7916): registered in every mode, the grant is the proof."""
+        from .utils.stored_login_refresh import register_handler  # pylint: disable=C0415
+        register_handler(this.for_module("worker_client").module, self.stored_login_access_token)
 
     def _unregister_governed_handlers(self):
         with self._governed_handlers_lock:
@@ -1157,6 +1163,11 @@ class Module(module.ModuleModel):
                 context_ref = admit_dispatch(self, name, kwargs, admission, effective, after_dispatch)
                 # a mandate run carries its time limit here (admit_dispatch); it is for Main only, the worker never sees it
                 deadline = (kwargs.get("meta") or {}).pop("context_deadline", None) if context_ref else None
+                # a fresh injection, a forged grant, or Main's own child dispatch of a run (#7916)
+                grant_view = kwargs.get("kwargs") if isinstance(kwargs.get("kwargs"), dict) else {}
+                if {"_stored_login_grantable", "stored_login_grant", "mcp_tokens"} & set(grant_view):
+                    from .utils.stored_login_refresh import issue_dispatch_grant  # pylint: disable=C0415
+                    issue_dispatch_grant(self, kwargs)   # #7916: after admission, before the worker sees it
                 task_id = _original_start_task(*args, **kwargs)
                 if context_ref:
                     track_context(self, task_id, admission.project_id, context_ref, deadline=deadline)

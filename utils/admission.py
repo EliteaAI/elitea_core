@@ -94,7 +94,8 @@ CREDENTIAL_FREE = type("CredentialFreeDispatch", (), {"__repr__": lambda self: "
 UNADMITTED_KWARG = "c1009_unadmitted_read"
 # What only Main puts on a dispatch, and the worker trusts: never taken from a caller's data (C9-SEC-32)
 PLATFORM_KWARGS = ("envelope", "context_ref", PREDICT_RUN_ID_KWARGS_KEY, UNADMITTED_KWARG, internal_obo.TOKEN_KWARG,
-                   FREE_FORM_SECRET_MARK, STORED_LOGIN_USER_MARK)
+                   FREE_FORM_SECRET_MARK, STORED_LOGIN_USER_MARK,
+                   "_stored_login_grantable", "stored_login_grant")   # #7916 (stored_login_grant.py)
 
 
 def strip_platform_fields(data, keep=()) -> list:
@@ -1775,6 +1776,9 @@ def _inject_decided_logins(payload, view_payload, project_id, user_id, allowed) 
     inject_stored_logins(view_payload, project_id, user_id, allowed_uuids=allowed, defer=False)
     if view_payload is not payload and view_payload.get("mcp_tokens"):
         payload.setdefault("mcp_tokens", {}).update(view_payload["mcp_tokens"])
+    grantable = "_stored_login_grantable"   # stored_login_grant.GRANTABLE_MARK: the grant is issued on the real payload
+    if view_payload is not payload and grantable in view_payload:
+        payload[grantable] = view_payload.pop(grantable)
 
 
 def _shadow_admit(  # pylint: disable=R0912,R0913
