@@ -18,18 +18,16 @@ class PromptLibAPI(api_tools.APIModeHandler):
             with_meta = request.args.get("meta", "no").lower().strip() in ["yes", "true"]
             with_result = request.args.get("result", "no").lower().strip() in ["yes", "true"]
             current_status = node.get_task_status(task_id)
-            try:
-                own_result = node.get_task_result(task_id)
-            except Exception:  # pylint: disable=W0703
-                if with_result:
-                    raise
-                own_result = None  # status-only poll of a failed task keeps working
             # A parked parent (#7960) is reported through its reconcile chain, never its raw result
-            from ...utils.parked_result import platform_park_io, resolve_task_chain  # pylint: disable=C0415
-            chain = resolve_task_chain(
-                task_id, current_status, own_result, status_of=node.get_task_status,
-                result_of=node.get_task_result, io=platform_park_io(self.module),
-            )
+            from ...utils.parked_result import platform_park_io, resolve_status, resolve_task_chain  # pylint: disable=C0415
+            io = platform_park_io(self.module)
+            if with_result:
+                chain = resolve_task_chain(
+                    task_id, current_status, node.get_task_result(task_id),
+                    status_of=node.get_task_status, result_of=node.get_task_result, io=io,
+                )
+            else:
+                chain = resolve_status(task_id, current_status, status_of=node.get_task_status, io=io)
             current_status = chain['status']
             #
             result = {

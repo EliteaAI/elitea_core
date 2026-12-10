@@ -135,10 +135,12 @@ class Method:
 
     @web.method()
     def _send_parked_callback(self, task_id, task_result, callback_data):
-        from ..utils.parked_result import follow_parked, platform_park_io  # pylint: disable=C0415
+        from ..utils.parked_result import FINAL, follow_parked, platform_park_io  # pylint: disable=C0415
         try:
             io = platform_park_io(self)
-            final = follow_parked(task_result, deadline=io.clock() + PARKED_CALLBACK_WAIT_S, io=io)
+            # Observation only: the wait limit ends the delivery, never the run
+            outcome = follow_parked(task_result, task_id=task_id, deadline=io.clock() + PARKED_CALLBACK_WAIT_S, io=io)
+            final = outcome.result if outcome.state == FINAL else outcome.error_body()
             callback_payload = {"task_id": task_id, "task_result": final}
         except:  # pylint: disable=W0702
             log.exception("Parked callback follow failed (task_id=%s)", task_id)
