@@ -135,10 +135,9 @@ class Method:
 
     @web.method()
     def _send_parked_callback(self, task_id, task_result, callback_data):
-        from ..utils.evaluation_agent_runner import _platform_dispatch_io  # pylint: disable=C0415
-        from ..utils.parked_result import follow_parked  # pylint: disable=C0415
+        from ..utils.parked_result import follow_parked, platform_park_io  # pylint: disable=C0415
         try:
-            io = _platform_dispatch_io(self)
+            io = platform_park_io(self)
             final = follow_parked(task_result, deadline=io.clock() + PARKED_CALLBACK_WAIT_S, io=io)
             callback_payload = {"task_id": task_id, "task_result": final}
         except:  # pylint: disable=W0702

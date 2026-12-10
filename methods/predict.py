@@ -232,9 +232,8 @@ class Method:
                 return {"error": "Timeout"}
             if isinstance(result, dict) and result.get('parallel_parked'):
                 # Fan-out parked the parent (#7960): wait for the reconcile within the same timeout
-                from ..utils.evaluation_agent_runner import _platform_dispatch_io  # pylint: disable=C0415
-                from ..utils.parked_result import follow_parked  # pylint: disable=C0415
-                io = _platform_dispatch_io(self)
+                from ..utils.parked_result import follow_parked, platform_park_io  # pylint: disable=C0415
+                io = platform_park_io(self)
                 result = follow_parked(result, deadline=io.clock() + predict_timeout - (time.monotonic() - started), io=io)
 
         return result
