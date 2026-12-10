@@ -23,6 +23,7 @@ from ...utils.parallel_hitl import (
     EXECUTION_GENERATION_KEY, begin_execution_generation, retire_all_interrupts,
 )
 from ...utils.sio_utils import SioEvents, SioValidationError
+from ...utils.project_capabilities import pop_project_capabilities
 from ...utils.skill_participant_utils import pop_chat_skills, pop_skill_dispatch, record_skill_run
 
 
@@ -127,7 +128,10 @@ class PromptLibAPI(api_tools.APIModeHandler):
                         return {'error': f'Failed to process attachments: {str(e)}'}, 400
 
             try:
-                regenerate_payload: dict = generate_payload(session, msg_group=reply_msg, predict_payload=predict_payload)
+                regenerate_payload: dict = generate_payload(
+                    session, msg_group=reply_msg, predict_payload=predict_payload,
+                    run_user_id=auth.current_user().get('id'),
+                )
             except PayloadGenerationError as e:
                 return {'error': str(e)}, 400
 
@@ -238,6 +242,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
                         parsed.sid, regenerate_payload, SioEvents.chat_predict.value,
                         routing_projection=regenerate_payload.pop('_routing_projection', None),
                         **pop_chat_skills(regenerate_payload),
+                        **pop_project_capabilities(regenerate_payload),
                         start_event_content=start_event_content,
                         chat_project_id=project_id,
                         **_chat_trigger_kwargs(rpc_func),

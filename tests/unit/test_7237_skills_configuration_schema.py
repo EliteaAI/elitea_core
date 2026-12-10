@@ -20,10 +20,19 @@ def properties():
     return json.loads((PLUGIN_ROOT / 'admin_schema.json').read_text())['properties']
 
 
-def test_the_skills_section_holds_the_skill_limits_and_the_project_skills_switch(properties):
-    assert [key for key, field in properties.items() if field.get('section') == 'skills'] == [
-        *SKILL_LIMITS, 'project_skills_in_chat_available',
-    ]
+def test_the_skills_section_holds_the_skill_limits_only(properties):
+    assert [key for key, field in properties.items()
+            if field.get('section') == 'skills' and field['path'].startswith('skills.')] == [*SKILL_LIMITS]
+
+
+def test_the_skills_section_also_shows_capability_discovery_and_nothing_else(properties):
+    """#6748: the admin page lists a section's fields, so discovery sits with the skills it now decides."""
+    others = [field['path'] for field in properties.values()
+              if field.get('section') == 'skills' and not field['path'].startswith('skills.')]
+
+    assert others and all(path.startswith('capability_discovery.') for path in others)
+    assert [field.get('section') for field in properties.values()
+            if field.get('path', '').startswith('capability_discovery.')] == ['skills'] * len(others)
 
 
 def test_runtime_no_longer_offers_a_skills_setting(properties):
@@ -41,11 +50,13 @@ def test_a_moved_limit_keeps_its_path_default_and_range(properties, key):
     assert field['requires_restart'] is False
 
 
-def test_the_project_skills_switch_has_the_ticket_wording_and_defaults_off(properties):
-    field = properties['project_skills_in_chat_available']
+def test_one_switch_covers_skills_and_the_other_kinds_and_defaults_off(properties):
+    """#6748: capability discovery replaced the project-skills switch; no field writes the old path any more."""
+    field = properties['capability_discovery_available']
 
-    assert field['title'] == 'Allow project skills without chat participation'
-    assert field['description'] == (
-        'Allow chats to load and invoke accessible skills from their project without adding those skills as chat participants.'
-    )
-    assert (field['default'], field['strict_type']) == (False, True)
+    assert field['title'] == 'Allow automatic discovery of skills, agents, pipelines and toolkits'
+    assert (field['path'], field['default'], field['strict_type']) == ('capability_discovery.available', False, True)
+    assert 'project skills without chat participation' not in field['description']
+    assert all(kind in field['description'] for kind in ('skills', 'agents', 'pipelines', 'toolkits'))
+    assert [key for key, each in properties.items() if 'project_skills_in_chat' in each.get('path', '')] == []
+

@@ -487,7 +487,8 @@ def test_the_release_handler_is_registered_with_the_validate_handler_on_the_firs
         assert ("self.validate_execution_context" in part and "self.release_credential" in part
                 and '"restricted_validate_execution_context"' in part and '"restricted_release_credential"' in part)
     # nothing registers them at boot: the switch does, when the mode reaches enforce (utils/governance_settings.py)
-    assert text.count("rpc_node.register(") == text.count("rpc_node.register(handler, name=name)") + 1   # + provider api
+    # + provider api, + the discovery fetch (#6748), which answers only for an admitted run whatever the mode
+    assert text.count("rpc_node.register(") == text.count("rpc_node.register(handler, name=name)") + 2
     settings = (PLUGIN_ROOT / "utils" / "governance_settings.py").read_text()
     assert "_ensure_governed_handlers_registered" in settings and "MODE_ENFORCE and self._on_enforce" in settings
 

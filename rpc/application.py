@@ -56,6 +56,7 @@ from ..utils.input_guardrail import inspect_and_unsecret
 from ..utils.create_utils import create_application, create_version
 from ..utils.webhook_secrets import application_webhook_uuids, drop_secrets_of
 from ..utils.export_import import export_application
+from ..utils.project_capabilities import registry_of
 from ..utils.publish_utils import get_default_agent_validation_rules
 from ..utils.conversation_starters_utils import import_starters_errors
 from ..utils.skill_utils import (
@@ -824,6 +825,7 @@ class RPC:
                         invoked_skills: Optional[list] = None,
                         project_skills: Optional[list] = None,
                         output_schema: Optional[dict] = None,
+                        project_capabilities: Optional[dict] = None,
                         ) -> dict:
         """
         LLM predict with dual behavior based on parameters
@@ -844,6 +846,7 @@ class RPC:
             skip_expansion: skip tool/configuration expand but keep the real user's identity
             output_schema: JSON schema of the answer (EL-7679): one structured model call, no agent.
                 Server-side only, never taken from request data.
+            project_capabilities: the discovery registry of a model-chat turn (#6748); server-side only.
 
         Returns:
             Dictionary with task_id (SIO) or result (API blocking)
@@ -958,6 +961,10 @@ class RPC:
                 self, blocked_error, sid, parsed, payload, chat_project_id, sio_event, start_event_content,
             )
         mark_free_form_secret(payload, free_form_secret)
+        if project_capabilities is not None:
+            # After {{secret.*}} is resolved: a name or description of the registry is text for the model, never a
+            # place a project secret is put into (#6748)
+            payload['project_capabilities'] = registry_of(project_capabilities, user_id)
 
         # Prefetch pgvector connstr here (pre-fork, in the non-forked parent process)
         # so the indexer worker doesn't have to resolve DNS/vault itself inside a

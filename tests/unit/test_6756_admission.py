@@ -625,6 +625,8 @@ def build_wrapper(ns, env, module, original):
         "self": module, "log": ns.log, "_original_start_task": original,
         "apply_envelope_gate": ns.caps.apply_envelope_gate, "stamp_predict_run_id": ns.run_id.stamp_predict_run_id,
         "admit_dispatch": ns.adm.admit_dispatch, "track_context": ns.adm.track_context,
+        "mint_capability_ticket": ns.capability_ticket.mint_capability_ticket,
+        "track_capability_ticket": ns.capability_ticket.track_capability_ticket,
     }
     exec(compile(text, "module.py", "exec"), namespace)  # pylint: disable=W0122
     return namespace["_maintenance_gated_start_task"]

@@ -223,7 +223,7 @@ class TestProjectSkillMentions:
 
     def test_collecting_project_candidates_hides_model_only_names_from_every_source(self, env, monkeypatch):
         catalog = [_entry(1, 'style-guide', user_invocable=False), _entry(2, 'reviewer')]
-        monkeypatch.setattr(env.mod, 'is_project_skills_in_chat_enabled', lambda project_id: True)
+        monkeypatch.setattr(env.mod, 'is_capability_discovery_enabled', lambda project_id: True)
         monkeypatch.setattr(env.mod, 'build_project_skill_catalog', lambda *args: list(catalog))
         seen = {}
 

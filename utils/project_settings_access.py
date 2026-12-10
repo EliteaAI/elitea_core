@@ -26,7 +26,7 @@ def _is_project_admin(project_id: int, user_id: int) -> bool:
         return False
 
 
-def _is_own_personal_project(project_id: int, user_id: int) -> bool:
+def is_own_personal_project(project_id: int, user_id: int) -> bool:
     try:
         personal_id = rpc_tools.RpcMixin().rpc.timeout(_RPC_TIMEOUT).projects_get_personal_project_id(
             user_id=user_id,
@@ -41,7 +41,7 @@ def can_manage_project_settings(project_id: int, user_id: int | None) -> bool:
     if not user_id:
         return False
     # Independent signals: a failing role lookup must not lock an owner out of their own project
-    return _is_project_admin(project_id, user_id) or _is_own_personal_project(project_id, user_id)
+    return _is_project_admin(project_id, user_id) or is_own_personal_project(project_id, user_id)
 
 
 def require_project_settings_admin(func):

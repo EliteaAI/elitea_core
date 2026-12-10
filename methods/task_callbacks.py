@@ -28,6 +28,7 @@ from ..models.enums.all import IndexDataStatus
 from ..models.message_group import ConversationMessageGroup
 from ..utils.admission import complete_context
 from ..utils.application_tools import cancel_toolkit_index_meta, resolve_toolkit_index_connection
+from ..utils.capability_ticket import drop_capability_ticket
 from ..utils.parallel_hitl import (
     INTERNAL_CONTINUE_TOKEN, merge_interrupts, pending_supervisor_decisions,
     update_supervisor_decision_phase,
@@ -73,6 +74,7 @@ class Method:
             complete_context(self, task_id)
         except Exception:  # pylint: disable=W0702,W0703
             log.exception("Execution context completion failed (task_id=%s)", task_id)
+        drop_capability_ticket(self, task_id)
         #
         # Parallel sub-agent dispatch (#4993 Track 2) runs BEFORE the callback
         # pop: SIO agent tasks (parked parents and their children) register no

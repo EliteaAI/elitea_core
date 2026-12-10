@@ -1,9 +1,11 @@
+import contextvars
 import difflib
 import re
+from contextlib import contextmanager
 
 from pylon.core.tools import log
 from sqlalchemy import func
-from tools import context, db, rpc_tools, this
+from tools import context, db, rpc_tools
 
 from .folder_access import build_folder_ids_exclusion_clause
 from .skill_files import list_runtime_manifests
@@ -14,7 +16,6 @@ from ..models.enums.all import ParticipantTypes
 from ..models.skill import Skill, SkillVersion
 
 
-PROJECT_SKILLS_CONFIG_TYPE = 'project_skills'
 SKILL_ORIGIN_PROJECT = 'project'
 SOCIAL_PLUGIN = 'social'
 BASE_VERSION_NAME = 'base'
@@ -26,52 +27,64 @@ class UnknownSkillMentionError(ValueError):
     pass
 
 
-def read_platform_project_skills_settings() -> dict:
-    platform_settings = (this.descriptor.config.get('skills') or {}).get('project_skills_in_chat') or {}
-    return {'available': platform_settings.get('available') is True}
+_TURN_FOLDER_LOOKUPS = contextvars.ContextVar('turn_folder_lookups', default=None)
 
 
-def is_project_skills_in_chat_enabled(project_id: int) -> bool:
-    if not read_platform_project_skills_settings()['available']:
-        return False
+@contextmanager
+def one_folder_lookup_per_turn():
+    """While a turn's payload is built, the folders closed to the chat's readers are read once per sender, for every
+    kind of entity, and shared by what the turn discloses (skills, agents, pipelines, toolkits). A folder holds one
+    kind, and each caller filters by its own kinds, so the wider answer changes no result."""
+    token = _TURN_FOLDER_LOOKUPS.set({})
     try:
-        record = rpc_tools.RpcMixin().rpc.timeout(3).configurations_get_first_filtered_project(
-            project_id=project_id, filter_fields={'type': PROJECT_SKILLS_CONFIG_TYPE},
-        )
-    except Exception as exc:  # pylint: disable=W0718
-        log.warning('Could not read project skills setting of project %s: %s', project_id, exc)
-        return False
-    project_choice = ((record or {}).get('data') or {}).get('enabled')
-    return project_choice is None or project_choice is True
+        yield
+    finally:
+        _TURN_FOLDER_LOOKUPS.reset(token)
 
 
-def build_project_skill_catalog(project_id: int, sender_id, conversation) -> list:
-    if get_support_config().get('project_id') == project_id:
-        return []
+def restricted_folder_ids_for_readers(project_id: int, sender_id, conversation, entity_types) -> list:
+    """Folders closed to any reader of the chat; read once per sender while one turn's payload is built."""
+    lookups = _TURN_FOLDER_LOOKUPS.get()
+    if lookups is None:
+        return read_restricted_folder_ids(project_id, sender_id, conversation, entity_types)
+    if (project_id, sender_id) not in lookups:
+        lookups[(project_id, sender_id)] = read_restricted_folder_ids(project_id, sender_id, conversation, None)
+    return lookups[(project_id, sender_id)]
+
+
+def read_restricted_folder_ids(project_id: int, sender_id, conversation, entity_types) -> list:
+    """Folders closed to any reader of the chat: the sender alone in a private chat, else every project member."""
     reader_ids = {
         str((participant.entity_meta or {}).get('id'))
         for participant in conversation.participants
         if participant.entity_name == ParticipantTypes.user.value
     }
+    rpc = rpc_tools.RpcMixin().rpc
+    if SOCIAL_PLUGIN not in context.module_manager.modules:
+        folder_owner_ids = set()
+    elif conversation.is_private and reader_ids <= {str(sender_id)}:
+        folder_owner_ids = {sender_id}
+    elif rpc.timeout(3).social_folder_permissions_supported(project_id):
+        folder_owner_ids = {int(member_id) for member_id in rpc.timeout(5).admin_get_users_ids_in_project(project_id=project_id) or []}
+    else:
+        folder_owner_ids = set()
+    return sorted({
+        folder_id
+        for owner_id in folder_owner_ids
+        for folder_id in rpc.timeout(3).social_get_restricted_folder_ids(
+            project_id=project_id, entity_type=entity_types, user_id=owner_id,
+        ) or []
+    })
+
+
+def build_project_skill_catalog(project_id: int, sender_id, conversation) -> list:
+    if get_support_config().get('project_id') == project_id:
+        return []
     try:
-        rpc = rpc_tools.RpcMixin().rpc
-        if SOCIAL_PLUGIN not in context.module_manager.modules:
-            folder_owner_ids = set()
-        elif conversation.is_private and reader_ids <= {str(sender_id)}:
-            folder_owner_ids = {sender_id}
-        elif rpc.timeout(3).social_folder_permissions_supported(project_id):
-            folder_owner_ids = {int(member_id) for member_id in rpc.timeout(5).admin_get_users_ids_in_project(project_id=project_id) or []}
-        else:
-            folder_owner_ids = set()
-        restricted_folder_ids = sorted({
-            folder_id
-            for owner_id in folder_owner_ids
-            for folder_id in rpc.timeout(3).social_get_restricted_folder_ids(
-                project_id=project_id, entity_type='skill', user_id=owner_id,
-            ) or []
-        })
+        restricted_folder_ids = restricted_folder_ids_for_readers(project_id, sender_id, conversation, 'skill')
         folder_filter = build_folder_ids_exclusion_clause('skill', Skill.id, restricted_folder_ids)
-        if restricted_folder_ids and folder_filter is None:
+        if restricted_folder_ids and folder_filter is None and read_restricted_folder_ids(
+                project_id, sender_id, conversation, 'skill'):
             raise RuntimeError('No folder filter for restricted skill folders; the social model lookup failed')
         with db.with_project_schema_session(project_id) as session:
             query = session.query(
