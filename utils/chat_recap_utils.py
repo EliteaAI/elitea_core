@@ -71,12 +71,16 @@ def store_chat_recap(project_id: int, conversation_id, text: str, turn, message_
         'updated_at': datetime.now(timezone.utc).isoformat(),
     }
     try:
-        from sqlalchemy import literal
+        from sqlalchemy import Integer, literal, or_
         from sqlalchemy.dialects.postgresql import JSONB
         from ..models.conversation import Conversation
+        stored_turn = Conversation.meta['recap']['turn'].astext.cast(Integer)
         with db.get_session(project_id) as session:
-            # JSONB merge so concurrent writers of other meta keys are not clobbered
-            updated = session.query(Conversation).filter(Conversation.uuid == str(conversation_id)).update(
+            # Conditional in one statement: a late older result never replaces a newer recap
+            updated = session.query(Conversation).filter(
+                Conversation.uuid == str(conversation_id),
+                or_(stored_turn.is_(None), stored_turn < int(turn or 0)),
+            ).update(
                 {Conversation.meta: Conversation.meta.op('||')(literal({'recap': recap}, type_=JSONB))},
                 synchronize_session=False,
             )
