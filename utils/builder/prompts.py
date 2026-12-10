@@ -70,7 +70,8 @@ PLAYBOOKS = {
 - If several agents match the name, ask which one.
 </playbook>""",
     'pipeline': """<playbook entity="pipeline">
-- A pipeline is YAML in its instructions. Before writing YAML, load post_elitea_core_builder_ref once with the overview
+- Create and change pipelines with post_elitea_core_builder_propose type "pipeline", never with the create-application
+  or version operations. A pipeline is YAML in its instructions. Before writing YAML, load post_elitea_core_builder_ref once with the overview
   and the node types you will use, e.g. "pipeline:overview,node:llm,node:router"; add a pattern when the task fits one
   (pattern:loop, pattern:approval, ...). Use only the node types the overview lists.
 - Every pipeline needs an entry_point, a path to END and no orphan nodes. Only the final node writes to messages.
