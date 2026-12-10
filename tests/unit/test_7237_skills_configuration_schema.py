@@ -20,19 +20,20 @@ def properties():
     return json.loads((PLUGIN_ROOT / 'admin_schema.json').read_text())['properties']
 
 
-def test_the_skills_section_holds_the_skill_limits_only(properties):
+def test_the_skills_paths_hold_the_skill_limits_and_the_discovery_switch(properties):
     assert [key for key, field in properties.items()
-            if field.get('section') == 'skills' and field['path'].startswith('skills.')] == [*SKILL_LIMITS]
+            if field.get('section') == 'skills' and field['path'].startswith('skills.')] == [
+        *SKILL_LIMITS, 'capability_discovery_available']
 
 
 def test_the_skills_section_also_shows_capability_discovery_and_nothing_else(properties):
     """#6748: the admin page lists a section's fields, so discovery sits with the skills it now decides."""
-    others = [field['path'] for field in properties.values()
-              if field.get('section') == 'skills' and not field['path'].startswith('skills.')]
+    others = [key for key, field in properties.items()
+              if field.get('section') == 'skills' and key not in SKILL_LIMITS]
 
-    assert others and all(path.startswith('capability_discovery.') for path in others)
-    assert [field.get('section') for field in properties.values()
-            if field.get('path', '').startswith('capability_discovery.')] == ['skills'] * len(others)
+    assert others and all(key.startswith('capability_discovery_') for key in others)
+    assert [field.get('section') for key, field in properties.items()
+            if key.startswith('capability_discovery_')] == ['skills'] * len(others)
 
 
 def test_runtime_no_longer_offers_a_skills_setting(properties):
@@ -51,12 +52,14 @@ def test_a_moved_limit_keeps_its_path_default_and_range(properties, key):
 
 
 def test_one_switch_covers_skills_and_the_other_kinds_and_defaults_off(properties):
-    """#6748: capability discovery replaced the project-skills switch; no field writes the old path any more."""
+    """#6748: capability discovery replaced the project-skills switch and is stored where it was, so its value carries over."""
     field = properties['capability_discovery_available']
 
     assert field['title'] == 'Allow automatic discovery of skills, agents, pipelines and toolkits'
-    assert (field['path'], field['default'], field['strict_type']) == ('capability_discovery.available', False, True)
+    assert (field['path'], field['default'], field['strict_type']) == (
+        'skills.project_skills_in_chat.available', False, True)
     assert 'project skills without chat participation' not in field['description']
     assert all(kind in field['description'] for kind in ('skills', 'agents', 'pipelines', 'toolkits'))
-    assert [key for key, each in properties.items() if 'project_skills_in_chat' in each.get('path', '')] == []
+    assert [key for key, each in properties.items() if 'project_skills_in_chat' in each.get('path', '')] == [
+        'capability_discovery_available']
 

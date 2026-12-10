@@ -101,7 +101,7 @@ class FetchSession(step_one.FakeSession):
 @pytest.fixture
 def fetch(cap, world, monkeypatch):
     step_one._load('utils/run_id.py', f'{PACKAGE}.utils.run_id')
-    world.config['capability_discovery'] = {'available': True}
+    world.config.setdefault('skills', {})['project_skills_in_chat'] = {'available': True}
     world.auditing, world.verdicts, world.audits, world.unsecreted = False, [], [], []
     world.permissions = {'models.applications.tool.details', 'models.applications.version.details'}
     world.denied_apps, world.prefetched, world.prefetch_calls, world.free_form = set(), None, [], False
@@ -428,7 +428,7 @@ class TestRefusals:
 
     def test_discovery_without_the_platform_flag_refuses(self, fetch, world):
         world.toolkits = [github()]
-        world.config['capability_discovery'] = {'available': False}
+        world.config.setdefault('skills', {})['project_skills_in_chat'] = {'available': False}
 
         assert fetched(fetch, world, 'toolkit:135') == {'ok': False, 'error': 'not_available'}
 
@@ -975,7 +975,7 @@ class TestTicketFetch:
         assert ticket not in repr(world.logs)
 
     @pytest.mark.parametrize('setup, code', [
-        (lambda world: world.config.update(capability_discovery={'available': False}), 'not_available'),
+        (lambda world: world.config.update(skills={'project_skills_in_chat': {'available': False}}), 'not_available'),
         (lambda world: world.chat.participants.append(participant('toolkit', 135)), 'attached'),
         (lambda world: world.permissions.discard('models.applications.tool.details'), 'not_allowed'),
         (lambda world: world.__dict__.update(restricted=[50], folder_items={50: [('toolkit', 135)]}), 'not_allowed'),
@@ -1033,10 +1033,10 @@ class TestTicketRevocation:
             self, fetch, tickets, world):
         world.toolkits, world.expanded = [github()], expanded_github()
         ticket = minted(world, tickets)
-        world.config['capability_discovery'] = {'available': False}
+        world.config.setdefault('skills', {})['project_skills_in_chat'] = {'available': False}
 
         tickets.drop_capability_ticket(main_module(world), TASK_ID)
-        world.config['capability_discovery'] = {'available': True}
+        world.config.setdefault('skills', {})['project_skills_in_chat'] = {'available': True}
 
         assert world.redis.values == {}
         assert ticketed(fetch, world, 'toolkit:135', ticket) == {'ok': False, 'error': 'not_available'}

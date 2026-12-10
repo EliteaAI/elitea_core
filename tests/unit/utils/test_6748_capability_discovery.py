@@ -360,7 +360,7 @@ class TestSwitches:
         ({'data': {'enabled': True}}, True), ({'data': {'enabled': False}}, False), ({'data': {'enabled': 'no'}}, False),
     ], ids=['no record', 'unset choice', 'empty record', 'project on', 'project off', 'non-boolean choice'])
     def test_with_the_platform_flag_a_project_is_on_unless_it_turned_discovery_off(self, cap, world, record, expected):
-        world.config['capability_discovery'] = {'available': True}
+        world.config.setdefault('skills', {})['project_skills_in_chat'] = {'available': True}
         world.record = record
 
         assert cap.is_capability_discovery_enabled(CHAT_PROJECT_ID) is expected
@@ -373,7 +373,7 @@ class TestSwitches:
         ({'data': {'enabled': None}}, ['capability_discovery']),
     ], ids=['chose on', 'chose off', 'no record', 'follows the platform'])
     def test_the_replaced_record_is_read_only_for_a_project_that_never_chose(self, cap, world, record, read_types):
-        world.config['capability_discovery'] = {'available': True}
+        world.config.setdefault('skills', {})['project_skills_in_chat'] = {'available': True}
         world.record = record
 
         cap.is_capability_discovery_enabled(CHAT_PROJECT_ID)
@@ -382,7 +382,7 @@ class TestSwitches:
 
     @pytest.mark.parametrize('available', [False, None, 'true'])
     def test_without_the_platform_flag_no_project_is_on_and_nothing_is_read(self, cap, world, available):
-        world.config['capability_discovery'] = {'available': available}
+        world.config.setdefault('skills', {})['project_skills_in_chat'] = {'available': available}
         world.record = {'data': {'enabled': True}}
 
         assert cap.is_capability_discovery_enabled(CHAT_PROJECT_ID) is False
@@ -392,7 +392,7 @@ class TestSwitches:
         (True, 'dummy', True), (False, 'dummy', False), (True, 'application', False),
     ], ids=['model chat, discovery on', 'model chat, discovery off', 'agent chat'])
     def test_a_turn_shares_its_folder_lookup_only_when_it_discovers(self, cap, world, available, sent_to, shared):
-        world.config['capability_discovery'] = {'available': available}
+        world.config.setdefault('skills', {})['project_skills_in_chat'] = {'available': available}
         build_payload = cap.one_folder_lookup_when_discovering(
             lambda session, msg_group, predict_payload, **options: (world.shared_lookup, options))
 
@@ -401,14 +401,14 @@ class TestSwitches:
         assert world.shared_lookup is False
 
     def test_an_agent_chat_never_reads_the_project_switch(self, cap, world):
-        world.config['capability_discovery'] = {'available': True}
+        world.config.setdefault('skills', {})['project_skills_in_chat'] = {'available': True}
 
         cap.one_folder_lookup_when_discovering(lambda *turn: None)('session', turn_to(cap, 'application'), PREDICT_PAYLOAD)
 
         assert world.record_reads == 0
 
     def test_a_model_chat_reads_the_project_switch_once_for_the_turn(self, cap, world):
-        world.config['capability_discovery'] = {'available': True}
+        world.config.setdefault('skills', {})['project_skills_in_chat'] = {'available': True}
         results = []
 
         def build_payload(session, msg_group, predict_payload):
@@ -422,7 +422,7 @@ class TestSwitches:
         assert cap.PROJECT_CAPABILITIES_KEY in results[0]
 
     def test_a_turn_decided_off_builds_no_registry_and_the_decision_ends_with_the_turn(self, cap, world):
-        world.config['capability_discovery'] = {'available': True}
+        world.config.setdefault('skills', {})['project_skills_in_chat'] = {'available': True}
         world.record = {'data': {'enabled': False}}
         results = []
 
@@ -438,17 +438,14 @@ class TestSwitches:
         assert results == [{}] and cap.PROJECT_CAPABILITIES_KEY in afterwards
 
     @pytest.mark.parametrize('config, replaced_record, expected', [
-        ({'skills': {'project_skills_in_chat': {'available': True}}}, None, False),
-        ({'capability_discovery': {}, 'skills': {'project_skills_in_chat': {'available': True}}}, None, False),
-        ({'capability_discovery': {'available': None}, 'skills': {'project_skills_in_chat': {'available': True}}},
-         None, False),
-        ({'capability_discovery': {'available': True}, 'skills': {'project_skills_in_chat': {'available': False}}},
-         None, True),
-        ({'capability_discovery': {'available': True}}, {'data': {'enabled': False}}, False),
-        ({'capability_discovery': {'available': True}}, {'data': {'enabled': True}}, True),
-    ], ids=['environment had skills on', 'empty section, skills were on', 'null value, skills were on',
-            'discovery on, skills were off', 'project had skills off', 'project had skills on'])
-    def test_the_replaced_platform_flag_turns_nothing_on_and_a_projects_replaced_skills_off_still_applies(
+        ({'skills': {'project_skills_in_chat': {'available': True}}}, None, True),
+        ({'skills': {'project_skills_in_chat': {'available': False}}}, None, False),
+        ({'capability_discovery': {'available': True}}, None, False),
+        ({'skills': {'project_skills_in_chat': {'available': True}}}, {'data': {'enabled': False}}, False),
+        ({'skills': {'project_skills_in_chat': {'available': True}}}, {'data': {'enabled': True}}, True),
+    ], ids=['environment had skills on', 'environment had skills off', 'a value at another path',
+            'project had skills off', 'project had skills on'])
+    def test_what_was_chosen_for_the_replaced_skills_switch_still_applies(
             self, cap, world, config, replaced_record, expected):
         world.config.update(config)
         world.replaced_record = replaced_record
@@ -456,13 +453,13 @@ class TestSwitches:
         assert cap.is_capability_discovery_enabled(CHAT_PROJECT_ID) is expected
 
     def test_a_projects_own_choice_wins_over_its_replaced_skills_choice(self, cap, world):
-        world.config['capability_discovery'] = {'available': True}
+        world.config.setdefault('skills', {})['project_skills_in_chat'] = {'available': True}
         world.record, world.replaced_record = {'data': {'enabled': True}}, {'data': {'enabled': False}}
 
         assert cap.is_capability_discovery_enabled(CHAT_PROJECT_ID) is True
 
     def test_a_failing_project_read_means_off(self, cap, world):
-        world.config['capability_discovery'] = {'available': True}
+        world.config.setdefault('skills', {})['project_skills_in_chat'] = {'available': True}
         world.record_error = RuntimeError('configurations down')
 
         assert cap.is_capability_discovery_enabled(CHAT_PROJECT_ID) is False
@@ -478,7 +475,7 @@ class TestSwitches:
         assert payload == {'user_input': 'hi'}
 
     def test_on_puts_the_registry_on_the_payload_also_when_it_is_empty(self, cap, world):
-        world.config['capability_discovery'] = {'available': True}
+        world.config.setdefault('skills', {})['project_skills_in_chat'] = {'available': True}
         payload = {}
 
         cap.add_project_capabilities(payload, CHAT_PROJECT_ID, SENDER_ID, conversation(), QUESTION_ID)
@@ -504,11 +501,12 @@ class TestLimits:
 
     def test_the_admin_schema_writes_where_the_registry_reads(self, cap):
         properties = json.loads((PLUGIN_ROOT / 'admin_schema.json').read_text())['properties']
-        fields = {key: field for key, field in properties.items()
-                  if field.get('path', '').startswith('capability_discovery.')}
+        fields = {key: field for key, field in properties.items() if key.startswith('capability_discovery_')}
 
         available = fields.pop('capability_discovery_available')
-        assert (available['path'], available['default'], available['strict_type']) == ('capability_discovery.available', False, True)
+        assert (available['path'], available['default'], available['strict_type']) == (
+            'skills.project_skills_in_chat.available', False, True)
+        assert all(field['path'].startswith('capability_discovery.') for field in fields.values())
         assert {field['path'].split('.', 1)[1]: (field['default'], field['minimum'], field['maximum'])
                 for field in fields.values()} == cap.LIMITS
 
@@ -604,7 +602,7 @@ class TestCaps:
 class TestRegistry:
     @pytest.fixture(autouse=True)
     def available(self, world):
-        world.config['capability_discovery'] = {'available': True}
+        world.config.setdefault('skills', {})['project_skills_in_chat'] = {'available': True}
 
     def test_agents_pipelines_and_toolkits_are_in_with_their_default_version(self, cap, world):
         world.applications = [
@@ -751,7 +749,7 @@ class TestConversationCounts:
             step(kind='thinking_step', parent_agent_name='Release Drafter', child_thread_id=PARKED_AGENT,
                  question_id=QUESTION_ID),
         ]
-        world.config['capability_discovery'] = {'available': True}
+        world.config.setdefault('skills', {})['project_skills_in_chat'] = {'available': True}
 
         assert registry(cap)['counts'] == {'run_agent': 1, 'loaded_toolkits': 1}
 
@@ -765,7 +763,7 @@ class TestConversationCounts:
 class TestFolderAndViewRules:
     @pytest.fixture(autouse=True)
     def available(self, world):
-        world.config['capability_discovery'] = {'available': True}
+        world.config.setdefault('skills', {})['project_skills_in_chat'] = {'available': True}
         world.applications = [agent(1, 10), agent(2, 20)]
         world.toolkits = [toolkit_row(7, 'gh')]
 

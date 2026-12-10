@@ -100,20 +100,15 @@ class TestSetting:
 
     @pytest.mark.parametrize('config, expected', [
         ({}, False),
-        ({'capability_discovery': {'available': True}}, True),
-        ({'capability_discovery': {'available': False}}, False),
-        ({'capability_discovery': {'available': 'true'}}, False),
-        ({'skills': {'project_skills_in_chat': {'available': True}}}, False),
-        ({'capability_discovery': {}, 'skills': {'project_skills_in_chat': {'available': True}}}, False),
-        ({'capability_discovery': {'available': None}, 'skills': {'project_skills_in_chat': {'available': True}}}, False),
-        ({'capability_discovery': {'available': False}, 'skills': {'project_skills_in_chat': {'available': True}}}, False),
-        ({'capability_discovery': {'available': True}, 'skills': {'project_skills_in_chat': {'available': False}}}, True),
+        ({'skills': {'project_skills_in_chat': {'available': True}}}, True),
+        ({'skills': {'project_skills_in_chat': {'available': False}}}, False),
         ({'skills': {'project_skills_in_chat': {'available': 'true'}}}, False),
+        ({'skills': {'project_skills_in_chat': {}}}, False),
         ({'skills': None}, False),
-    ], ids=['nothing stored', 'on', 'off', 'non-boolean value', 'only the replaced flag, on',
-            'empty section, replaced flag on', 'null value, replaced flag on', 'off, replaced flag on',
-            'on, replaced flag off', 'replaced flag non-boolean', 'no skills section'])
-    def test_only_the_saved_platform_setting_makes_discovery_available_whatever_the_replaced_flag_says(
+        ({'capability_discovery': {'available': True}}, False),
+    ], ids=['nothing stored', 'on', 'off', 'non-boolean value', 'empty switch', 'no skills section',
+            'a value at another path'])
+    def test_the_platform_setting_is_read_where_the_replaced_skills_switch_was_stored(
             self, switch, setting, config, expected):
         setting.config.update(config)
 
@@ -160,27 +155,27 @@ class TestSetting:
     ], ids=['no choice', 'project on', 'project off', 'skills were off', 'non-boolean choice'])
     def test_with_the_platform_setting_on_a_project_is_on_unless_it_turned_it_off(
             self, switch, setting, records, expected):
-        setting.config['capability_discovery'] = {'available': True}
+        setting.config.setdefault('skills', {})['project_skills_in_chat'] = {'available': True}
         setting.records = records
 
         assert switch.is_capability_discovery_enabled(CHAT_PROJECT_ID) is expected
 
     @pytest.mark.parametrize('available', [False, None, 'true'])
     def test_without_the_platform_setting_no_project_is_on_and_nothing_is_read(self, switch, setting, available):
-        setting.config['capability_discovery'] = {'available': available}
+        setting.config.setdefault('skills', {})['project_skills_in_chat'] = {'available': available}
         setting.records = _records(discovery={'enabled': True})
 
         assert switch.is_capability_discovery_enabled(CHAT_PROJECT_ID) is False
         assert setting.reads == 0
 
     def test_a_failing_read_means_off(self, switch, setting):
-        setting.config['capability_discovery'] = {'available': True}
+        setting.config.setdefault('skills', {})['project_skills_in_chat'] = {'available': True}
         setting.read_error = RuntimeError('configurations down')
 
         assert switch.is_capability_discovery_enabled(CHAT_PROJECT_ID) is False
 
     def test_while_a_turn_is_built_a_projects_switch_is_read_once_and_again_after_it(self, switch, setting):
-        setting.config['capability_discovery'] = {'available': True}
+        setting.config.setdefault('skills', {})['project_skills_in_chat'] = {'available': True}
 
         with switch.one_switch_read_per_turn():
             answers = [switch.is_capability_discovery_enabled(CHAT_PROJECT_ID) for _ in range(3)]
@@ -194,23 +189,24 @@ class TestSetting:
             CHAT_PROJECT_ID, CHAT_PROJECT_ID, PUBLIC_PROJECT_ID, CHAT_PROJECT_ID]
 
 
-class TestTheReplacedSwitchIsGone:
-    def test_no_admin_field_writes_the_replaced_path(self):
+class TestTheReplacedSwitchKeepsItsPath:
+    def test_only_the_discovery_switch_writes_the_replaced_path(self):
         properties = json.loads((PLUGIN_ROOT / 'admin_schema.json').read_text())['properties']
 
-        assert [key for key, field in properties.items() if 'project_skills_in_chat' in field.get('path', '')] == []
+        assert [key for key, field in properties.items() if 'project_skills_in_chat' in field.get('path', '')] == [
+            'capability_discovery_available']
 
     def test_its_settings_endpoint_is_gone(self):
         assert not (PLUGIN_ROOT / 'api/v2/project_skills_settings.py').exists()
 
-    def test_nothing_reads_the_replaced_platform_flag(self):
+    def test_only_the_discovery_switch_reads_the_replaced_platform_flag(self):
         readers = sorted(
             path.relative_to(PLUGIN_ROOT).as_posix()
             for path in [PLUGIN_ROOT / 'module.py', *(
                 path for folder in ('utils', 'rpc', 'api', 'methods') for path in (PLUGIN_ROOT / folder).rglob('*.py'))]
             if 'project_skills_in_chat' in path.read_text())
 
-        assert readers == []
+        assert readers == ['utils/capability_discovery_switch.py']
 
 
 
@@ -683,14 +679,13 @@ class TestChatTurn:
         assert [skill['skill_version_id'] for skill in without[env.mod.CHAT_SKILLS_KEY]] == [101]
 
     @pytest.mark.parametrize('config, records, offered', [
-        ({'capability_discovery': {'available': True}}, [], True),
-        ({'capability_discovery': {'available': False}, 'skills': {'project_skills_in_chat': {'available': True}}}, [], False),
+        ({'skills': {'project_skills_in_chat': {'available': True}}}, [], True),
+        ({'skills': {'project_skills_in_chat': {'available': False}}}, [], False),
         ({}, [], False),
-        ({'skills': {'project_skills_in_chat': {'available': True}}}, [], False),
-        ({'capability_discovery': {'available': True}}, _records(discovery={'enabled': False}), False),
-        ({'capability_discovery': {'available': True}}, _records(skills={'enabled': False}), False),
-    ], ids=['discovery on', 'discovery off', 'nothing stored', 'only the replaced platform switch on',
-            'project turned discovery off', 'project had turned skills off'])
+        ({'skills': {'project_skills_in_chat': {'available': True}}}, _records(discovery={'enabled': False}), False),
+        ({'skills': {'project_skills_in_chat': {'available': True}}}, _records(skills={'enabled': False}), False),
+    ], ids=['discovery on', 'discovery off', 'nothing stored', 'project turned discovery off',
+            'project had turned skills off'])
     def test_the_stored_settings_decide_whether_a_turn_gets_project_skills(
             self, env, catalog, monkeypatch, config, records, offered):
         switch = sys.modules[f'{PACKAGE}.utils.capability_discovery_switch']

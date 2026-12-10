@@ -21,7 +21,7 @@ from tools import db, rpc_tools, this
 from .admission import _identity_modes
 from .authors import get_authors_data
 from .capability_discovery_switch import (
-    SETTINGS_TYPE, is_capability_discovery_enabled, one_switch_read_per_turn, platform_section,
+    SETTINGS_TYPE, is_capability_discovery_enabled, one_switch_read_per_turn, platform_limits_section,
 )
 from .credential_decision import _declared_uses, _is_credential_dict, toolkit_secret_fields
 from .credential_slots import has_free_form_secret
@@ -752,7 +752,7 @@ def count_capability_calls(steps, question_id) -> dict:
 def build_project_capabilities(project_id: int, sender_id, conversation, question_id) -> dict:
     """The ``project_capabilities`` of a model-chat turn; a registry that cannot be read is empty (fail closed)."""
     capabilities = {
-        'entries': [], 'settings': read_capability_discovery_limits(platform_section()),
+        'entries': [], 'settings': read_capability_discovery_limits(platform_limits_section()),
         'counts': {'run_agent': 0, 'loaded_toolkits': 0}, 'truncated': False, SENDER_KEY: sender_id,
     }
     try:

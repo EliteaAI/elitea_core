@@ -825,7 +825,7 @@
       "type": "boolean",
       "title": "Allow automatic discovery of skills, agents, pipelines and toolkits",
       "description": "Let chats load the skills of their project, and chats with no agent selected find and use its agents, pipelines and toolkits, without adding them to the chat. Off until it is turned on here; each project can turn it off for itself.",
-      "path": "capability_discovery.available",
+      "path": "skills.project_skills_in_chat.available",
       "section": "skills",
       "strict_type": true,
       "default": false,

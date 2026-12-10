@@ -1,7 +1,7 @@
 """Whether capability discovery is on (#6748): the platform setting, then the project's own choice.
 
-It replaced the separate "project skills in chat" switch (#7126). The platform makes discovery available only by
-its own saved setting. A project that never chose, and had turned the old switch off, stays off.
+It replaced the separate "project skills in chat" switch (#7126) and keeps what was chosen for it: the platform
+setting is stored where that switch was, and a project that never chose, and had turned the old switch off, stays off.
 """
 import contextvars
 from contextlib import contextmanager
@@ -14,12 +14,14 @@ SETTINGS_TYPE = 'capability_discovery'
 _TURN_SWITCHES = contextvars.ContextVar('turn_capability_discovery_switches', default=None)
 
 
-def platform_section() -> dict:
+def platform_limits_section() -> dict:
     return this.descriptor.config.get(SETTINGS_TYPE) or {}
 
 
 def read_platform_capability_discovery_settings() -> dict:
-    return {'available': platform_section().get('available') is True}
+    # Stored at the path of the switch it replaced, so a platform that had project skills on has discovery on
+    replaced_switch = (this.descriptor.config.get('skills') or {}).get('project_skills_in_chat') or {}
+    return {'available': replaced_switch.get('available') is True}
 
 
 def settings_record(project_id: int, record_type: str):
