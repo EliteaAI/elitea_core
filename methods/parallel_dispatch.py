@@ -170,6 +170,11 @@ def _k_reconcile_task(parent_thread_id, epoch):
     return f"parallel_reconcile_task:{parent_thread_id}:{epoch}"
 
 
+def _k_parked_task(task_id):
+    """Parked task -> its epoch, so a status poll can follow a park without decoding the result (#7960)."""
+    return f"parallel_parked_task:{task_id}"
+
+
 def _decode(value):
     return value.decode() if isinstance(value, bytes) else value
 
@@ -323,6 +328,15 @@ class Method:  # pylint: disable=E1101,R0903,W0201
                 parent_thread_id, epoch,
             )
             return
+
+        try:
+            self.get_redis_client().set(  # pylint: disable=E1101
+                _k_parked_task(parent_task_id),
+                json.dumps({'thread_id': parent_thread_id, 'dispatch_epoch': epoch}),
+                ex=_RECONCILE_PAYLOAD_TTL,
+            )
+        except Exception:  # pylint: disable=W0703
+            log.exception("[PARALLEL] parked task pointer failed (parent=%s epoch=%s)", parent_thread_id, epoch)
 
         # Stash the self-contained reconcile re-invoke payload in Redis, keyed by
         # (parent_thread_id, epoch). parent_task_id is carried so the reconcile
@@ -816,6 +830,16 @@ class Method:  # pylint: disable=E1101,R0903,W0201
         try:
             return json.loads(raw)
         except Exception:  # pylint: disable=W0703
+            return None
+
+    @web.method()
+    def parallel_dispatch_parked_epoch(self, task_id):
+        """``{thread_id, dispatch_epoch}`` if ``task_id`` parked a fan-out, else None."""
+        try:
+            raw = self.get_redis_client().get(_k_parked_task(task_id))  # pylint: disable=E1101
+            return json.loads(raw) if raw is not None else None
+        except Exception:  # pylint: disable=W0703
+            log.exception("[PARALLEL] parked task pointer read failed (task=%s)", task_id)
             return None
 
     @web.method()

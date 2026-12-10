@@ -296,7 +296,9 @@ def predict(monkeypatch):
         context=types.SimpleNamespace(event_manager=types.SimpleNamespace(
             fire_event=lambda name, payload: world.events.append((name, payload)))),
         task_node=types.SimpleNamespace(
-            start_task=start_task, join_task=lambda *_a, **_k: world.joined, stop_task=world.stopped.append))
+            start_task=start_task, join_task=lambda *_a, **_k: world.joined, stop_task=world.stopped.append),
+        stop_task=lambda task_id: world.platform_stopped.append(task_id))
+    world.platform_stopped = []
 
     def run(**kwargs):
         options = {"payload_in": {"user_input": "hi"}, "predict_wait": False, **kwargs}
@@ -395,3 +397,43 @@ def test_a_sync_run_returns_the_worker_result_unchanged(predict):
 
     assert predict.run(predict_wait=True) == {"chat_history": [{"content": "Blue and red."}]}
     assert not predict.row.timed_out and not predict.row.discarded
+
+
+# --- #7960: a parked fan-out in a blocking call ---------------------------------------------------
+
+_PARKED = {"parallel_parked": True, "thread_id": "th", "dispatch_epoch": "e1"}
+
+
+@pytest.fixture
+def parked(predict, monkeypatch):
+    """do_predict whose first join parks; `parked.follow` is what the fan-out follow returns."""
+    real = importlib.util.module_from_spec(importlib.util.spec_from_file_location(
+        "parked_result_real", PLUGIN_ROOT / "utils/parked_result.py"))
+    real.__spec__.loader.exec_module(real)
+    predict.joined = dict(_PARKED)
+    predict.follow = real.Outcome(real.FINAL, "task-1", "stopped", {"output_text": "final"})
+    _install(monkeypatch, f"{PKG}.utils.parked_result", FINAL=real.FINAL, PENDING=real.PENDING,
+             platform_park_io=lambda _module: types.SimpleNamespace(clock=lambda: 0.0),
+             follow_parked=lambda *_a, **_k: predict.follow)
+    predict.real = real
+    return predict
+
+
+def test_a_parked_sync_run_returns_the_reconciled_answer(parked):
+    assert parked.run(predict_wait=True) == {"output_text": "final"}
+    assert not parked.row.timed_out and parked.platform_stopped == []
+
+
+def test_a_parked_sync_timeout_stops_the_run_and_closes_the_row(parked):
+    # The reconcile T2 is still running when the call's time is up: the run and its row end, as on a first-join timeout
+    parked.follow = parked.real.Outcome(parked.real.PENDING, "task-2", view={"phase": "parked"})
+    assert parked.run(predict_wait=True) == {"error": "Timeout"}
+    assert parked.platform_stopped == ["task-1", "task-2"] and parked.row.timed_out
+
+
+def test_a_parked_sync_failure_leaves_the_row_to_the_worker(parked):
+    # A stalled or cancelled fan-out already ended on the worker; the call reports it, nothing is stopped
+    parked.follow = parked.real.Outcome(parked.real.FAILED, "task-2", view={"phase": "failed"}, reason="stalled")
+    result = parked.run(predict_wait=True)
+    assert "stalled" in result["error"] and "parallel_parked" not in result
+    assert parked.platform_stopped == [] and not parked.row.timed_out
