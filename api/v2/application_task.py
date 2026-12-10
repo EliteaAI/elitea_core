@@ -14,10 +14,21 @@ class PromptLibAPI(api_tools.APIModeHandler):
     @api_tools.endpoint_metrics
     def get(self, project_id: int, task_id: str, **kwargs):
         try:
-            current_status = self.module.task_node.get_task_status(task_id)
-            #
+            node = self.module.task_node
             with_meta = request.args.get("meta", "no").lower().strip() in ["yes", "true"]
             with_result = request.args.get("result", "no").lower().strip() in ["yes", "true"]
+            current_status = node.get_task_status(task_id)
+            # A parked parent (#7960) is reported through its reconcile chain, never its raw result
+            from ...utils.parked_result import platform_park_io, resolve_status, resolve_task_chain  # pylint: disable=C0415
+            io = platform_park_io(self.module)
+            if with_result:
+                chain = resolve_task_chain(
+                    task_id, current_status, node.get_task_result(task_id),
+                    status_of=node.get_task_status, result_of=node.get_task_result, io=io,
+                )
+            else:
+                chain = resolve_status(task_id, current_status, status_of=node.get_task_status, io=io)
+            current_status = chain['status']
             #
             result = {
                 "status": current_status,
@@ -27,7 +38,9 @@ class PromptLibAPI(api_tools.APIModeHandler):
                 result["meta"] = self.module.task_node.get_task_meta(task_id)
             #
             if with_result:
-                result["result"] = self.module.task_node.get_task_result(task_id)
+                result["result"] = chain["result"]
+                if chain["final_task_id"] != task_id:
+                    result["final_task_id"] = chain["final_task_id"]
             #
             return result
         except Exception as e:
