@@ -73,6 +73,7 @@ class SioEvents(StrEnum):
     tts_word_timings = 'tts_word_timings'
 
     next_input_suggestion_ready = 'next_input_suggestion_ready'
+    chat_recap_ready = 'chat_recap_ready'
 
     eval_run_progress = 'eval_run_progress'
     eval_run_enter_room = 'eval_run_enter_room'

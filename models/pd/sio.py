@@ -59,3 +59,12 @@ class NextInputSuggestionPayload(BaseModel):
     @classmethod
     def cap_suggestions(cls, v: list[str]) -> list[str]:
         return v[:3]
+
+
+class ChatRecapPayload(BaseModel):
+    project_id: int
+    conversation_id: str
+    recap: str
+    max_chars: int = 600
+    turn: int | None = None
+    message_id: str | None = None

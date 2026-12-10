@@ -44,7 +44,7 @@ from .utils.scheduler_bindings import (
 )
 from pydantic import ValidationError
 
-from .models.pd.sio import NextInputSuggestionPayload
+from .models.pd.sio import NextInputSuggestionPayload, ChatRecapPayload
 from .utils.sio_utils import SioEvents
 from .scripts.tool_icons import download_github_repo_zip, unzip_file
 from .utils.prompt_eliminate_utils import prompt_2_agent_migration
@@ -1243,6 +1243,7 @@ class Module(module.ModuleModel):
         self.event_node.subscribe("voice_asr_vad_flush", self.voice_asr_vad_flush)
         # Next-input suggestion (indexer → pylon_main → browser)
         self.event_node.subscribe("next_input_suggestion_ready", self.next_input_suggestion_ready)
+        self.event_node.subscribe("chat_recap_ready", self.chat_recap_ready)
         # self.event_node.subscribe("log_data", self.log_data)
         # configurations
         self.event_node.subscribe("application_toolkit_configurations_collected", self.toolkit_configurations_collected)
@@ -1446,6 +1447,22 @@ class Module(module.ModuleModel):
         if sid:
             self.context.sio.emit(SioEvents.asr_vad_flush, {}, to=sid)
 
+    def chat_recap_ready(self, event: str, payload: dict, *args):
+        from .utils.chat_recap_utils import store_chat_recap
+        from .utils.sio_utils import get_chat_room
+        try:
+            p = ChatRecapPayload.model_validate(payload)
+        except ValidationError:
+            log.warning("chat_recap_ready: invalid payload")
+            return
+        recap = store_chat_recap(p.project_id, p.conversation_id, p.recap, p.turn, p.message_id, p.max_chars)
+        if recap:
+            self.context.sio.emit(
+                SioEvents.chat_recap_ready,
+                {"conversation_id": p.conversation_id, "recap": recap},
+                room=get_chat_room(p.conversation_id),
+            )
+
     def next_input_suggestion_ready(self, event: str, payload: dict, *args):
         try:
             p = NextInputSuggestionPayload.model_validate(payload)
@@ -1508,6 +1525,7 @@ class Module(module.ModuleModel):
         self.event_node.unsubscribe("voice_tts_done", self.voice_tts_done)
         self.event_node.unsubscribe("voice_tts_error", self.voice_tts_error)
         self.event_node.unsubscribe("next_input_suggestion_ready", self.next_input_suggestion_ready)
+        self.event_node.unsubscribe("chat_recap_ready", self.chat_recap_ready)
         self.event_node.unsubscribe("voice_asr_transcript_delta", self.voice_asr_transcript_delta)
         self.event_node.unsubscribe("voice_asr_transcript_done", self.voice_asr_transcript_done)
         self.event_node.unsubscribe("voice_asr_error", self.voice_asr_error)
