@@ -23,6 +23,9 @@ TICKET_KWARG = 'capability_ticket'
 TICKET_TASK = 'indexer_predict_agent'
 TICKET_KEY = 'c6748:ticket:'
 TASK_KEY = 'c6748:ticket-task:'
+OFFER_KWARG = 'capability_offer'
+OFFER_KEY = 'c6748:offer:'
+CALLS_SUFFIX = ':calls'
 RECORD_FIELDS = frozenset({
     'user_id', 'project_id', 'conversation_id', 'message_id', 'execution_generation', 'run_id', 'task_name',
 })
@@ -114,6 +117,32 @@ def track_capability_ticket(module, task_id, ticket) -> None:
         log.error('[Capabilities] A run ticket could not be tracked (%s)', type(exc).__name__)
 
 
+def drop_capability_offer(module, presented) -> None:
+    """Forget the offer kept for a dispatch whose task did not start."""
+    if not isinstance(presented, str) or not presented:
+        return
+    try:
+        module.get_redis_client().delete(offer_key(presented), offer_key(presented) + CALLS_SUFFIX)
+    except Exception as exc:  # pylint: disable=W0718
+        log.warning('[Capabilities] A run offer could not be dropped (%s)', type(exc).__name__)
+
+
+def held_capability_offer(module, task_id) -> Optional[dict]:
+    """The offer kept for the ticket a task holds, so a re-invoke of that task can be offered the same entities."""
+    try:
+        client = module.get_redis_client()
+        held = client.get(TASK_KEY + str(task_id))
+        if not held:
+            return None
+        held = held.decode() if isinstance(held, bytes) else held
+        raw = client.get(OFFER_KEY + held[len(TICKET_KEY):])
+        offer = json.loads(raw) if raw else None
+    except Exception as exc:  # pylint: disable=W0718
+        log.warning('[Capabilities] A run offer could not be read (%s)', type(exc).__name__)
+        return None
+    return offer if isinstance(offer, dict) else None
+
+
 def drop_capability_ticket(module, task_id) -> None:
     """A task stopped: the ticket it held, if any, is refused from now on, whatever the platform setting is now."""
     try:
@@ -122,7 +151,10 @@ def drop_capability_ticket(module, task_id) -> None:
         pipe.delete(TASK_KEY + str(task_id))
         held = pipe.execute()[0]
         if held:
-            module.get_redis_client().delete(held)
+            held = held.decode() if isinstance(held, bytes) else held
+            # The offer of the run is kept under the same digest as its ticket
+            offer = OFFER_KEY + held[len(TICKET_KEY):]
+            module.get_redis_client().delete(held, offer, offer + CALLS_SUFFIX)
     except Exception as exc:  # pylint: disable=W0718
         log.warning('[Capabilities] A run ticket could not be dropped (%s)', type(exc).__name__)
 
@@ -144,3 +176,27 @@ def read_capability_ticket(module, ticket) -> Optional[dict]:
         log.error('[Capabilities] A run ticket could not be read (%s)', type(exc).__name__)
         return None
     return record if is_record(record) else None
+
+
+def offer_key(presented: str) -> str:
+    """The Redis key of a run's offer: by the digest of what the run presents, its ticket or its context."""
+    return OFFER_KEY + hashlib.sha256(presented.encode('utf-8')).hexdigest()
+
+
+def store_capability_offer(module, call_kwargs: dict, presented) -> None:
+    """Keep the offer of a dispatch under what its run will present; an offer on the payload never reaches the task."""
+    payload = call_kwargs.get('kwargs')
+    offer = payload.pop(OFFER_KWARG, None) if isinstance(payload, dict) else None
+    if not isinstance(offer, dict) or not isinstance(presented, str) or not presented:
+        return
+    try:
+        module.get_redis_client().set(offer_key(presented), json.dumps(offer), ex=ticket_ttl_s(module))
+    except Exception as exc:  # pylint: disable=W0718
+        log.error('[Capabilities] A run offer was not stored (%s)', type(exc).__name__)
+
+
+def read_capability_offer(module, presented: str) -> Optional[dict]:
+    raw = module.get_redis_client().get(offer_key(presented))
+    offer = json.loads(raw) if raw else None
+    is_offer = isinstance(offer, dict) and isinstance(offer.get('model'), str) and isinstance(offer.get('hashes'), dict)
+    return offer if is_offer else None

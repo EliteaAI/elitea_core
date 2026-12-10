@@ -61,17 +61,34 @@ class FakeRedis:
         if self.down:
             raise ConnectionError('redis is down')
 
-    def set(self, key, value, ex=None):
+    def set(self, key, value, ex=None, nx=False):
         self._reach()
+        if nx and key in self.values:
+            return None
         self.values[key], self.ttls[key] = value, ex
+        return True
+
+    def exists(self, key):
+        self._reach()
+        return int(key in self.values)
+
+    def incr(self, key):
+        self._reach()
+        self.values[key] = int(self.values.get(key, 0)) + 1
+        return self.values[key]
+
+    def expire(self, key, seconds):
+        self._reach()
+        self.ttls[key] = seconds
 
     def get(self, key):
         self._reach()
         return self.values.get(key)
 
-    def delete(self, key):
+    def delete(self, *keys):
         self._reach()
-        self.values.pop(key, None)
+        for key in keys:
+            self.values.pop(key, None)
 
     def pipeline(self, transaction=False):
         return FakePipeline(self)
@@ -231,6 +248,8 @@ class Dispatcher:
             'admit_dispatch': self.admit, 'track_context': lambda *a, **k: None,
             'mint_capability_ticket': tickets.mint_capability_ticket,
             'track_capability_ticket': tickets.track_capability_ticket,
+            'store_capability_offer': tickets.store_capability_offer,
+            'drop_capability_offer': tickets.drop_capability_offer,
         }
         exec(compile(text, 'module.py', 'exec'), namespace)  # pylint: disable=W0122
         self.start_task = namespace['_maintenance_gated_start_task']
@@ -646,7 +665,9 @@ class TestWiring:
         module = (PLUGIN_ROOT / 'module.py').read_text()
         api_sources = '\n'.join(path.read_text() for path in (PLUGIN_ROOT / 'api').rglob('*.py'))
 
-        assert 'self.fetch_discovered_capability, name=CAPABILITY_FETCH_HANDLER' in module
+        assert '(self.fetch_discovered_capability, CAPABILITY_FETCH_HANDLER)' in module
+        assert 'rpc_node.register(method, name=handler_name)' in module
+        assert 'rpc_node.unregister(method, name=handler_name)' in module
         assert 'self._register_capability_fetch()' in module and 'self._unregister_capability_fetch()' in module
         assert 'capability_fetch' not in api_sources and 'fetch_discovered_capability' not in api_sources
 

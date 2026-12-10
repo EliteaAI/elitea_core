@@ -32,7 +32,10 @@ from .utils.schedule_settings import register_schedule_settings_type
 from .utils.eval_history_consent import register_eval_history_settings_type
 from .utils.project_capabilities import register_capability_discovery_settings_type
 from .utils.capability_fetch import CAPABILITY_FETCH_HANDLER
-from .utils.capability_ticket import mint_capability_ticket, track_capability_ticket
+from .utils.capability_rank import CAPABILITY_RANK_HANDLER
+from .utils.capability_ticket import (
+    drop_capability_offer, mint_capability_ticket, store_capability_offer, track_capability_ticket,
+)
 from .utils.worker_capabilities import (
     CAPABILITIES_EVENT,
     CAPABILITIES_REQUEST_EVENT,
@@ -748,20 +751,22 @@ class Module(module.ModuleModel):
     def _register_capability_fetch(self):
         """The worker-bus fetch of discovered entities (#6748). Registered whatever the governance mode: each call
         is answered only for a live admitted model-chat run, or outside enforce for the run a live ticket was minted for."""
-        try:
-            this.for_module("worker_client").module.rpc_node.register(
-                self.fetch_discovered_capability, name=CAPABILITY_FETCH_HANDLER,
-            )
-        except Exception as exc:  # pylint: disable=W0703
-            log.error("Failed to register %s (%s)", CAPABILITY_FETCH_HANDLER, type(exc).__name__)
+        for method, handler_name in self._capability_handlers():
+            try:
+                this.for_module("worker_client").module.rpc_node.register(method, name=handler_name)
+            except Exception as exc:  # pylint: disable=W0703
+                log.error("Failed to register %s (%s)", handler_name, type(exc).__name__)
+
+    def _capability_handlers(self):
+        return ((self.fetch_discovered_capability, CAPABILITY_FETCH_HANDLER),
+                (self.rank_discovered_capabilities, CAPABILITY_RANK_HANDLER))
 
     def _unregister_capability_fetch(self):
-        try:
-            this.for_module("worker_client").module.rpc_node.unregister(
-                self.fetch_discovered_capability, name=CAPABILITY_FETCH_HANDLER,
-            )
-        except Exception as exc:  # pylint: disable=W0703
-            log.warning("Failed to unregister %s (%s)", CAPABILITY_FETCH_HANDLER, type(exc).__name__)
+        for method, handler_name in self._capability_handlers():
+            try:
+                this.for_module("worker_client").module.rpc_node.unregister(method, name=handler_name)
+            except Exception as exc:  # pylint: disable=W0703
+                log.warning("Failed to unregister %s (%s)", handler_name, type(exc).__name__)
 
     # --- credential governance switch (#7120, C-1009) ---------------------------------------------------------------
 
@@ -1175,11 +1180,12 @@ class Module(module.ModuleModel):
             apply_input_guardrail(kwargs)
             stamp_predict_run_id(kwargs)
             after_dispatch = []   # audit only: its evaluation waits for nothing, so it runs once the task is started
-            capability_ticket, task_id = None, None
+            capability_ticket, task_id, context_ref = None, None, None
             try:
                 name = args[0] if args else kwargs.get("name")
                 context_ref = admit_dispatch(self, name, kwargs, admission, effective, after_dispatch)
                 capability_ticket = mint_capability_ticket(self, name, kwargs)
+                store_capability_offer(self, kwargs, capability_ticket or context_ref)
                 # a mandate run carries its time limit here (admit_dispatch); it is for Main only, the worker never sees it
                 deadline = (kwargs.get("meta") or {}).pop("context_deadline", None) if context_ref else None
                 task_id = _original_start_task(*args, **kwargs)
@@ -1188,6 +1194,8 @@ class Module(module.ModuleModel):
                 return task_id
             finally:
                 track_capability_ticket(self, task_id, capability_ticket)
+                if task_id is None:
+                    drop_capability_offer(self, capability_ticket or context_ref)
                 for evaluate in after_dispatch:
                     try:
                         evaluate()

@@ -272,6 +272,8 @@ class Method:  # pylint: disable=E1101,R0903,W0201
             )
         parent_thread_id = parent_result.get('thread_id')
         reconcile_payload = parent_result.get('reconcile_payload') or {}
+        # The reconcile ranks with the entities and kept scores of the turn it continues (#6748)
+        reconcile_payload = {**reconcile_payload, **self.reconcile_offer_kwargs(parent_task_id)}
         project_id = parent_meta.get('project_id')
         parent_stream_id = parent_result.get('parent_stream_id')
         parent_message_id = parent_result.get('parent_message_id')

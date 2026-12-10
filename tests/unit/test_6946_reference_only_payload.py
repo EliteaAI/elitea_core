@@ -584,12 +584,18 @@ class Launcher:
         self.task_node = types.SimpleNamespace(start_task=self.start_task)
         self.ns, self.env = ns, env
         self.redis = types.SimpleNamespace(set=lambda *a, **k: True, hset=lambda *a, **k: 1)
+        self.offer_kwargs, self.reconcile_stash, self.offer_asked_for = {}, None, None
 
     def get_redis_client(self):
         return self.redis
 
-    def _parallel_reconcile_stash(self, *_args, **_kwargs):
+    def _parallel_reconcile_stash(self, *args, **_kwargs):
+        self.reconcile_stash = args
         return None
+
+    def reconcile_offer_kwargs(self, task_id):
+        self.offer_asked_for = task_id
+        return self.offer_kwargs
 
     def _parallel_prime_gate(self, *_args, **_kwargs):
         return None
@@ -994,6 +1000,19 @@ def test_a_legacy_launch_does_not_touch_any_context(ns, env, parallel):
     launch(launcher, {"thread_id": "root:B:c", "envelope": {"context_ref": str(uuid.uuid4())}})
     env.unpoison()
     assert launcher.order == ["stash", "start"]
+
+
+@pytest.mark.parametrize("offer_kwargs", [{}, {"capability_offer": {"model": "m", "hashes": {"agent:1": "a" * 16}}}],
+                         ids=["no offer", "an offer"])
+def test_the_reconcile_is_handed_the_parked_parents_ranking_offer(ns, env, parallel, offer_kwargs):
+    """#6748: the reconcile ranks with the entities and kept scores of the turn it continues."""
+    launcher = make_launcher(parallel, ns, env, governed=False)
+    launcher.offer_kwargs = offer_kwargs
+    launch(launcher, {"thread_id": "root:B:c"})
+
+    _thread_id, _epoch, stash = launcher.reconcile_stash
+    assert launcher.offer_asked_for == "parent-task"
+    assert {key: value for key, value in stash["reconcile_payload"].items() if key == "capability_offer"} == offer_kwargs
 
 
 def test_the_reconcile_run_is_tracked_so_it_closes_the_context_when_it_stops(ns, env, parallel):

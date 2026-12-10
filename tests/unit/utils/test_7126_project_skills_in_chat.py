@@ -409,7 +409,7 @@ class TestOneLookupPerTurn:
                                 if isinstance(node, ast.FunctionDef) and node.name == 'generate_payload')
 
         assert [ast.unparse(decorator) for decorator in generate_payload.decorator_list] == [
-            'one_folder_lookup_when_discovering']
+            'one_folder_lookup_when_discovering', 'rank_by_embeddings_when_discovering']
 
 
 class TestFolderFilter:

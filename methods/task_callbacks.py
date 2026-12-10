@@ -74,7 +74,6 @@ class Method:
             complete_context(self, task_id)
         except Exception:  # pylint: disable=W0702,W0703
             log.exception("Execution context completion failed (task_id=%s)", task_id)
-        drop_capability_ticket(self, task_id)
         #
         # Parallel sub-agent dispatch (#4993 Track 2) runs BEFORE the callback
         # pop: SIO agent tasks (parked parents and their children) register no
@@ -88,6 +87,8 @@ class Method:
             self._maybe_recover_supervised_hitl(task_id)
         except Exception:  # pylint: disable=W0702,W0703
             log.exception("Parallel HITL recovery failed (task_id=%s)", task_id)
+        # After the parallel dispatch, which hands a parked parent's offer to its reconcile
+        drop_capability_ticket(self, task_id)
         #
         # Reconcile any index_data run that was hard-killed by this Stop: an inline
         # index_data run in the agent worker never writes its terminal state when the

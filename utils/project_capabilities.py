@@ -21,10 +21,11 @@ from tools import db, rpc_tools, this
 from .admission import _identity_modes
 from .authors import get_authors_data
 from .capability_discovery_switch import (
-    SETTINGS_TYPE, is_capability_discovery_enabled, one_switch_read_per_turn, platform_limits_section,
+    SETTINGS_TYPE, is_capability_discovery_enabled, is_ranked_by_embeddings, one_switch_read_per_turn,
 )
 from .credential_decision import _declared_uses, _is_credential_dict, toolkit_secret_fields
 from .credential_slots import has_free_form_secret
+from .capability_vectors import entry_hashes
 from .folder_access import APPLICATION_ENTITY_TYPES, TOOLKIT_ENTITY_TYPES, build_folder_ids_exclusion_clause
 from .governance import is_governed
 from .internal_obo import INTERNAL_MCP_ORIGIN_NOT_ALLOWED, has_internal_mcp, inspect_internal_mcp
@@ -43,6 +44,10 @@ from ..models.message_trace_step import MessageTraceStep
 OWNER = 'elitea_core'
 PROJECT_CAPABILITIES_KEY = '_project_capabilities'
 SENDER_KEY = 'sender_id'
+TEXT_HASHES_KEY = 'text_hashes'
+OFFER_KEY = 'offer'
+# What Main keeps of a registry and the run never receives
+SERVER_SIDE_KEYS = frozenset({SENDER_KEY, TEXT_HASHES_KEY, OFFER_KEY})
 KIND_AGENT, KIND_PIPELINE, KIND_TOOLKIT = 'agent', 'pipeline', 'toolkit'
 KINDS = (KIND_AGENT, KIND_PIPELINE, KIND_TOOLKIT)
 APPLICATION_TOOLKIT_TYPE = 'application'
@@ -50,14 +55,14 @@ RUN_AGENT_TOOL, LOAD_TOOLKIT_TOOL, INVOKE_DISCOVERED_TOOL = 'run_agent', 'load_t
 TOOLKIT_DETAILS_PERMISSION = 'models.applications.tool.details'
 # The child thread of a run_agent call parked for durable dispatch: <parent>:dispatch_<epoch>:<reference>:<call id>
 PARKED_DISCOVERED_CHILD = re.compile(r':dispatch_[0-9a-f]+:(?:agent|pipeline):[1-9][0-9]*:')
-# name: (default, lowest, highest); 0 entries turns the full list off (ADR D3)
+# The list bounds and run limits every discovery turn carries (ADR D3)
 LIMITS = {
-    'list_max_entries': (60, 0, 2000),
-    'list_max_bytes': (16384, 1024, 262144),
-    'run_agent_per_turn': (3, 1, 50),
-    'run_agent_per_conversation': (12, 1, 1000),
-    'load_toolkit_per_turn': (3, 1, 50),
-    'load_toolkit_per_conversation': (10, 1, 1000),
+    'list_max_entries': 60,
+    'list_max_bytes': 16384,
+    'run_agent_per_turn': 3,
+    'run_agent_per_conversation': 12,
+    'load_toolkit_per_turn': 3,
+    'load_toolkit_per_conversation': 10,
 }
 LINE_BREAKS = frozenset('\n\r\t\v\f\x1c\x1d\x1e\x85  ')
 INVISIBLE_CATEGORIES = frozenset({'Cc', 'Cf'})
@@ -90,17 +95,6 @@ def register_capability_discovery_settings_type() -> None:
         )
     except Exception:  # pylint: disable=W0718
         log.exception('Could not register the %s configuration type; it stays unregistered', SETTINGS_TYPE)
-
-
-def bounded_limit(value, default: int, lowest: int, highest: int) -> int:
-    """A bad admin value never breaks a chat turn: anything but an integer in range is the default."""
-    is_integer = isinstance(value, int) and not isinstance(value, bool)
-    return value if is_integer and lowest <= value <= highest else default
-
-
-def read_capability_discovery_limits(section: dict) -> dict:
-    return {name: bounded_limit(section.get(name, default), default, lowest, highest)
-            for name, (default, lowest, highest) in LIMITS.items()}
 
 
 def save_project_choice(project_id: int, enabled) -> dict:
@@ -752,7 +746,7 @@ def count_capability_calls(steps, question_id) -> dict:
 def build_project_capabilities(project_id: int, sender_id, conversation, question_id) -> dict:
     """The ``project_capabilities`` of a model-chat turn; a registry that cannot be read is empty (fail closed)."""
     capabilities = {
-        'entries': [], 'settings': read_capability_discovery_limits(platform_limits_section()),
+        'entries': [], 'settings': dict(LIMITS),
         'counts': {'run_agent': 0, 'loaded_toolkits': 0}, 'truncated': False, SENDER_KEY: sender_id,
     }
     try:
@@ -775,7 +769,12 @@ def build_project_capabilities(project_id: int, sender_id, conversation, questio
     except Exception:  # pylint: disable=W0718
         log.exception('[Capabilities] Registry of project %s unavailable this turn', project_id)
         return capabilities
-    return fit_registry({**capabilities, 'entries': entries, 'counts': counts}, project_id)
+    fitted = fit_registry({**capabilities, 'entries': entries, 'counts': counts}, project_id)
+    if is_ranked_by_embeddings():
+        # Hashed before the registry is shortened to fit, so a large project's vectors match their entities
+        offered = {entry['ref'] for entry in fitted['entries']}
+        fitted[TEXT_HASHES_KEY] = {ref: hashed for ref, hashed in entry_hashes(entries).items() if ref in offered}
+    return fitted
 
 
 def add_project_capabilities(result: dict, project_id: int, sender_id, conversation, question_id) -> None:
@@ -789,11 +788,20 @@ def pop_project_capabilities(payload: dict) -> dict:
     return {'project_capabilities': payload.pop(PROJECT_CAPABILITIES_KEY)} if PROJECT_CAPABILITIES_KEY in payload else {}
 
 
+def is_built_for(project_capabilities: dict, run_user_id) -> bool:
+    return run_user_id is not None and project_capabilities.get(SENDER_KEY) == run_user_id
+
+
 def registry_of(project_capabilities: dict, run_user_id) -> dict:
     """The registry as the run receives it: without the sender it was built for, and with no entries when that is
     not the person the run is dispatched for (their approvals and access are not this person's)."""
-    registry = {key: value for key, value in project_capabilities.items() if key != SENDER_KEY}
-    if project_capabilities.get(SENDER_KEY) == run_user_id and run_user_id is not None:
+    registry = {key: value for key, value in project_capabilities.items() if key not in SERVER_SIDE_KEYS}
+    if is_built_for(project_capabilities, run_user_id):
         return registry
     log.warning('[Capabilities] A registry built for another sender was emptied')
     return {**registry, 'entries': [], 'truncated': False}
+
+
+def ranking_offer_of(project_capabilities: dict, run_user_id):
+    """The ranking offer of a registry, for the sender it was built for only."""
+    return project_capabilities.get(OFFER_KEY) if is_built_for(project_capabilities, run_user_id) else None

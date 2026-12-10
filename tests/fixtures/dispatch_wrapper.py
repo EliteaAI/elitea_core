@@ -49,6 +49,8 @@ def build_wrapper(ns, module, original):
         "admit_dispatch": ns.adm.admit_dispatch, "track_context": ns.adm.track_context,
         "mint_capability_ticket": ns.capability_ticket.mint_capability_ticket,
         "track_capability_ticket": ns.capability_ticket.track_capability_ticket,
+        "store_capability_offer": ns.capability_ticket.store_capability_offer,
+        "drop_capability_offer": ns.capability_ticket.drop_capability_offer,
     }
     exec(compile(text, "module.py", "exec"), namespace)  # pylint: disable=W0122
     return namespace["_maintenance_gated_start_task"]

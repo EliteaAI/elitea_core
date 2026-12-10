@@ -163,6 +163,7 @@ def world():
         clause_unavailable=False, steps=[], logs=[], permissions=set(VIEW_PERMISSIONS), denied_apps=set(),
         authors={AUTHOR_ID: {'id': AUTHOR_ID, 'name': 'Anna K.'}}, author_calls=[], authors_error=None,
         personal_project=None, personal_project_error=None, personal_project_lookups=[], shared_lookup=False,
+        embedding_model=None,
     )
     state.versions = lambda: {v.id: v for app in state.applications for v in app.versions} | {
         v.id: v for v in getattr(state, 'loose_versions', [])}
@@ -265,6 +266,8 @@ def cap(isolated_sys_modules, world, monkeypatch):
     publish_utils = _load('utils/publish_utils.py', f'{PACKAGE}.utils.publish_utils')
     publish_utils.selectinload = lambda *a, **k: None
     _load('utils/capability_discovery_switch.py', f'{PACKAGE}.utils.capability_discovery_switch')
+    _stub(f'{PACKAGE}.utils.internal_tools', get_default_embedding_model=lambda project_id: world.embedding_model)
+    _load('utils/capability_vectors.py', f'{PACKAGE}.utils.capability_vectors')
     module = _load('utils/project_capabilities.py', f'{PACKAGE}.utils.project_capabilities')
 
     monkeypatch.setattr(module, 'load_only', lambda *a: None)
@@ -490,25 +493,25 @@ class TestSwitches:
 
 
 class TestLimits:
-    def test_the_admin_values_ride_in_the_payload_and_bad_ones_fall_back(self, cap):
-        limits = cap.read_capability_discovery_limits({
-            'list_max_entries': 0, 'list_max_bytes': 'big', 'run_agent_per_turn': True, 'run_agent_per_conversation': 99999,
-            'load_toolkit_per_turn': 5,
-        })
+    def test_limits_stored_on_the_platform_change_nothing(self, cap, world):
+        world.config['capability_discovery'] = {'list_max_entries': 0, 'run_agent_per_turn': 50}
 
-        assert limits == {'list_max_entries': 0, 'list_max_bytes': 16384, 'run_agent_per_turn': 3,
-                          'run_agent_per_conversation': 12, 'load_toolkit_per_turn': 5, 'load_toolkit_per_conversation': 10}
+        assert registry(cap)['settings'] == {
+            'list_max_entries': 60, 'list_max_bytes': 16384, 'run_agent_per_turn': 3,
+            'run_agent_per_conversation': 12, 'load_toolkit_per_turn': 3, 'load_toolkit_per_conversation': 10}
 
-    def test_the_admin_schema_writes_where_the_registry_reads(self, cap):
+    def test_the_platform_offers_only_the_switch_and_the_ranking_in_a_section_of_their_own(self, cap):
         properties = json.loads((PLUGIN_ROOT / 'admin_schema.json').read_text())['properties']
         fields = {key: field for key, field in properties.items() if key.startswith('capability_discovery_')}
 
-        available = fields.pop('capability_discovery_available')
-        assert (available['path'], available['default'], available['strict_type']) == (
-            'skills.project_skills_in_chat.available', False, True)
-        assert all(field['path'].startswith('capability_discovery.') for field in fields.values())
-        assert {field['path'].split('.', 1)[1]: (field['default'], field['minimum'], field['maximum'])
-                for field in fields.values()} == cap.LIMITS
+        assert {key: (field['path'], field['section']) for key, field in fields.items()} == {
+            'capability_discovery_available': ('skills.project_skills_in_chat.available', 'capability_discovery'),
+            'capability_discovery_ranking': ('capability_discovery.ranking', 'capability_discovery'),
+        }
+        assert (fields['capability_discovery_available']['default'], fields['capability_discovery_available']['strict_type']) == (
+            False, True)
+        assert (fields['capability_discovery_ranking']['default'], fields['capability_discovery_ranking']['enum']) == (
+            'keywords', ['keywords', 'embeddings'])
 
 
 class TestTextHygiene:
@@ -876,7 +879,10 @@ class TestWiring:
 
         assert 'project_capabilities' in [arg.arg for arg in predict.args.args]
         assert ast.unparse(guard.test) == 'project_capabilities is not None'
-        assert ast.unparse(guard.body) == "payload['project_capabilities'] = registry_of(project_capabilities, user_id)"
+        assert ast.unparse(guard.body[0]) == "payload['project_capabilities'] = registry_of(project_capabilities, user_id)"
+        assert [ast.unparse(statement) for statement in guard.body[1:]] == [
+            'ranking_offer = ranking_offer_of(project_capabilities, user_id)',
+            'if ranking_offer:\n    payload[OFFER_KWARG] = ranking_offer']
 
     def test_the_registry_joins_the_payload_only_after_its_secrets_were_resolved(self):
         predict = next(n for n in ast.walk(_source_tree('rpc/application.py'))
