@@ -12,7 +12,7 @@ from .evaluation_usage import COST_RUNTIME, COST_UNPRICED
 
 USAGE_FIELDS = ('input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_creation_tokens')
 # Written by the server only; client-supplied conversation meta never sets them
-SERVER_OWNED_META_KEYS = ('usage_totals', 'context_budget', 'context_analytics', 'run_history_status')
+SERVER_OWNED_META_KEYS = ('usage_totals', 'context_budget', 'context_analytics', 'run_history_status', 'recap')
 # Written once, when the run starter creates the chat; an update never adds, changes or removes them (#7757)
 CREATE_ONLY_META_KEYS = ('single_participant',)
 PRICE_TTL_SECONDS = 600

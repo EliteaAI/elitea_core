@@ -17,6 +17,7 @@ from .context_window import (
 from .llm_settings import normalize_runtime_max_tokens
 from .mcp_oauth import refresh_token
 from .next_input_suggestion_utils import next_input_suggestion_config
+from .chat_recap_utils import build_chat_recap_payload
 from .skill_mentions import merge_disclosable_skills, merge_mention_candidates, strip_skill_bodies
 from .skill_scratch import skill_scratch_for_run
 from .skill_utils import SkillInvocationLimitError, consume_message_skills, merge_invoked_skills, resolve_runtime_skills
@@ -555,6 +556,9 @@ def generate_predict_payload(
             'enabled': bool(sid) and nis_config['enabled'],
             'sid': sid,
         },
+        'chat_recap': build_chat_recap_payload(
+            parsed.project_id, getattr(parsed, 'conversation_id', None) or parsed.stream_id, sid,
+        ),
     }
 
     # Elitea Builder (#7383): a run with no socket (scheduled, webhook, blocking REST) has no one to answer its cards
