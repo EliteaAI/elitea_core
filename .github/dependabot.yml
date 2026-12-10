@@ -8,6 +8,9 @@ updates:
       day: "monday"
       time: "04:00"
     open-pull-requests-limit: 5
+    ignore:
+      # Pinned to the same version in admin and scheduling (one pylon_main env); bump all together.
+      - dependency-name: "croniter"
     groups:
       minor-and-patch:
         update-types: ["minor", "patch"]

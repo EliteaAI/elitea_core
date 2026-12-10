@@ -1,4 +1,4 @@
-croniter==7.0.0
+croniter==1.4.1
 psycopg[binary]==3.3.9
 pgvector==0.5.1
 mcp[cli]>=1.28.1,<2.0.0
