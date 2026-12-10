@@ -30,6 +30,12 @@ chat_history:
     enabled: true
     last_n: 3
 
+# Built-in Artifact Files tool (elitea_issues#7590): clickable artifact file tiles that open in the Chat Canvas.
+# Declared in admin_schema.json (Features -> Chat configuration); read live on every run
+artifact_files:
+  enabled: true
+  max_files: 4   # most tiles one call can return; the model may ask for fewer or, up to this, more
+
 # Bounds for expanding sub-agents before a predict; what is cut off is fetched by the runtime
 predict:
   subagent_prefetch:

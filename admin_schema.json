@@ -585,6 +585,32 @@
         "maximum": 10
       }
     },
+    "artifact_files_enabled": {
+      "type": "boolean",
+      "title": "Artifact Files Tool",
+      "description": "Gives chats and agents a built-in tool that lists artifact files and shows them as clickable tiles that open in the Chat Canvas. No toolkit setup is needed. When disabled, the tool is not offered to any run.",
+      "path": "artifact_files.enabled",
+      "section": "guardrails",
+      "default": true,
+      "requires_restart": false
+    },
+    "artifact_files_max_files": {
+      "type": "integer",
+      "title": "Max Artifact File Tiles per Call",
+      "description": "Upper bound on the file tiles one tool call can return. The model shows 4 by default and may ask for more, but never more than this; the user sees how many more files matched. Allowed range: 1–50.",
+      "path": "artifact_files.max_files",
+      "section": "guardrails",
+      "default": 4,
+      "minimum": 1,
+      "maximum": 50,
+      "requires_restart": false,
+      "value_schema": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 50
+      },
+      "visible_when": { "field": "artifact_files_enabled", "value": true }
+    },
     "enhance_agent_fixes_enabled": {
       "type": "boolean",
       "title": "Allow Agent Instruction Fixes",
