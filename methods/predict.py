@@ -1,3 +1,5 @@
+import time
+
 from opentelemetry import trace as otel_trace
 
 from pylon.core.tools import log, web
@@ -221,11 +223,18 @@ class Method:
                 "task_id": task_id,
             }
         else:
+            started = time.monotonic()
             result = self.task_node.join_task(task_id, timeout=predict_timeout)
             if result is ...:
                 self.task_node.stop_task(task_id)
                 if run_row is not None:
                     run_row.time_out()
                 return {"error": "Timeout"}
+            if isinstance(result, dict) and result.get('parallel_parked'):
+                # Fan-out parked the parent (#7960): wait for the reconcile within the same timeout
+                from ..utils.evaluation_agent_runner import _platform_dispatch_io  # pylint: disable=C0415
+                from ..utils.parked_result import follow_parked  # pylint: disable=C0415
+                io = _platform_dispatch_io(self)
+                result = follow_parked(result, deadline=io.clock() + predict_timeout - (time.monotonic() - started), io=io)
 
         return result

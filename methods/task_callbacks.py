@@ -38,6 +38,9 @@ from ..utils.toolkit_authorization import merge_authorization_request
 
 
 # Deliberately non-technical: the traceback goes to the pylon log, never to the user.
+# Same ceiling as a blocking REST predict
+PARKED_CALLBACK_WAIT_S = float(60 * 60)
+
 TASK_FAILURE_USER_MESSAGE = "Temporary server error, please try again"
 
 # Supervised HITL phases that _maybe_recover_supervised_hitl can still replay.
@@ -111,6 +114,12 @@ class Method:
         #
         try:
             task_result = self.task_node.get_task_result(task_id)  # pylint: disable=E1101
+            from ..utils.parked_result import parked_inner  # pylint: disable=C0415
+            if parked_inner(task_result) is not None:
+                # Parked fan-out (#7960): POST the reconciled answer, never the parked spec
+                import gevent  # pylint: disable=C0415,E0401
+                gevent.spawn(self._send_parked_callback, task_id, task_result, callback_data)
+                return
             #
             callback_payload = {
                 "task_id": task_id,
@@ -122,6 +131,23 @@ class Method:
                 "task_error": "Exception",
             }
         #
+        self._post_callback(task_id, callback_data, callback_payload)
+
+    @web.method()
+    def _send_parked_callback(self, task_id, task_result, callback_data):
+        from ..utils.evaluation_agent_runner import _platform_dispatch_io  # pylint: disable=C0415
+        from ..utils.parked_result import follow_parked  # pylint: disable=C0415
+        try:
+            io = _platform_dispatch_io(self)
+            final = follow_parked(task_result, deadline=io.clock() + PARKED_CALLBACK_WAIT_S, io=io)
+            callback_payload = {"task_id": task_id, "task_result": final}
+        except:  # pylint: disable=W0702
+            log.exception("Parked callback follow failed (task_id=%s)", task_id)
+            callback_payload = {"task_id": task_id, "task_error": "Exception"}
+        self._post_callback(task_id, callback_data, callback_payload)
+
+    @web.method()
+    def _post_callback(self, task_id, callback_data, callback_payload):
         try:
             requests_result = requests.post(
                 callback_data.get("callback_url"),
