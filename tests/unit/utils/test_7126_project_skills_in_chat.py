@@ -61,101 +61,153 @@ def _entry(skill_id, name, version_id=None, project_id=CHAT_PROJECT_ID, **extra)
     }
 
 
+def _records(discovery=None, skills=None):
+    """The project's settings records as the configurations plugin lists them; None means no such record."""
+    return [{'type': record_type, 'data': data} for record_type, data in (
+        ('project_chat_config', {'starters': []}), ('capability_discovery', discovery), ('project_skills', skills),
+    ) if data is not None]
+
+
+def _record_of(records, record_type):
+    return next((record for record in records or [] if record['type'] == record_type), None)
+
+
 class TestSetting:
+    """#6748: capability discovery is the one switch; of the project-skills switch it replaced only a project's
+    own "off" still counts, and only until the project chooses."""
+
     @pytest.fixture
-    def setting(self, project_skills, monkeypatch):
-        state = types.SimpleNamespace(platform={}, record=None, reads=0, read_error=None)
+    def switch(self, env):
+        return sys.modules[f'{PACKAGE}.utils.capability_discovery_switch']
+
+    @pytest.fixture
+    def setting(self, switch, monkeypatch):
+        state = types.SimpleNamespace(config={}, records=[], reads=0, read_types=[], read_error=None)
 
         def reader(project_id, filter_fields):
             state.reads += 1
-            state.filter_fields = (project_id, filter_fields)
+            state.read_types.append((project_id, filter_fields))
             if state.read_error:
                 raise state.read_error
-            return state.record
+            return _record_of(state.records, filter_fields['type'])
 
-        monkeypatch.setattr(project_skills.rpc_tools, 'RpcMixin', lambda: types.SimpleNamespace(
-            rpc=types.SimpleNamespace(timeout=lambda seconds: types.SimpleNamespace(configurations_get_first_filtered_project=reader)),
+        monkeypatch.setattr(switch.rpc_tools, 'RpcMixin', lambda: types.SimpleNamespace(
+            rpc=types.SimpleNamespace(timeout=lambda seconds: types.SimpleNamespace(
+                configurations_get_first_filtered_project=reader)),
         ))
-        monkeypatch.setattr(project_skills, 'this', types.SimpleNamespace(descriptor=types.SimpleNamespace(
-            config={'skills': {'project_skills_in_chat': state.platform}},
-        )))
+        monkeypatch.setattr(switch, 'this', types.SimpleNamespace(descriptor=types.SimpleNamespace(config=state.config)))
         return state
 
-    @pytest.mark.parametrize('record, expected', [
-        (None, True),
-        ({'data': {'enabled': None}}, True),
-        ({'data': None}, True),
-        ({'data': {'enabled': True}}, True),
-        ({'data': {'enabled': False}}, False),
-        ({'data': {'enabled': 'yes'}}, False),
-    ], ids=['no record', 'unset choice', 'empty record', 'project on', 'project off', 'non-boolean choice'])
-    def test_with_the_platform_switch_on_a_project_follows_it_unless_it_turned_skills_off(
-            self, project_skills, setting, record, expected):
-        setting.platform.update(available=True)
-        setting.record = record
+    @pytest.mark.parametrize('config, expected', [
+        ({}, False),
+        ({'skills': {'project_skills_in_chat': {'available': True}}}, True),
+        ({'skills': {'project_skills_in_chat': {'available': False}}}, False),
+        ({'skills': {'project_skills_in_chat': {'available': 'true'}}}, False),
+        ({'skills': {'project_skills_in_chat': {}}}, False),
+        ({'skills': None}, False),
+        ({'capability_discovery': {'available': True}}, False),
+    ], ids=['nothing stored', 'on', 'off', 'non-boolean value', 'empty switch', 'no skills section',
+            'a value at another path'])
+    def test_the_platform_setting_is_read_where_the_replaced_skills_switch_was_stored(
+            self, switch, setting, config, expected):
+        setting.config.update(config)
 
-        assert project_skills.is_project_skills_in_chat_enabled(CHAT_PROJECT_ID) is expected
+        assert switch.read_platform_capability_discovery_settings() == {'available': expected}
+
+    @pytest.mark.parametrize('records, expected', [
+        (_records(), None),
+        (_records(discovery={'enabled': None}), None),
+        (_records(discovery={'enabled': True}), True),
+        (_records(discovery={'enabled': False}), False),
+        (_records(skills={'enabled': False}), False),
+        (_records(skills={'enabled': True}), None),
+        (_records(skills={'enabled': None}), None),
+        (_records(discovery={'enabled': None}, skills={'enabled': False}), None),
+        (_records(discovery={'enabled': True}, skills={'enabled': False}), True),
+        (_records(discovery={'enabled': False}, skills={'enabled': True}), False),
+        (None, None),
+    ], ids=['no record', 'unset choice', 'on', 'off', 'skills were off', 'skills were on', 'skills were unset',
+            'follows the platform over skills off', 'on wins over skills off', 'off wins over skills on', 'no list'])
+    def test_a_projects_choice_wins_and_its_replaced_skills_off_applies_until_it_chooses(
+            self, switch, setting, records, expected):
+        setting.records = records
+
+        assert switch.read_project_choice(CHAT_PROJECT_ID) is expected
+
+    @pytest.mark.parametrize('records, read_types', [
+        (_records(discovery={'enabled': True}), ['capability_discovery']),
+        (_records(discovery={'enabled': False}, skills={'enabled': False}), ['capability_discovery']),
+        (_records(), ['capability_discovery', 'project_skills']),
+        (_records(discovery={'enabled': None}), ['capability_discovery']),
+    ], ids=['chose on', 'chose off', 'no record', 'follows the platform'])
+    def test_each_record_is_read_by_its_type_and_the_replaced_one_only_for_a_project_that_never_chose(
+            self, switch, setting, records, read_types):
+        setting.records = records
+
+        switch.read_project_choice(CHAT_PROJECT_ID)
+
+        assert setting.read_types == [(CHAT_PROJECT_ID, {'type': record_type}) for record_type in read_types]
+
+    @pytest.mark.parametrize('records, expected', [
+        (_records(), True), (_records(discovery={'enabled': True}), True),
+        (_records(discovery={'enabled': False}), False), (_records(skills={'enabled': False}), False),
+        (_records(discovery={'enabled': 'yes'}), False),
+    ], ids=['no choice', 'project on', 'project off', 'skills were off', 'non-boolean choice'])
+    def test_with_the_platform_setting_on_a_project_is_on_unless_it_turned_it_off(
+            self, switch, setting, records, expected):
+        setting.config.setdefault('skills', {})['project_skills_in_chat'] = {'available': True}
+        setting.records = records
+
+        assert switch.is_capability_discovery_enabled(CHAT_PROJECT_ID) is expected
 
     @pytest.mark.parametrize('available', [False, None, 'true'])
-    def test_without_the_platform_switch_no_project_can_turn_it_on(self, project_skills, setting, available):
-        setting.platform.update(available=available)
-        setting.record = {'data': {'enabled': True}}
+    def test_without_the_platform_setting_no_project_is_on_and_nothing_is_read(self, switch, setting, available):
+        setting.config.setdefault('skills', {})['project_skills_in_chat'] = {'available': available}
+        setting.records = _records(discovery={'enabled': True})
 
-        assert project_skills.is_project_skills_in_chat_enabled(CHAT_PROJECT_ID) is False
+        assert switch.is_capability_discovery_enabled(CHAT_PROJECT_ID) is False
         assert setting.reads == 0
 
-    def test_a_retired_project_default_of_off_no_longer_keeps_projects_off(self, project_skills, setting):
-        setting.platform.update(available=True, project_default=False)
-
-        assert project_skills.is_project_skills_in_chat_enabled(CHAT_PROJECT_ID) is True
-
-    def test_the_record_is_read_by_type(self, project_skills, setting):
-        setting.platform.update(available=True)
-
-        project_skills.is_project_skills_in_chat_enabled(CHAT_PROJECT_ID)
-
-        assert setting.filter_fields == (CHAT_PROJECT_ID, {'type': 'project_skills'})
-
-    def test_a_failing_read_means_off(self, project_skills, setting):
-        setting.platform.update(available=True)
+    def test_a_failing_read_means_off(self, switch, setting):
+        setting.config.setdefault('skills', {})['project_skills_in_chat'] = {'available': True}
         setting.read_error = RuntimeError('configurations down')
 
-        assert project_skills.is_project_skills_in_chat_enabled(CHAT_PROJECT_ID) is False
+        assert switch.is_capability_discovery_enabled(CHAT_PROJECT_ID) is False
+
+    def test_while_a_turn_is_built_a_projects_switch_is_read_once_and_again_after_it(self, switch, setting):
+        setting.config.setdefault('skills', {})['project_skills_in_chat'] = {'available': True}
+
+        with switch.one_switch_read_per_turn():
+            answers = [switch.is_capability_discovery_enabled(CHAT_PROJECT_ID) for _ in range(3)]
+            setting.records = _records(discovery={'enabled': False})
+            answers.append(switch.is_capability_discovery_enabled(CHAT_PROJECT_ID))
+            other_project = switch.is_capability_discovery_enabled(PUBLIC_PROJECT_ID)
+        afterwards = switch.is_capability_discovery_enabled(CHAT_PROJECT_ID)
+
+        assert answers == [True] * 4 and other_project is False and afterwards is False
+        assert [project_id for project_id, _ in setting.read_types] == [
+            CHAT_PROJECT_ID, CHAT_PROJECT_ID, PUBLIC_PROJECT_ID, CHAT_PROJECT_ID]
 
 
-class TestPlatformSettings:
-    def test_the_admin_switch_writes_where_the_resolver_reads(self):
-        field = json.loads((PLUGIN_ROOT / 'admin_schema.json').read_text())['properties']['project_skills_in_chat_available']
-
-        assert field['path'] == 'skills.project_skills_in_chat.available'
-        assert (field['section'], field['type'], field['default'], field['requires_restart']) == ('skills', 'boolean', False, False)
-
-    def test_the_platform_has_one_project_skills_switch(self):
+class TestTheReplacedSwitchKeepsItsPath:
+    def test_only_the_discovery_switch_writes_the_replaced_path(self):
         properties = json.loads((PLUGIN_ROOT / 'admin_schema.json').read_text())['properties']
 
-        assert [key for key, field in properties.items() if field.get('path', '').startswith('skills.project_skills_in_chat.')] == [
-            'project_skills_in_chat_available',
-        ]
+        assert [key for key, field in properties.items() if 'project_skills_in_chat' in field.get('path', '')] == [
+            'capability_discovery_available']
 
+    def test_its_settings_endpoint_is_gone(self):
+        assert not (PLUGIN_ROOT / 'api/v2/project_skills_settings.py').exists()
 
-class TestPlatformSettingsForTheProjectCard:
-    @pytest.mark.parametrize('config, expected', [
-        ({}, {'available': False}),
-        ({'skills': {'project_skills_in_chat': {'available': True, 'project_default': False}}}, {'available': True}),
-        ({'skills': {'project_skills_in_chat': {'available': 'true'}}}, {'available': False}),
-        ({'skills': None}, {'available': False}),
-    ], ids=['unset', 'on', 'non-boolean value', 'no skills section'])
-    def test_only_literal_true_reads_as_on(self, project_skills, monkeypatch, config, expected):
-        monkeypatch.setattr(project_skills, 'this', types.SimpleNamespace(descriptor=types.SimpleNamespace(config=config)))
+    def test_only_the_discovery_switch_reads_the_replaced_platform_flag(self):
+        readers = sorted(
+            path.relative_to(PLUGIN_ROOT).as_posix()
+            for path in [PLUGIN_ROOT / 'module.py', *(
+                path for folder in ('utils', 'rpc', 'api', 'methods') for path in (PLUGIN_ROOT / folder).rglob('*.py'))]
+            if 'project_skills_in_chat' in path.read_text())
 
-        assert project_skills.read_platform_project_skills_settings() == expected
+        assert readers == ['utils/capability_discovery_switch.py']
 
-    def test_the_endpoint_returns_the_platform_settings_to_anyone_who_may_list_skills(self):
-        tree = ast.parse((PLUGIN_ROOT / 'api/v2/project_skills_settings.py').read_text())
-        get = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == 'get')
-
-        assert "'models.applications.skills.list'" in ast.unparse(get.decorator_list[0])
-        assert ast.unparse(get.body[-1]) == 'return (read_platform_project_skills_settings(), 200)'
 
 
 class _Expression:
@@ -193,17 +245,20 @@ class _Query:
 @pytest.fixture
 def platform(project_skills, monkeypatch):
     state = types.SimpleNamespace(
-        restricted_calls=[], member_calls=0, supported=True, timeouts=set(), errors=set(),
+        restricted_calls=[], restricted_types=[], member_calls=0, supported=True, timeouts=set(), errors=set(),
         restricted_folders={5: [50], 6: [60], 7: []}, members=[5, 6, 7, 7],
-        rows=[], filters=[], clause_inputs=[], body_requests=[], filter_unavailable=False,
+        rows=[], filters=[], clause_inputs=[], body_requests=[], filter_unavailable=False, skill_folders=None,
     )
 
     def restricted(project_id, entity_type, user_id):
         state.restricted_calls.append(user_id)
+        state.restricted_types.append(entity_type)
         if user_id in state.timeouts:
             raise Empty()
         if user_id in state.errors:
             raise RuntimeError('social down')
+        if entity_type == 'skill' and state.skill_folders is not None:
+            return state.skill_folders.get(user_id, [])
         return state.restricted_folders.get(user_id, [])
 
     def supported(project_id):
@@ -307,12 +362,83 @@ class TestAccessRule:
         assert platform.clause_inputs == []
 
 
+class TestOneLookupPerTurn:
+    """#6748: a model-chat turn discloses skills and the capability registry; both read the same folders."""
+
+    def test_while_a_turn_is_built_the_folders_are_read_once_for_every_kind(self, project_skills, platform):
+        conversation = _conversation(False, (5,))
+
+        with project_skills.one_folder_lookup_per_turn():
+            for_registry = project_skills.restricted_folder_ids_for_readers(
+                CHAT_PROJECT_ID, 5, conversation, ['agent', 'pipeline', 'toolkit', 'mcp'])
+            project_skills.build_project_skill_catalog(CHAT_PROJECT_ID, 5, conversation)
+
+        assert sorted(platform.restricted_calls) == [5, 6, 7] and platform.member_calls == 1
+        assert platform.restricted_types == [None, None, None]
+        assert for_registry == [50, 60] and platform.clause_inputs == [[50, 60]]
+
+    def test_another_sender_of_the_same_turn_is_read_for_themselves(self, project_skills, platform):
+        with project_skills.one_folder_lookup_per_turn():
+            project_skills.restricted_folder_ids_for_readers(CHAT_PROJECT_ID, 5, _conversation(True, (5,)), 'skill')
+            project_skills.restricted_folder_ids_for_readers(CHAT_PROJECT_ID, 6, _conversation(True, (6,)), 'skill')
+
+        assert platform.restricted_calls == [5, 6]
+
+    def test_a_failed_lookup_is_not_remembered(self, project_skills, platform):
+        platform.errors.add(5)
+        with project_skills.one_folder_lookup_per_turn():
+            for _ in range(2):
+                with pytest.raises(RuntimeError):
+                    project_skills.restricted_folder_ids_for_readers(CHAT_PROJECT_ID, 5, _conversation(), 'skill')
+
+        assert platform.restricted_calls == [5, 5]
+
+    def test_outside_a_turn_every_call_reads_its_own_kinds_again(self, project_skills, platform):
+        conversation = _conversation(True, (5,))
+
+        with project_skills.one_folder_lookup_per_turn():
+            project_skills.restricted_folder_ids_for_readers(CHAT_PROJECT_ID, 5, conversation, 'skill')
+        project_skills.restricted_folder_ids_for_readers(CHAT_PROJECT_ID, 5, conversation, ['toolkit', 'mcp'])
+        project_skills.restricted_folder_ids_for_readers(CHAT_PROJECT_ID, 5, conversation, ['toolkit', 'mcp'])
+
+        assert platform.restricted_types == [None, ['toolkit', 'mcp'], ['toolkit', 'mcp']]
+
+    def test_the_turn_payload_is_built_inside_one_lookup(self):
+        tree = ast.parse((PLUGIN_ROOT / 'rpc' / 'chat_all.py').read_text())
+        generate_payload = next(node for node in ast.walk(tree)
+                                if isinstance(node, ast.FunctionDef) and node.name == 'generate_payload')
+
+        assert [ast.unparse(decorator) for decorator in generate_payload.decorator_list] == [
+            'one_folder_lookup_when_discovering']
+
+
 class TestFolderFilter:
     def test_restricted_folders_without_a_folder_filter_offer_nothing(self, project_skills, platform):
         platform.filter_unavailable = True
 
         assert _private_catalog(project_skills, platform, [_row(1, 'restricted-skill', 10)]) == []
         assert platform.filters == []
+
+    def test_in_a_turn_a_closed_folder_of_another_kind_does_not_hide_the_skills(self, project_skills, platform):
+        platform.filter_unavailable = True
+        platform.skill_folders = {5: []}
+        platform.rows = [_row(1, 'open-skill', 10)]
+
+        with project_skills.one_folder_lookup_per_turn():
+            catalog = project_skills.build_project_skill_catalog(CHAT_PROJECT_ID, 5, _conversation(True, (5,)))
+
+        assert [skill['name'] for skill in catalog] == ['open-skill']
+        assert platform.restricted_types == [None, 'skill']
+
+    def test_in_a_turn_a_closed_skill_folder_without_a_folder_filter_offers_nothing(self, project_skills, platform):
+        platform.filter_unavailable = True
+        platform.skill_folders = {5: [50]}
+        platform.rows = [_row(1, 'restricted-skill', 10)]
+
+        with project_skills.one_folder_lookup_per_turn():
+            catalog = project_skills.build_project_skill_catalog(CHAT_PROJECT_ID, 5, _conversation(True, (5,)))
+
+        assert catalog == []
 
     def test_restricted_folders_with_a_folder_filter_apply_it(self, project_skills, platform):
         _private_catalog(project_skills, platform, [_row(1, 'one', 10)])
@@ -446,7 +572,7 @@ class TestChatTurn:
     @pytest.fixture
     def catalog(self, env, project_skills, platform, monkeypatch):
         state = {'enabled': True, 'catalog': [_entry(1, 'release-notes'), _entry(2, 'sql-review')], 'asked': []}
-        monkeypatch.setattr(env.mod, 'is_project_skills_in_chat_enabled', lambda project_id: state['enabled'])
+        monkeypatch.setattr(env.mod, 'is_capability_discovery_enabled', lambda project_id: state['enabled'])
 
         def catalog_for(project_id, sender_id, conversation):
             state['asked'].append((project_id, sender_id, conversation))
@@ -537,6 +663,43 @@ class TestChatTurn:
         assert env.mod.PROJECT_SKILLS_KEY not in result
         assert catalog['asked'] == []
 
+    @pytest.mark.parametrize('entity_name, version_details, invoked', [
+        ('dummy', None, ['Reviewer']), ('application', {'agent_type': 'openai', 'skills': []}, []),
+    ], ids=['model chat', 'agent chat'])
+    def test_discovery_off_offers_no_project_skills_and_keeps_the_chats_own_skills(
+            self, env, catalog, entity_name, version_details, invoked):
+        with_discovery = self._apply(env, entity_name, user_input='~reviewer please', version_details=version_details)
+        catalog['enabled'], catalog['asked'] = False, []
+
+        without = self._apply(env, entity_name, user_input='~reviewer please', version_details=version_details)
+
+        assert env.mod.PROJECT_SKILLS_KEY in with_discovery
+        assert env.mod.PROJECT_SKILLS_KEY not in without and catalog['asked'] == []
+        assert [skill['name'] for skill in without.get(env.mod.INVOKED_SKILLS_KEY, [])] == invoked
+        assert [skill['skill_version_id'] for skill in without[env.mod.CHAT_SKILLS_KEY]] == [101]
+
+    @pytest.mark.parametrize('config, records, offered', [
+        ({'skills': {'project_skills_in_chat': {'available': True}}}, [], True),
+        ({'skills': {'project_skills_in_chat': {'available': False}}}, [], False),
+        ({}, [], False),
+        ({'skills': {'project_skills_in_chat': {'available': True}}}, _records(discovery={'enabled': False}), False),
+        ({'skills': {'project_skills_in_chat': {'available': True}}}, _records(skills={'enabled': False}), False),
+    ], ids=['discovery on', 'discovery off', 'nothing stored', 'project turned discovery off',
+            'project had turned skills off'])
+    def test_the_stored_settings_decide_whether_a_turn_gets_project_skills(
+            self, env, catalog, monkeypatch, config, records, offered):
+        switch = sys.modules[f'{PACKAGE}.utils.capability_discovery_switch']
+        monkeypatch.setattr(env.mod, 'is_capability_discovery_enabled', switch.is_capability_discovery_enabled)
+        monkeypatch.setattr(switch, 'this', types.SimpleNamespace(descriptor=types.SimpleNamespace(config=config)))
+        monkeypatch.setattr(switch.rpc_tools, 'RpcMixin', lambda: types.SimpleNamespace(rpc=types.SimpleNamespace(
+            timeout=lambda seconds: types.SimpleNamespace(
+                configurations_get_first_filtered_project=lambda project_id, filter_fields: _record_of(
+                    records, filter_fields['type'])))))
+
+        result = self._apply(env, 'dummy')
+
+        assert (env.mod.PROJECT_SKILLS_KEY in result) is offered
+
     def test_the_catalog_leaves_the_payload_as_an_rpc_kwarg(self, env):
         payload = {'user_input': 'hi', env.mod.PROJECT_SKILLS_KEY: ['p']}
         assert env.mod.pop_chat_skills(payload)['project_skills'] == ['p']
@@ -552,7 +715,7 @@ class TestPerMessageLimitCountsProjectSkills:
     def checked(self, env, project_skills, platform, monkeypatch):
         calls = []
         monkeypatch.setattr(env.mod, 'validate_message_skill_limit', lambda content, candidates: calls.append(candidates))
-        monkeypatch.setattr(env.mod, 'is_project_skills_in_chat_enabled', lambda project_id: True)
+        monkeypatch.setattr(env.mod, 'is_capability_discovery_enabled', lambda project_id: True)
         monkeypatch.setattr(env.mod, 'build_project_skill_catalog', lambda project_id, sender_id, conversation: [
             _entry(1, 'release-notes'), _entry(2, 'sql-review'),
         ])

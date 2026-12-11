@@ -409,8 +409,8 @@ def cancel_endpoint(env):
 @pytest.fixture
 def stopped_task(env):
     """The `stopped` callback's index reconcile with the real run close; the cancel is a stand-in (#7845)."""
-    for name in ('models.message_group', 'utils.admission', 'utils.parallel_hitl', 'utils.sio_utils',
-                 'utils.toolkit_authorization'):
+    for name in ('models.message_group', 'utils.admission', 'utils.capability_ticket', 'utils.parallel_hitl',
+                 'utils.sio_utils', 'utils.toolkit_authorization'):
         sys.modules[f'{PACKAGE}.{name}'] = sqlite_db.LenientModule(f'{PACKAGE}.{name}')
     sqlite_db.package(f'{PACKAGE}.methods')
     sys.modules['requests'] = sqlite_db.LenientModule('requests')

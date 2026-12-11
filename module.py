@@ -30,6 +30,9 @@ from .utils.conversation_access import register_manage_shared_permission
 from .utils.schedule_access import register_schedule_permissions
 from .utils.schedule_settings import register_schedule_settings_type
 from .utils.eval_history_consent import register_eval_history_settings_type
+from .utils.project_capabilities import register_capability_discovery_settings_type
+from .utils.capability_fetch import CAPABILITY_FETCH_HANDLER
+from .utils.capability_ticket import mint_capability_ticket, track_capability_ticket
 from .utils.worker_capabilities import (
     CAPABILITIES_EVENT,
     CAPABILITIES_REQUEST_EVENT,
@@ -691,6 +694,7 @@ class Module(module.ModuleModel):
         self._start_internal_obo()
         self._start_token_scope()
         self._check_entra_obo()
+        self._register_capability_fetch()
 
         self.handle_pylon_modules_initialized()
 
@@ -749,6 +753,24 @@ class Module(module.ModuleModel):
         except Exception as e:
             log.warning('Failed to register provider RPC method: %s', e)
 
+
+    def _register_capability_fetch(self):
+        """The worker-bus fetch of discovered entities (#6748). Registered whatever the governance mode: each call
+        is answered only for a live admitted model-chat run, or outside enforce for the run a live ticket was minted for."""
+        try:
+            this.for_module("worker_client").module.rpc_node.register(
+                self.fetch_discovered_capability, name=CAPABILITY_FETCH_HANDLER,
+            )
+        except Exception as exc:  # pylint: disable=W0703
+            log.error("Failed to register %s (%s)", CAPABILITY_FETCH_HANDLER, type(exc).__name__)
+
+    def _unregister_capability_fetch(self):
+        try:
+            this.for_module("worker_client").module.rpc_node.unregister(
+                self.fetch_discovered_capability, name=CAPABILITY_FETCH_HANDLER,
+            )
+        except Exception as exc:  # pylint: disable=W0703
+            log.warning("Failed to unregister %s (%s)", CAPABILITY_FETCH_HANDLER, type(exc).__name__)
 
     # --- credential governance switch (#7120, C-1009) ---------------------------------------------------------------
 
@@ -1072,6 +1094,7 @@ class Module(module.ModuleModel):
         register_manage_shared_permission()
         register_schedule_settings_type()
         register_eval_history_settings_type()
+        register_capability_discovery_settings_type()
         # Autonomous mandates (#6947, C-1009), in the governance.* family of the operator UI. Registered whatever
         # the governance flag says, so roles can be assigned before it is switched on; nothing evaluates them yet
         # (the operator tasks are the only writers).
@@ -1166,9 +1189,11 @@ class Module(module.ModuleModel):
             apply_input_guardrail(kwargs)
             stamp_predict_run_id(kwargs)
             after_dispatch = []   # audit only: its evaluation waits for nothing, so it runs once the task is started
+            capability_ticket, task_id = None, None
             try:
                 name = args[0] if args else kwargs.get("name")
                 context_ref = admit_dispatch(self, name, kwargs, admission, effective, after_dispatch)
+                capability_ticket = mint_capability_ticket(self, name, kwargs)
                 # a mandate run carries its time limit here (admit_dispatch); it is for Main only, the worker never sees it
                 deadline = (kwargs.get("meta") or {}).pop("context_deadline", None) if context_ref else None
                 # a fresh injection, a forged grant, or Main's own child dispatch of a run (#7916)
@@ -1181,6 +1206,7 @@ class Module(module.ModuleModel):
                     track_context(self, task_id, admission.project_id, context_ref, deadline=deadline)
                 return task_id
             finally:
+                track_capability_ticket(self, task_id, capability_ticket)
                 for evaluate in after_dispatch:
                     try:
                         evaluate()
@@ -1540,6 +1566,7 @@ class Module(module.ModuleModel):
         try:
             from tools import this
             self._unregister_governed_handlers()
+            self._unregister_capability_fetch()
             this.for_module("admin").module.unregister_admin_task(
                 "eliminate_prompts", prompt_2_agent_migration
             )

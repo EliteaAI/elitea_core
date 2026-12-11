@@ -882,15 +882,111 @@
         "maximum": 5000
       }
     },
-    "project_skills_in_chat_available": {
+    "capability_discovery_available": {
       "type": "boolean",
-      "title": "Allow project skills without chat participation",
-      "description": "Allow chats to load and invoke accessible skills from their project without adding those skills as chat participants.",
+      "title": "Allow automatic discovery of skills, agents, pipelines and toolkits",
+      "description": "Let chats load the skills of their project, and chats with no agent selected find and use its agents, pipelines and toolkits, without adding them to the chat. Off until it is turned on here; each project can turn it off for itself.",
       "path": "skills.project_skills_in_chat.available",
       "section": "skills",
       "strict_type": true,
       "default": false,
       "requires_restart": false
+    },
+    "capability_discovery_list_max_entries": {
+      "type": "integer",
+      "title": "Discovery List Max Entries",
+      "description": "Largest registry, skills included, that is listed in full in the prompt; 0 never lists it. Allowed range: 0–2000.",
+      "path": "capability_discovery.list_max_entries",
+      "section": "skills",
+      "default": 60,
+      "minimum": 0,
+      "maximum": 2000,
+      "requires_restart": false,
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 2000
+      }
+    },
+    "capability_discovery_list_max_bytes": {
+      "type": "integer",
+      "title": "Discovery List Max Bytes",
+      "description": "Largest rendered size in bytes of a registry listed in full in the prompt. Allowed range: 1024–262144.",
+      "path": "capability_discovery.list_max_bytes",
+      "section": "skills",
+      "default": 16384,
+      "minimum": 1024,
+      "maximum": 262144,
+      "requires_restart": false,
+      "value_schema": {
+        "type": "integer",
+        "minimum": 1024,
+        "maximum": 262144
+      }
+    },
+    "capability_discovery_run_agent_per_turn": {
+      "type": "integer",
+      "title": "Discovered Agent Runs per Turn",
+      "description": "Agents and pipelines the model may run through discovery in one turn. Allowed range: 1–50.",
+      "path": "capability_discovery.run_agent_per_turn",
+      "section": "skills",
+      "default": 3,
+      "minimum": 1,
+      "maximum": 50,
+      "requires_restart": false,
+      "value_schema": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 50
+      }
+    },
+    "capability_discovery_run_agent_per_conversation": {
+      "type": "integer",
+      "title": "Discovered Agent Runs per Conversation",
+      "description": "Agents and pipelines the model may run through discovery in one conversation. Allowed range: 1–1000.",
+      "path": "capability_discovery.run_agent_per_conversation",
+      "section": "skills",
+      "default": 12,
+      "minimum": 1,
+      "maximum": 1000,
+      "requires_restart": false,
+      "value_schema": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1000
+      }
+    },
+    "capability_discovery_load_toolkit_per_turn": {
+      "type": "integer",
+      "title": "Discovered Toolkit Loads per Turn",
+      "description": "Toolkits the model may load through discovery in one turn. Allowed range: 1–50.",
+      "path": "capability_discovery.load_toolkit_per_turn",
+      "section": "skills",
+      "default": 3,
+      "minimum": 1,
+      "maximum": 50,
+      "requires_restart": false,
+      "value_schema": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 50
+      }
+    },
+    "capability_discovery_load_toolkit_per_conversation": {
+      "type": "integer",
+      "title": "Discovered Toolkits per Conversation",
+      "description": "Toolkits the model may load through discovery in one conversation. Allowed range: 1–1000.",
+      "path": "capability_discovery.load_toolkit_per_conversation",
+      "section": "skills",
+      "default": 10,
+      "minimum": 1,
+      "maximum": 1000,
+      "requires_restart": false,
+      "value_schema": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1000
+      }
     },
     "pipeline_scheduling_enabled": {
       "type": "boolean",

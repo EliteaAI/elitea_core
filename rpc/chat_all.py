@@ -45,6 +45,9 @@ from ..utils.sio_utils import RUN_NOT_STARTED_CODE, SioEvents, SioValidationErro
 from ..utils.conversation_access import check_mentions, check_post_access
 from ..utils.application_utils import build_skill_mappings_list
 from ..utils.skill_utils import validate_agent_skills, SkillInvocationLimitError, SkillVersionDeletedError
+from ..utils.project_capabilities import (
+    add_project_capabilities, one_folder_lookup_when_discovering, pop_project_capabilities,
+)
 from ..utils.project_skills import UnknownSkillMentionError
 from ..utils.skill_participant_utils import SkillParticipantError, build_skill_participant_payload, \
     apply_participant_skill_mentions, validate_turn_skill_limit, pop_chat_skills, pop_skill_dispatch, record_skill_run, \
@@ -996,8 +999,9 @@ def _resolve_application_llm_settings(
     return llm_settings
 
 
+@one_folder_lookup_when_discovering
 def generate_payload(session, msg_group: ConversationMessageGroup, predict_payload: SioPredictModel,
-                     strict_skill_mentions: bool = False) -> dict:
+                     strict_skill_mentions: bool = False, run_user_id=None) -> dict:
     participant_chat_settings: ParticipantMapping = session.query(
         ParticipantMapping.entity_settings
     ).where(
@@ -1140,6 +1144,13 @@ def generate_payload(session, msg_group: ConversationMessageGroup, predict_paylo
                     predict_payload.project_id,
                     resolve_turn_runtime_context(msg_group, predict_payload)
                 )
+            )
+            # The registry, its consents among it, is the run's user's: the owner regenerating or a member resuming
+            # another member's question must not run on what that member may use or approved (#6748)
+            add_project_capabilities(
+                result, predict_payload.project_id,
+                msg_group.author_participant.entity_meta['id'] if run_user_id is None else run_user_id,
+                msg_group.conversation, msg_group.id,
             )
             # Pass current participant ID so SDK can identify self for loop prevention
             result['current_participant_id'] = msg_group.sent_to_id
@@ -1801,6 +1812,7 @@ class RPC:
                     try:
                         payload: dict = generate_payload(
                             session, msg_group=msg_group, predict_payload=parsed, strict_skill_mentions=True,
+                            run_user_id=current_user['id'],
                         )
                     except PayloadGenerationError as e:
                         # raise SioValidationError(
@@ -1881,6 +1893,7 @@ class RPC:
                             eligible_for_autoapproval=eligible_for_autoapproval,
                             routing_projection=payload.pop('_routing_projection', None),
                             **pop_chat_skills(payload),
+                            **pop_project_capabilities(payload),
                             **skill_rpc_kwargs,
                             **authoring_kwargs(conversation, msg_group.sent_to, parsed.project_id, rpc_func),
                             **_chat_trigger_kwargs(rpc_func),
@@ -2815,7 +2828,8 @@ class RPC:
                 )
 
             try:
-                payload: dict = generate_payload(session, msg_group=msg_group, predict_payload=parsed)
+                payload: dict = generate_payload(session, msg_group=msg_group, predict_payload=parsed,
+                                                 run_user_id=resume_user_id)
             except PayloadGenerationError as e:
                 log.error(e)
                 # Reset streaming flag since we're erroring out
@@ -2953,6 +2967,7 @@ class RPC:
                     user_id=resume_user_id,
                     routing_projection=payload.pop('_routing_projection', None),
                     **pop_chat_skills(payload),
+                    **pop_project_capabilities(payload),
                     **skill_rpc_kwargs,
                     **authoring_kwargs(conversation, response_msg.author_participant, parsed.project_id, rpc_func),
                     **_chat_trigger_kwargs(rpc_func),

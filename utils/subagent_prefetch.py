@@ -114,15 +114,20 @@ def _application_summaries(project_id: int, app_ids: list) -> dict:
     return {r.id: {'name': r.name, 'description': r.description} for r in rows}
 
 
-def _can_read_version_details(project_id: int, user_id: int) -> bool:
+def has_project_permission(project_id: int, user_id: int, permission: str) -> bool:
+    """Whether the user holds the permission in the project; a failed lookup is no."""
     try:
         from tools import auth, config as c
-        return VERSION_DETAILS_PERMISSION in auth.get_user_permissions(
+        return permission in auth.get_user_permissions(
             user_id, mode=c.DEFAULT_MODE, project_id=project_id
         )
     except Exception as e:
         log.warning(f"[subagent_prefetch] permission lookup failed, not prefetching: {e}")
         return False
+
+
+def _can_read_version_details(project_id: int, user_id: int) -> bool:
+    return has_project_permission(project_id, user_id, VERSION_DETAILS_PERMISSION)
 
 
 def _denied_application_ids(project_id: int, app_ids: list, user_id: int) -> set:
