@@ -137,6 +137,7 @@ def make_world(monkeypatch):
                 "finish_schedule_run": world.finish, "pause_schedule_run": world.pause,
                 "CHILD_PAUSE_REASON": CHILD_PAUSE_REASON,
                 "run_failure_reason": lambda error: world.reason(error)},
+            "utils.run_id": {"PLATFORM_RUN_ID_META_KEY": "platform_run_id", "task_run_id": lambda *a, **k: None},
             # EL-7385 run state: recorded apart from world.events so the schedule-step orderings stay exact
             "utils.run_status": {
                 "RunStatus": types.SimpleNamespace(
@@ -165,7 +166,8 @@ def make_world(monkeypatch):
         monkeypatch.setattr(events, "flag_modified", none)
         sio = types.SimpleNamespace(emit=lambda **kw: world.events.append(("emit", kw["event"])))
         handler = types.SimpleNamespace(
-            context=types.SimpleNamespace(sio=sio), is_chat_run_stopped=lambda _id: world.stopped)
+            context=types.SimpleNamespace(sio=sio), is_chat_run_stopped=lambda _id: world.stopped,
+            task_node=types.SimpleNamespace(get_task_meta=lambda _id: {}))
         world.task_id = lambda: events.Event.applications_predict_task_id(handler, None, "task", {
             "task_id": "t-1", "project_id": PROJECT_ID, "message_group_id": "m-1"})
         world.end = lambda metadata, content="the answer": events.Event.chat_message_stream_end(handler, None, "end", {
