@@ -117,6 +117,28 @@ def _cancel_abandoned_task(module, task_id: str, timeout: int, label: str) -> No
         log.exception("%s: stop_task failed for %s", label, task_id)
 
 
+def _join_blocking(module, task_id: str, timeout: int, label: str) -> dict:
+    """``{"result": ...}`` of a blocking predict, following a parked fan-out (#7960); ``{"task_id"}`` on timeout."""
+    started = time.monotonic()
+    result = module.task_node.join_task(task_id, timeout=timeout)
+    if result is not ... and isinstance(result, dict) and result.get('parallel_parked'):
+        from ..utils.parked_result import FINAL, PENDING, follow_parked, platform_park_io  # pylint: disable=C0415
+        io = platform_park_io(module)
+        outcome = follow_parked(result, task_id=task_id, deadline=io.clock() + timeout - (time.monotonic() - started),
+                                io=io)
+        if outcome.state == FINAL:
+            return {"result": outcome.result}
+        if outcome.state != PENDING:
+            return {"result": outcome.error_body()}
+        if outcome.task_id != task_id:
+            _cancel_abandoned_task(module, outcome.task_id, timeout, label)
+        result = ...
+    if result is not ...:
+        return {"result": result}
+    _cancel_abandoned_task(module, task_id, timeout, label)
+    return {"task_id": task_id}
+
+
 def _report_budget_door_closed(
     module, budget_error, parsed, payload: dict, chat_project_id: Optional[int],
     sio_event, start_event_content: Optional[dict],
@@ -798,10 +820,7 @@ class RPC:
         })
 
         if await_task_timeout > 0:
-            result = self.task_node.join_task(task_id, timeout=int(await_task_timeout))
-            if result is not ...:
-                return {"result":  result}
-            _cancel_abandoned_task(self, task_id, int(await_task_timeout), "predict_sio")
+            return _join_blocking(self, task_id, int(await_task_timeout), "predict_sio")
 
         return {"task_id": task_id}
 
@@ -1081,10 +1100,7 @@ class RPC:
 
         # Wait for result only for blocking calls
         if is_blocking:
-            result = self.task_node.join_task(task_id, timeout=int(await_task_timeout))
-            if result is not ...:
-                return {"result": result}
-            _cancel_abandoned_task(self, task_id, int(await_task_timeout), "predict_sio_llm")
+            return _join_blocking(self, task_id, int(await_task_timeout), "predict_sio_llm")
 
         return {"task_id": task_id}
 
