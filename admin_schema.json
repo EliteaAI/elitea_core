@@ -750,6 +750,64 @@
         "maximum": 1000
       }
     },
+    "run_progress_enabled": {
+      "type": "boolean",
+      "title": "Run Progress API (beta)",
+      "description": "Lets API, webhook and schedule callers ask what a running agent or pipeline is doing now (GET run_progress/<run_id>). Off by default. Runs nobody asks about cost nothing; tool arguments and outputs are never returned.",
+      "path": "run_progress.enabled",
+      "section": "runtime",
+      "strict_type": true,
+      "default": false,
+      "requires_restart": false
+    },
+    "run_progress_max_armed": {
+      "type": "integer",
+      "title": "Run Progress: Max Watched Runs",
+      "description": "Platform-wide limit of runs reporting progress at the same time. Above it the API answers 503 progress_capacity_exceeded. About 175-200 MB of indexer memory per running agent: a 24-32 GB indexer runs about 110-150 agents.",
+      "path": "run_progress.max_armed",
+      "section": "runtime",
+      "default": 100,
+      "minimum": 1,
+      "maximum": 10000,
+      "requires_restart": false,
+      "value_schema": {"type": "integer", "minimum": 1, "maximum": 10000}
+    },
+    "run_progress_max_armed_per_project": {
+      "type": "integer",
+      "title": "Run Progress: Max Watched Runs per Project",
+      "description": "Optional fairness limit per project; 0 means no per-project limit.",
+      "path": "run_progress.max_armed_per_project",
+      "section": "runtime",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 10000,
+      "requires_restart": false,
+      "value_schema": {"type": "integer", "minimum": 0, "maximum": 10000}
+    },
+    "run_progress_first_call_wait_s": {
+      "type": "integer",
+      "title": "Run Progress: First Call Wait (s)",
+      "description": "How long the first call for a run waits for its first snapshot.",
+      "path": "run_progress.first_call_wait_s",
+      "section": "runtime",
+      "default": 3,
+      "minimum": 0,
+      "maximum": 30,
+      "requires_restart": false,
+      "value_schema": {"type": "integer", "minimum": 0, "maximum": 30}
+    },
+    "run_progress_push_interval_s": {
+      "type": "integer",
+      "title": "Run Progress: Push Interval (s)",
+      "description": "Minimum time between two progress pushes of one task; a change is never held back longer than this.",
+      "path": "run_progress.push_interval_s",
+      "section": "runtime",
+      "default": 2,
+      "minimum": 1,
+      "maximum": 60,
+      "requires_restart": false,
+      "value_schema": {"type": "integer", "minimum": 1, "maximum": 60}
+    },
     "subagent_prefetch_max_bytes": {
       "type": "integer",
       "title": "Sub-agent Prefetch Max Bytes",

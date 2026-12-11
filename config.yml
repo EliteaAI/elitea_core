@@ -27,6 +27,14 @@ record_api_runs: false
 # forever; turning it on deletes runs people already have, so an admin opts in on Admin -> Features -> Run History
 record_api_runs_retention_days: 0
 
+# Run progress API (#7961). Off by default; runs nobody asks about cost nothing
+run_progress:
+  enabled: false
+  max_armed: 100
+  max_armed_per_project: 0
+  first_call_wait_s: 3
+  push_interval_s: 2
+
 chat_history:
   # Replay recent turns' tool calls as compact tool_call/tool_result stubs so models don't fake tool success (#7460)
   tool_call_stubs:

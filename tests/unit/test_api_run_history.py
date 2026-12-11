@@ -277,6 +277,7 @@ def predict(monkeypatch):
         "utils.governance": {"is_governed": lambda *a, **k: False},
         "utils.mandate_admission": {"mandate_admission_request": None},
         "utils.trigger_principal": {"resolve_trigger_principal": lambda *a, **k: None},
+        "utils.run_id": {"task_run_id": lambda *a, **k: None},
     }
     for name in (PKG, f"{PKG}.methods", f"{PKG}.models", f"{PKG}.models.pd", f"{PKG}.utils"):
         _install(monkeypatch, name)
@@ -311,7 +312,7 @@ def predict(monkeypatch):
 def test_a_recorded_run_is_bound_to_its_row(predict):
     result = predict.run(trigger_source="mcp")
 
-    assert result == {"message": "Task started", "task_id": "task-1"}
+    assert result == {"message": "Task started", "task_id": "task-1", "run_id": None}  # run_id added by #7961
     [opened] = predict.opened
     assert (opened["project_id"], opened["user_id"], opened["trigger_source"]) == (2, 3, "mcp")
     assert (opened["user_input"], opened["entity_name"]) == ("hi", "Echo")

@@ -37,6 +37,7 @@ from ..utils.pipeline_hitl_history import persist_pipeline_hitl_prompt
 from ..utils.error_text import provider_error_answer
 from ..utils.schedule_runs import CHILD_PAUSE_REASON, finish_schedule_run, pause_schedule_run, run_failure_reason
 from ..utils.run_status import RunStatus, build_notice, send_notice
+from ..utils.run_id import PLATFORM_RUN_ID_META_KEY, task_run_id
 
 from ..utils.sio_utils import SioEvents
 
@@ -365,6 +366,11 @@ class Event:
             ).first()
             if msg_group:
                 msg_group.task_id = payload['task_id']
+                run_id = task_run_id(self.task_node, payload['task_id'])
+                if run_id and (msg_group.meta or {}).get(PLATFORM_RUN_ID_META_KEY) != run_id:
+                    # A later resume reads it to keep the same run id (#7961)
+                    msg_group.meta = {**(msg_group.meta or {}), PLATFORM_RUN_ID_META_KEY: run_id}
+                    flag_modified(msg_group, 'meta')
                 session.add(msg_group)
                 session.commit()
                 # Every chat run start passes here (predict, regenerate, continue, parallel reconcile)
