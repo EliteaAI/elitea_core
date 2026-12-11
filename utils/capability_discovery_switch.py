@@ -14,8 +14,9 @@ SETTINGS_TYPE = 'capability_discovery'
 _TURN_SWITCHES = contextvars.ContextVar('turn_capability_discovery_switches', default=None)
 
 
-def platform_limits_section() -> dict:
-    return this.descriptor.config.get(SETTINGS_TYPE) or {}
+def is_ranked_by_embeddings() -> bool:
+    """The platform's choice of ranking for discovery: embeddings, or keywords for anything else."""
+    return (this.descriptor.config.get(SETTINGS_TYPE) or {}).get('ranking') == 'embeddings'
 
 
 def read_platform_capability_discovery_settings() -> dict:

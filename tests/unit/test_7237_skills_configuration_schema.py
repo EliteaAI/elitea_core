@@ -20,20 +20,11 @@ def properties():
     return json.loads((PLUGIN_ROOT / 'admin_schema.json').read_text())['properties']
 
 
-def test_the_skills_paths_hold_the_skill_limits_and_the_discovery_switch(properties):
-    assert [key for key, field in properties.items()
-            if field.get('section') == 'skills' and field['path'].startswith('skills.')] == [
-        *SKILL_LIMITS, 'capability_discovery_available']
-
-
-def test_the_skills_section_also_shows_capability_discovery_and_nothing_else(properties):
-    """#6748: the admin page lists a section's fields, so discovery sits with the skills it now decides."""
-    others = [key for key, field in properties.items()
-              if field.get('section') == 'skills' and key not in SKILL_LIMITS]
-
-    assert others and all(key.startswith('capability_discovery_') for key in others)
-    assert [field.get('section') for key, field in properties.items()
-            if key.startswith('capability_discovery_')] == ['skills'] * len(others)
+def test_the_skills_section_holds_the_skill_limits_only(properties):
+    """#6748: capability discovery decides agents, pipelines and toolkits too, so it has a section of its own."""
+    assert [key for key, field in properties.items() if field.get('section') == 'skills'] == [*SKILL_LIMITS]
+    assert [key for key, field in properties.items() if field.get('section') == 'capability_discovery'] == [
+        'capability_discovery_available', 'capability_discovery_ranking']
 
 
 def test_runtime_no_longer_offers_a_skills_setting(properties):

@@ -56,7 +56,8 @@ from ..utils.input_guardrail import inspect_and_unsecret
 from ..utils.create_utils import create_application, create_version
 from ..utils.webhook_secrets import application_webhook_uuids, drop_secrets_of
 from ..utils.export_import import export_application
-from ..utils.project_capabilities import registry_of
+from ..utils.capability_ticket import OFFER_KWARG
+from ..utils.project_capabilities import ranking_offer_of, registry_of
 from ..utils.publish_utils import get_default_agent_validation_rules
 from ..utils.conversation_starters_utils import import_starters_errors
 from ..utils.skill_utils import (
@@ -965,6 +966,9 @@ class RPC:
             # After {{secret.*}} is resolved: a name or description of the registry is text for the model, never a
             # place a project secret is put into (#6748)
             payload['project_capabilities'] = registry_of(project_capabilities, user_id)
+            ranking_offer = ranking_offer_of(project_capabilities, user_id)
+            if ranking_offer:
+                payload[OFFER_KWARG] = ranking_offer
 
         # Prefetch pgvector connstr here (pre-fork, in the non-forked parent process)
         # so the indexer worker doesn't have to resolve DNS/vault itself inside a

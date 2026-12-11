@@ -12,10 +12,12 @@ import ast
 import contextlib
 import importlib.util
 import json
+import re
 import pathlib
 import sys
 import textwrap
 import types
+import time
 import uuid
 
 import pytest
@@ -61,17 +63,35 @@ class FakeRedis:
         if self.down:
             raise ConnectionError('redis is down')
 
-    def set(self, key, value, ex=None):
+    def set(self, key, value, ex=None, nx=False):
         self._reach()
+        if nx and key in self.values:
+            return None
         self.values[key], self.ttls[key] = value, ex
+        return True
+
+    def exists(self, key):
+        self._reach()
+        return int(key in self.values)
+
+    def incr(self, key):
+        self._reach()
+        self.values[key] = int(self.values.get(key, 0)) + 1
+        return self.values[key]
+
+    def expire(self, key, seconds):
+        self._reach()
+        if key in self.values:
+            self.ttls[key] = seconds
 
     def get(self, key):
         self._reach()
         return self.values.get(key)
 
-    def delete(self, key):
+    def delete(self, *keys):
         self._reach()
-        self.values.pop(key, None)
+        for key in keys:
+            self.values.pop(key, None)
 
     def pipeline(self, transaction=False):
         return FakePipeline(self)
@@ -86,6 +106,9 @@ class FakePipeline:
 
     def delete(self, key):
         self.queued.append(lambda: self.redis.delete(key))
+
+    def expire(self, key, seconds):
+        self.queued.append(lambda: self.redis.expire(key, seconds))
 
     def execute(self):
         return [operation() for operation in self.queued]
@@ -231,6 +254,8 @@ class Dispatcher:
             'admit_dispatch': self.admit, 'track_context': lambda *a, **k: None,
             'mint_capability_ticket': tickets.mint_capability_ticket,
             'track_capability_ticket': tickets.track_capability_ticket,
+            'store_capability_offer': tickets.store_capability_offer,
+            'drop_capability_offer': tickets.drop_capability_offer,
         }
         exec(compile(text, 'module.py', 'exec'), namespace)  # pylint: disable=W0122
         self.start_task = namespace['_maintenance_gated_start_task']
@@ -575,13 +600,77 @@ class TestGovernance:
 
         assert fetched(fetch, world, 'agent:2') == {'ok': False, 'error': 'governance_refused'}
 
-    def test_off_returns_the_mcp_toolkits_as_an_attached_agent_gets_them(self, fetch, tickets, world, catalog):
+    def test_off_refuses_an_agent_that_would_reach_the_platform_with_the_senders_token(
+            self, fetch, tickets, world, catalog):
+        """Outside enforce the platform's own MCP carries the sender's token; such an agent is attached, not
+        discovered (#6748, decided by the user)."""
         self.with_mcp(world, 'http://platform/app/2/mcp')
 
-        reply = ticketed(fetch, world, 'agent:2', minted(world, tickets))
-        [tool] = reply['entity']['subagent_version_details']['2:20']['version_details']['tools']
+        assert ticketed(fetch, world, 'agent:2', minted(world, tickets)) == {'ok': False, 'error': 'not_available'}
 
-        assert tool['settings']['headers']['Authorization'] == f'Bearer {SECRET}'
+    def test_off_serves_an_agent_whose_left_out_sub_agent_the_sender_cannot_write_to(
+            self, fetch, tickets, world, catalog):
+        """The runtime fetches a left-out sub-agent through PATCH version, which needs write access to its folder."""
+        world.loose_versions = [*getattr(world, 'loose_versions', []), FakeVersion(96)]
+        world.denied_apps = {*getattr(world, 'denied_apps', set()), 11}
+        world.versions()[20].tools = [sub_agent(11, 96)]
+        world.prefetched['2:20']['version_details'] = {'tools': stored_tools(world.versions()[20])}
+
+        assert ticketed(fetch, world, 'agent:2', minted(world, tickets))['ok'] is True
+
+    @staticmethod
+    def with_left_out_sub_agent(world, sub_agent_version):
+        world.loose_versions = [*getattr(world, 'loose_versions', []), sub_agent_version]
+        world.versions()[20].tools = [sub_agent(11, sub_agent_version.id)]
+        world.prefetched['2:20']['version_details'] = {'tools': stored_tools(world.versions()[20])}
+
+    def test_off_refuses_an_agent_whose_left_out_sub_agent_reaches_the_platform(self, fetch, tickets, world, catalog):
+        self.with_left_out_sub_agent(world, FakeVersion(96, toolkits=[FakeTool('mcp', {'url': 'http://platform/app/2/mcp'}, 521)]))
+
+        assert ticketed(fetch, world, 'agent:2', minted(world, tickets)) == {'ok': False, 'error': 'not_available'}
+
+    def test_off_refuses_an_agent_whose_only_platform_mcp_is_in_a_sub_agent_the_sender_cannot_write_to(
+            self, fetch, tickets, world, catalog):
+        """The listing judges every stored node and hides this agent, so the fetch refuses it too."""
+        self.with_left_out_sub_agent(world, FakeVersion(96, toolkits=[FakeTool('mcp', {'url': 'http://platform/app/2/mcp'}, 521)]))
+        world.denied_apps = {*getattr(world, 'denied_apps', set()), 11}
+
+        assert ticketed(fetch, world, 'agent:2', minted(world, tickets)) == {'ok': False, 'error': 'not_available'}
+
+    def test_off_serves_an_agent_whose_builder_on_sub_agent_the_sender_cannot_write_to(self, fetch, tickets, world, catalog):
+        """The runtime never fetches that sub-agent, so the builder never adds its toolkits there."""
+        self.with_left_out_sub_agent(world, FakeVersion(96, internal_tools=['elitea_builder']))
+        world.denied_apps = {*getattr(world, 'denied_apps', set()), 11}
+
+        assert ticketed(fetch, world, 'agent:2', minted(world, tickets))['ok'] is True
+
+    def test_off_judges_a_left_out_sub_agent_linked_by_digit_strings(self, fetch, tickets, world, catalog):
+        world.loose_versions = [*getattr(world, 'loose_versions', []), FakeVersion(96)]
+        world.prefetched['2:20']['version_details'] = {'tools': [
+            {'id': None, 'type': 'application', 'settings': {'application_id': '11', 'application_version_id': '96'}}]}
+
+        assert ticketed(fetch, world, 'agent:2', minted(world, tickets))['ok'] is True
+
+    def test_off_refuses_an_agent_whose_left_out_sub_agent_has_the_builder_on(self, fetch, tickets, world, catalog):
+        self.with_left_out_sub_agent(world, FakeVersion(96, internal_tools=['elitea_builder']))
+
+        assert ticketed(fetch, world, 'agent:2', minted(world, tickets)) == {'ok': False, 'error': 'not_available'}
+
+    def test_off_serves_an_agent_whose_left_out_sub_agent_does_not_reach_the_platform(self, fetch, tickets, world, catalog):
+        """The prefetch also leaves out a sub-agent whose expansion failed (a credential problem, the caps)."""
+        self.with_left_out_sub_agent(world, FakeVersion(96, toolkits=[FakeTool('github', {'repo': 'a/b'}, 522)]))
+
+        assert ticketed(fetch, world, 'agent:2', minted(world, tickets))['ok'] is True
+
+    def test_off_refuses_an_agent_whose_left_out_sub_agent_tree_cannot_be_walked(self, fetch, tickets, world, catalog):
+        self.with_left_out_sub_agent(world, FakeVersion(96, tools=[sub_agent(12, 999)]))
+
+        assert ticketed(fetch, world, 'agent:2', minted(world, tickets)) == {'ok': False, 'error': 'not_available'}
+
+    def test_off_refuses_an_agent_with_a_sub_agent_link_without_ids(self, fetch, tickets, world, catalog):
+        world.prefetched['2:20']['version_details'] = {'tools': [{'id': None, 'type': 'application', 'settings': {}}]}
+
+        assert ticketed(fetch, world, 'agent:2', minted(world, tickets)) == {'ok': False, 'error': 'not_available'}
 
     def test_audit_only_records_a_free_form_secret_too(self, fetch, tickets, world, catalog):
         world.auditing, world.free_form = True, True
@@ -646,7 +735,9 @@ class TestWiring:
         module = (PLUGIN_ROOT / 'module.py').read_text()
         api_sources = '\n'.join(path.read_text() for path in (PLUGIN_ROOT / 'api').rglob('*.py'))
 
-        assert 'self.fetch_discovered_capability, name=CAPABILITY_FETCH_HANDLER' in module
+        assert '(self.fetch_discovered_capability, CAPABILITY_FETCH_HANDLER)' in module
+        assert 'rpc_node.register(method, name=handler_name)' in module
+        assert 'rpc_node.unregister(method, name=handler_name)' in module
         assert 'self._register_capability_fetch()' in module and 'self._unregister_capability_fetch()' in module
         assert 'capability_fetch' not in api_sources and 'fetch_discovered_capability' not in api_sources
 
@@ -727,9 +818,13 @@ def stored_catalog(fetch, cap, world, monkeypatch):
                                         FakeTool('openapi', dict(PERSONAL_OPENAPI), 506, author_id=SENDER_ID)]))
     world.applications.append(agent(10, 95, name="the sender's agent around the sender's own toolkit", toolkits=[
         FakeTool('openapi', dict(PERSONAL_OPENAPI), 507, author_id=SENDER_ID)]))
-    world.bound |= {80, 94, 95}
+    world.loose_versions.append(FakeVersion(97, toolkits=[FakeTool('mcp', {'url': 'http://platform/app/2/mcp'}, 508)]))
+    world.applications.append(agent(12, 120, name='sub-agent the sender cannot write to, with the platform MCP',
+                                    tools=[sub_agent(13, 97)]))
+    world.denied_apps |= {13}
+    world.bound |= {80, 94, 95, 120}
     return ['agent:1', 'agent:2', 'agent:3', 'agent:4', 'agent:5', 'agent:6', 'pipeline:7', 'agent:8', 'agent:9',
-            'agent:10', 'toolkit:601', 'toolkit:602', 'toolkit:603', 'toolkit:604', 'toolkit:605', 'toolkit:606']
+            'agent:10', 'agent:12', 'toolkit:601', 'toolkit:602', 'toolkit:603', 'toolkit:604', 'toolkit:605', 'toolkit:606']
 
 
 class TestRegistryAgreesWithTheFetch:
@@ -781,12 +876,58 @@ class TestRegistryAgreesWithTheFetch:
     def test_enforce_lists_only_the_clean_bound_agents_and_the_clean_toolkit(self, cap, world, stored_catalog):
         world.governed = True
 
-        assert step_one.refs(step_one.registry(cap)) == ['agent:2', 'pipeline:7', 'toolkit:601']
+        assert step_one.refs(step_one.registry(cap)) == ['agent:2', 'pipeline:7', 'agent:12', 'toolkit:601']
 
-    def test_off_leaves_out_only_the_read_only_agent_and_the_internal_shaped_mcp(self, cap, world, stored_catalog):
+    def test_off_leaves_out_the_read_only_agent_the_internal_shaped_mcp_and_agents_reaching_it(
+            self, cap, world, stored_catalog):
         assert step_one.refs(step_one.registry(cap)) == [
-            'agent:1', 'agent:2', 'agent:3', 'agent:4', 'agent:5', 'pipeline:7', 'agent:8', 'agent:9', 'agent:10',
+            'agent:1', 'agent:2', 'agent:3', 'agent:4', 'pipeline:7', 'agent:8', 'agent:9', 'agent:10',
             'toolkit:601', 'toolkit:602', 'toolkit:603', 'toolkit:605', 'toolkit:606']
+
+    def test_off_lists_an_agent_with_the_builder_on(self, cap, world, stored_catalog):
+        """The fetch serves it without the toolkits the builder adds."""
+        world.versions()[10].internal_tools = ['elitea_builder']
+
+        assert 'agent:1' in step_one.refs(step_one.registry(cap))
+
+    def test_off_leaves_out_an_agent_whose_pre_built_mcp_toolkit_is_the_platforms(self, cap, world, stored_catalog):
+        """A pre-built MCP toolkit stores no URL; the expansion takes the admin's URL for its type."""
+        world.prebuilt_mcp = {'mcp_platform': 'http://platform/app/{project_id}/mcp/'}
+        world.versions()[10].toolkits = [FakeTool('mcp_platform', {}, 523)]
+
+        assert 'agent:1' not in step_one.refs(step_one.registry(cap))
+
+    def test_off_keeps_an_agent_whose_pre_built_mcp_toolkit_is_elsewhere(self, cap, world, stored_catalog):
+        world.prebuilt_mcp = {'mcp_other': 'https://mcp.example.com/'}
+        world.versions()[10].toolkits = [FakeTool('mcp_other', {}, 523)]
+
+        assert 'agent:1' in step_one.refs(step_one.registry(cap))
+
+    def test_a_pre_built_platform_mcp_toolkit_is_never_listed(self, cap, world, stored_catalog):
+        world.prebuilt_mcp = {'mcp_platform': 'http://platform/app/{project_id}/mcp/'}
+        world.toolkits.append(toolkit_row(607, 'pre-built platform MCP', toolkit_type='mcp_platform', settings={}))
+
+        assert 'toolkit:607' not in step_one.refs(step_one.registry(cap))
+
+    def test_off_keeps_an_agent_whose_local_mcp_server_shares_a_pre_built_platform_type(self, cap, world, stored_catalog):
+        """A user's local MCP server can take any name; the runtime never treats it as the platform's MCP."""
+        world.prebuilt_mcp = {'mcp_platform': 'http://platform/app/{project_id}/mcp/'}
+        world.versions()[10].toolkits = [FakeTool('mcp_platform', {}, 523, meta={'local_mcp': True})]
+
+        assert 'agent:1' in step_one.refs(step_one.registry(cap))
+
+    def test_a_local_mcp_server_sharing_a_pre_built_platform_type_is_listed(self, cap, world, stored_catalog):
+        world.prebuilt_mcp = {'mcp_platform': 'http://platform/app/{project_id}/mcp/'}
+        world.toolkits.append(toolkit_row(607, 'my local server', toolkit_type='mcp_platform', settings={},
+                                          meta={'local_mcp': True}))
+
+        assert 'toolkit:607' in step_one.refs(step_one.registry(cap))
+
+    def test_off_keeps_an_agent_with_the_builder_on_when_the_deployment_exposes_no_mcp(self, cap, world, stored_catalog):
+        world.versions()[10].internal_tools = ['elitea_builder']
+        world.mcp_exposed = False
+
+        assert 'agent:1' in step_one.refs(step_one.registry(cap))
 
 
 def live_records(world):
@@ -796,19 +937,30 @@ def live_records(world):
 class TestTicketAtDispatch:
     def test_a_model_chat_with_a_registry_outside_enforce_gets_a_ticket_with_main_s_record_of_the_run(
             self, fetch, tickets, world):
+        before = int(time.time())
         ticket = minted(world, tickets)
 
         assert isinstance(ticket, str) and len(ticket) >= 43
-        assert live_records(world) == [{
+        [record] = live_records(world)
+        assert before <= record.pop('minted_at') <= int(time.time())
+        assert record == {
             'user_id': SENDER_ID, 'project_id': CHAT_PROJECT_ID, 'conversation_id': world.chat.id,
             'message_id': MESSAGE_ID, 'execution_generation': GENERATION, 'run_id': RUN_ID,
-            'task_name': 'indexer_predict_agent'}]
+            'task_name': 'indexer_predict_agent'}
         assert ticket not in repr(world.redis.values)   # neither a key nor a value is the ticket
 
-    def test_the_ticket_lives_no_longer_than_the_governance_context_ttl(self, fetch, tickets, world):
-        minted(world, tickets)
+    def test_the_ticket_lives_an_idle_window_and_its_task_link_outlives_any_run(self, fetch, tickets, world):
+        ticket = minted(world, tickets)
 
-        assert set(world.redis.ttls.values()) == {CONTEXT_TTL_S}
+        assert world.redis.ttls[tickets.ticket_key(ticket)] == CONTEXT_TTL_S
+        assert world.redis.ttls[tickets.TASK_KEY + TASK_ID] == tickets.MAX_RUN_LIFETIME_S + CONTEXT_TTL_S
+
+    def test_the_lifetime_cap_is_the_governance_one(self):
+        admission = (PLUGIN_ROOT / 'utils/admission.py').read_text()
+        ticket = (PLUGIN_ROOT / 'utils/capability_ticket.py').read_text()
+
+        assert re.search(r'^MAX_RUN_LIFETIME_S = (\d+)$', admission, re.M).group(1) == \
+            re.search(r'^MAX_RUN_LIFETIME_S = (\d+)$', ticket, re.M).group(1)
 
     def test_every_dispatch_of_the_run_gets_its_own_ticket(self, fetch, tickets, world):
         first = minted(world, tickets, task_id='task-1')
@@ -999,6 +1151,67 @@ class TestTicketFetch:
         world.governed = True
 
         assert ticketed(fetch, world, 'toolkit:602', ticket) == {'ok': False, 'error': 'governance_refused'}
+
+
+class TestTicketLifetime:
+    def test_a_ticket_and_its_offer_stay_alive_while_the_run_uses_them(self, fetch, tickets, world):
+        world.toolkits, world.expanded = [github()], expanded_github()
+        dispatcher = Dispatcher(world, tickets)
+        args, call = chat_dispatch(capability_offer={'model': 'm', 'hashes': {}})
+        dispatcher.start_task(*args, **call)
+        ticket = dispatcher.delivered()
+        for key in (tickets.ticket_key(ticket), tickets.offer_key(ticket)):
+            world.redis.ttls[key] = 5
+
+        assert ticketed(fetch, world, 'toolkit:135', ticket)['ok'] is True
+        assert [world.redis.ttls[key] for key in (tickets.ticket_key(ticket), tickets.offer_key(ticket))] == [
+            CONTEXT_TTL_S, CONTEXT_TTL_S]
+
+    def test_an_admitted_runs_offer_stays_alive_while_the_run_uses_its_context(self, fetch, tickets, world):
+        world.toolkits, world.expanded = [github()], expanded_github()
+        tickets.store_capability_offer(main_module(world), {'kwargs': {'capability_offer': {'model': 'm', 'hashes': {}}}},
+                                       CONTEXT_REF)
+        world.redis.ttls[tickets.offer_key(CONTEXT_REF)] = 5
+
+        assert fetched(fetch, world, 'toolkit:135')['ok'] is True
+        assert world.redis.ttls[tickets.offer_key(CONTEXT_REF)] == CONTEXT_TTL_S
+
+    def test_keeping_the_ticket_never_brings_back_a_dropped_offer(self, fetch, tickets, world):
+        world.toolkits, world.expanded = [github()], expanded_github()
+        ticket = minted(world, tickets)
+
+        assert ticketed(fetch, world, 'toolkit:135', ticket)['ok'] is True
+        assert tickets.offer_key(ticket) not in world.redis.ttls
+
+    def test_a_caller_with_another_run_id_does_not_keep_the_ticket_alive(self, fetch, tickets, world):
+        ticket = minted(world, tickets)
+        world.redis.ttls[tickets.ticket_key(ticket)] = 5
+
+        assert ticketed(fetch, world, 'toolkit:135', ticket, caller={**CALLER, 'run_id': 'another'})['ok'] is False
+        assert world.redis.ttls[tickets.ticket_key(ticket)] == 5
+
+    def test_a_ticket_is_kept_no_longer_than_its_lifetime(self, fetch, tickets, world):
+        world.toolkits, world.expanded = [github()], expanded_github()
+        ticket = minted(world, tickets)
+        record = json.loads(world.redis.values[tickets.ticket_key(ticket)])
+        record['minted_at'] -= tickets.MAX_RUN_LIFETIME_S - 30
+        world.redis.values[tickets.ticket_key(ticket)] = json.dumps(record)
+
+        assert ticketed(fetch, world, 'toolkit:135', ticket)['ok'] is True
+        assert 0 < world.redis.ttls[tickets.ticket_key(ticket)] <= 30
+
+    def test_a_ticket_past_its_lifetime_is_refused_even_if_redis_still_holds_it(self, fetch, tickets, world):
+        world.toolkits, world.expanded = [github()], expanded_github()
+        ticket = minted(world, tickets)
+        record = json.loads(world.redis.values[tickets.ticket_key(ticket)])
+        record['minted_at'] -= tickets.MAX_RUN_LIFETIME_S
+        world.redis.values[tickets.ticket_key(ticket)] = json.dumps(record)
+
+        assert ticketed(fetch, world, 'toolkit:135', ticket) == {'ok': False, 'error': 'not_available'}
+
+    def test_an_unknown_ticket_creates_nothing_when_it_is_read(self, fetch, tickets, world):
+        assert tickets.read_capability_ticket(main_module(world), 'unknown') is None
+        assert world.redis.ttls == {}
 
 
 class TestTicketRevocation:
@@ -1230,6 +1443,43 @@ class TestWhatIsExpandedIsWhatWasChecked:
 
         assert fetched(fetch, world, 'agent:1') == {'ok': False, 'error': 'consent_required'}
 
+    def test_an_agent_with_web_search_added_at_runtime_is_served(self, fetch, world):
+        world.applications = [agent(1, 10, toolkits=[FakeTool('github', {'repo': 'a/b'}, 501)])]
+        world.prefetched = {'1:10': {'name': 'agent 1', 'description': '', 'version_details': {'tools': [
+            {'id': 501, 'type': 'github', 'settings': {'repo': 'a/b'}},
+            {'id': None, 'type': 'web_search', 'name': 'Web Search', 'settings': {}}]}}}
+
+        assert fetched(fetch, world, 'agent:1')['ok'] is True
+
+    def test_an_agent_given_the_platforms_own_mcp_by_the_builder_is_served_without_it_outside_enforce(self, fetch, world):
+        world.applications = [agent(1, 10, toolkits=[FakeTool('github', {'repo': 'a/b'}, 501)])]
+        world.prefetched = {'1:10': {'name': 'agent 1', 'description': '', 'version_details': {'tools': [
+            {'id': 501, 'type': 'github', 'settings': {'repo': 'a/b'}},
+            {'id': None, 'type': 'web_search', 'name': 'Web Search', 'settings': {}},
+            {'id': None, 'type': 'mcp', 'name': 'Elitea MCP',
+             'settings': {'url': 'http://platform/app/2/mcp', 'headers': {'Authorization': 'Bearer sender'}}}]}}}
+
+        reply = fetched(fetch, world, 'agent:1')
+
+        assert reply['ok'] is True
+        assert [tool['type'] for tool in reply['entity']['subagent_version_details']['1:10']['version_details']['tools']] \
+            == ['github', 'web_search']
+        assert 'Bearer sender' not in json.dumps(reply)
+
+    def test_under_enforce_the_builders_mcp_stays_with_the_run_token(self, fetch, world):
+        world.governed = True
+        world.applications = [agent(1, 10, toolkits=[FakeTool('github', {'repo': 'a/b'}, 501)])]
+        world.bound = {*getattr(world, 'bound', set()), 10}
+        world.prefetched = {'1:10': {'name': 'agent 1', 'description': '', 'version_details': {'tools': [
+            {'id': 501, 'type': 'github', 'settings': {'repo': 'a/b'}},
+            {'id': None, 'type': 'mcp', 'name': 'Elitea MCP',
+             'settings': {'url': 'http://platform/app/2/mcp', 'headers': {'X-Trace': '1'}}}]}}}
+
+        reply = fetched(fetch, world, 'agent:1')
+
+        assert [tool['type'] for tool in reply['entity']['subagent_version_details']['1:10']['version_details']['tools']] \
+            == ['github', 'mcp']
+
     def test_an_unchanged_agent_is_served(self, fetch, world):
         world.applications = [agent(1, 10, toolkits=[FakeTool('github', {'repo': 'a/b'}, 501)])]
         world.prefetched = {'1:10': {'name': 'agent 1', 'description': '', 'version_details': {'tools': [
@@ -1266,6 +1516,16 @@ class TestIndirectUse:
 
         assert fetched(fetch, world, 'toolkit:135') == {'ok': False, 'error': 'not_available'}
         assert world.personal_project_calls == [SENDER_ID]
+
+    def test_a_toolkit_the_platform_added_asks_nothing_about_the_senders_personal_project(self, fetch, world):
+        """The web search toolkit is the public project's: its credential names that project, not the sender's."""
+        world.applications = [agent(1, 10, toolkits=[FakeTool('github', {'repo': 'a/b'}, 501)])]
+        world.prefetched = {'1:10': {'name': 'agent 1', 'description': '', 'version_details': {'tools': [
+            {'id': 501, 'type': 'github', 'settings': {'repo': 'a/b'}},
+            {'id': None, 'type': 'tavily', 'name': 'Web Search', 'settings': {'tavily': credential_of(1)}}]}}}
+
+        assert fetched(fetch, world, 'agent:1')['ok'] is True
+        assert world.personal_project_calls == []
 
     def test_such_a_credential_inside_an_agent_is_not_served(self, fetch, world):
         world.applications = [agent(1, 10, toolkits=[FakeTool('jira', {'jira': CREDENTIAL}, 501)])]

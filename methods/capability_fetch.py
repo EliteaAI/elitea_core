@@ -20,6 +20,8 @@
 from pylon.core.tools import web  # pylint: disable=E0611,E0401
 
 from ..utils.capability_fetch import REQUEST_KEYS, fetch_capability
+from ..utils.capability_rank import REQUEST_KEYS as RANK_REQUEST_KEYS, rank_capabilities
+from ..utils.capability_ticket import OFFER_KWARG, held_capability_offer
 
 
 class Method:  # pylint: disable=E1101,R0903,W0201
@@ -37,3 +39,15 @@ class Method:  # pylint: disable=E1101,R0903,W0201
         """ Worker bus (``restricted_fetch_discovered_capability``): one discovered entity for the run's sender, or a
         fixed error code. Never raises; only the request keys are read from ``kwargs``. """
         return fetch_capability(self, **{key: kwargs.get(key) for key in REQUEST_KEYS})
+
+    @web.method()
+    def rank_discovered_capabilities(self, **kwargs):
+        """ Worker bus (``restricted_rank_discovered_capabilities``): scores of the run's offered entities for its
+        query vectors, or a fixed error code. Never raises; only the request keys are read from ``kwargs``. """
+        return rank_capabilities(self, **{key: kwargs.get(key) for key in RANK_REQUEST_KEYS})
+
+    @web.method()
+    def reconcile_offer_kwargs(self, task_id):
+        """ The dispatch kwarg that hands a parked parent's ranking offer to its reconcile; empty when it has none. """
+        offer = held_capability_offer(self, task_id)
+        return {OFFER_KWARG: offer} if offer else {}
