@@ -9,6 +9,7 @@ from pylon.core.tools import log
 from tools import VaultClient, db, serialize, this
 from tools import auth, rpc_tools, VaultClient, serialize, context
 
+from .artifact_files_utils import apply_artifact_files_settings
 from .code_mode_utils import strip_code_mode
 from .context_window import (
     BALANCED, budget_for_model_config, get_auto_model_limits, is_platform_admin, manual_context_tokens,
@@ -724,6 +725,9 @@ def generate_predict_payload(
         version_details['meta'] = {**version_details['meta'], 'internal_tools': strip_code_mode(
             version_details['meta'].get('internal_tools'), parsed.project_id,
         )}
+
+    # elitea_issues#7590: the platform's Artifact Files settings (admin configuration) travel with the run
+    apply_artifact_files_settings(payload)
 
     if isinstance(parsed, ApplicationChatRequest):
         attach_subagent_prefetch(payload, parsed.project_id, expansion_user_id)

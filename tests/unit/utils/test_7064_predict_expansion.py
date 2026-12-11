@@ -117,6 +117,7 @@ def env(models_path):
         'attach_subagent_prefetch': attach_subagent_prefetch,
         'inject_stored_logins': lambda payload, project_id, user_id: None,
         'strip_code_mode': lambda tools, project_id: tools,
+        'apply_artifact_files_settings': lambda payload: None,
         'skill_scratch_for_run': lambda project_id, conversation_uuid, user_id: {},
         'dedupe_internal_mcp_tools': lambda tools: None,
         'resolve_internal_mcp_tools': lambda tools, user_id, project_id: calls.resolve.append(user_id),
