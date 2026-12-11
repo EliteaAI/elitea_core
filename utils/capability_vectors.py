@@ -189,9 +189,9 @@ def scores_key(project_id: int, message_id: str, offer: dict, query_hash: str) -
 
 
 def is_within_call_limit(client, calls_key: str, ttl_s: int) -> bool:
+    """Counts the run's ranking calls for as long as its offer lives."""
     calls = client.incr(calls_key)
-    if calls == 1:
-        client.expire(calls_key, ttl_s)
+    client.expire(calls_key, ttl_s)
     return calls <= MAX_CALLS_PER_RUN
 
 

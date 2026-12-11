@@ -63,8 +63,9 @@ EliteATool = _model('EliteATool', 'id', 'type', 'name', 'description', 'meta', '
 
 
 class FakeTool:
-    def __init__(self, tool_type='application', settings=None, tool_id=None, name='sub', author_id=AUTHOR_ID):
+    def __init__(self, tool_type='application', settings=None, tool_id=None, name='sub', author_id=AUTHOR_ID, meta=None):
         self.type, self.settings, self.id, self.name, self.author_id = tool_type, settings or {}, tool_id, name, author_id
+        self.meta = meta or {}
 
 
 def sub_agent(app_id, version_id):
@@ -73,9 +74,10 @@ def sub_agent(app_id, version_id):
 
 class FakeVersion:
     def __init__(self, version_id, name='base', agent_type='openai', tools=(), variables=(), toolkits=(),
-                 author_id=SENDER_ID):
+                 author_id=SENDER_ID, internal_tools=()):
         self.id, self.name, self.agent_type, self.author_id = version_id, name, agent_type, author_id
         self.tools, self.variables, self.toolkits = list(tools), list(variables), list(toolkits)
+        self.internal_tools = list(internal_tools)
 
 
 class FakeApplication:
@@ -89,8 +91,8 @@ class FakeApplication:
 
 
 def toolkit_row(toolkit_id, name, toolkit_type='github', selected=None, url=None, settings=None, description='',
-                author_id=AUTHOR_ID):
-    return types.SimpleNamespace(id=toolkit_id, type=toolkit_type, name=name, description=description, meta={},
+                author_id=AUTHOR_ID, meta=None):
+    return types.SimpleNamespace(id=toolkit_id, type=toolkit_type, name=name, description=description, meta=meta or {},
                                  selected_tools=selected, url=url, author_id=author_id,
                                  settings={**(settings or {}), **({'url': url} if url is not None else {})})
 
@@ -163,7 +165,7 @@ def world():
         clause_unavailable=False, steps=[], logs=[], permissions=set(VIEW_PERMISSIONS), denied_apps=set(),
         authors={AUTHOR_ID: {'id': AUTHOR_ID, 'name': 'Anna K.'}}, author_calls=[], authors_error=None,
         personal_project=None, personal_project_error=None, personal_project_lookups=[], shared_lookup=False,
-        embedding_model=None,
+        embedding_model=None, mcp_exposed=True, prebuilt_mcp={},
     )
     state.versions = lambda: {v.id: v for app in state.applications for v in app.versions} | {
         v.id: v for v in getattr(state, 'loose_versions', [])}
@@ -266,7 +268,12 @@ def cap(isolated_sys_modules, world, monkeypatch):
     publish_utils = _load('utils/publish_utils.py', f'{PACKAGE}.utils.publish_utils')
     publish_utils.selectinload = lambda *a, **k: None
     _load('utils/capability_discovery_switch.py', f'{PACKAGE}.utils.capability_discovery_switch')
-    _stub(f'{PACKAGE}.utils.internal_tools', get_default_embedding_model=lambda project_id: world.embedding_model)
+    _load('utils/builder_keys.py', f'{PACKAGE}.utils.builder_keys')
+    _load('utils/mcp_config.py', f'{PACKAGE}.utils.mcp_config')
+    _stub(f'{PACKAGE}.utils.internal_tools', get_default_embedding_model=lambda project_id: world.embedding_model,
+          is_internal_mcp_toolkit=lambda config: not (config.get('meta') or {}).get('local_mcp')
+          and (config['settings'] or {}).get('url') is None
+          and world.prebuilt_mcp.get(config['type'], '').startswith('http://platform/app/'))
     _load('utils/capability_vectors.py', f'{PACKAGE}.utils.capability_vectors')
     module = _load('utils/project_capabilities.py', f'{PACKAGE}.utils.project_capabilities')
 
@@ -292,6 +299,14 @@ def cap(isolated_sys_modules, world, monkeypatch):
         vid: list(world.versions()[vid].variables) for vid in ids if world.versions()[vid].variables})
     monkeypatch.setattr(module, 'read_toolkit_settings', lambda session, ids: [t for t in world.toolkits if t.id in set(ids)])
     monkeypatch.setattr(module, 'read_capability_call_steps', lambda session, conversation_id: list(world.steps))
+    monkeypatch.setattr(module, 'read_version_mcp_urls', lambda session, ids: [
+        types.SimpleNamespace(entity_version_id=vid, type=tool.type, url=(tool.settings or {}).get('url'),
+                              meta=tool.meta)
+        for vid, version in world.versions().items() if vid in set(ids) for tool in version.toolkits
+        if str(tool.type).startswith('mcp')])
+    monkeypatch.setattr(module, 'is_mcp_exposure_enabled', lambda: world.mcp_exposed)
+    monkeypatch.setattr(module, 'builder_version_ids', lambda session, ids: {
+        vid for vid, version in world.versions().items() if vid in set(ids) and 'elitea_builder' in version.internal_tools})
 
     @contextlib.contextmanager
     def session_for(project_id):

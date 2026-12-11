@@ -32,17 +32,17 @@ from sqlalchemy import select
 from tools import VaultClient, db, rpc_tools
 
 from . import admission as adm
-from .capability_ticket import read_capability_ticket
+from .capability_ticket import is_row_id, keep_capability_offer, keep_capability_ticket, read_capability_ticket, ticket_ttl_s
 from .credential_slots import has_free_form_secret
 from .folder_access import APPLICATION_ENTITY_TYPES, TOOLKIT_ENTITY_TYPES
 from .governance import is_auditing, is_governed
-from .internal_obo import ForeignInternalMcp, police_internal_mcp
+from .internal_obo import ForeignInternalMcp, _tool_lists, has_internal_mcp, police_internal_mcp
 from .project_capabilities import (
     APPLICATION_TOOLKIT_TYPE, KIND_TOOLKIT, TOOLKIT_DETAILS_PERMISSION, applications_query, attached_entity_keys,
     carries_credential, clean_text, consent_of, credentialed_version_ids, default_application, governance_admitted,
     is_attached, is_capability_discovery_enabled, is_internal_mcp_toolkit, is_internal_resource, nesting_valid_trees,
-    own_toolkits_exempt, own_version_ids, personal_credential_use, read_personal_toolkits, read_toolkit_settings,
-    toolkit_rows_query, version_personal_credential_uses,
+    own_toolkits_exempt, own_version_ids, personal_credential_use, platform_mcp_version_ids, read_personal_toolkits,
+    read_toolkit_settings, toolkit_rows_query, version_personal_credential_uses, walk_sub_agent_trees,
 )
 from .project_skills import restricted_folder_ids_for_readers
 from .run_id import derived_run_id
@@ -129,6 +129,8 @@ def admitted_model_chat(module, project_id, context_ref, caller, message_id, exe
     sender_id = (row.caller or {}).get('user_id') if row is not None else None
     if row is None or row.entry_point != ENTRY_CHAT_LLM or row.application_id is not None or not is_user_id(sender_id):
         raise FetchRefused(NOT_AVAILABLE)
+    # The governance context is kept alive by its own use; the offer of its run goes with it
+    keep_capability_offer(module, context_ref, ticket_ttl_s(module))
     return AdmittedRun(project_id, sender_id, (row.subject or {}).get('ref'), row.run_id,
                        adm.context_binding_label(row), caller.get('task_name'), message_id, execution_generation, None)
 
@@ -139,6 +141,7 @@ def ticketed_model_chat(module, capability_ticket, caller) -> AdmittedRun:
     if record is None or not isinstance(caller, dict) \
             or (caller.get('run_id'), caller.get('task_name')) != (record['run_id'], record['task_name']):
         raise FetchRefused(NOT_AVAILABLE)
+    keep_capability_ticket(module, capability_ticket, record)
     return AdmittedRun(record['project_id'], record['user_id'], f"user:{record['user_id']}", record['run_id'], None,
                        record['task_name'], record['message_id'], record['execution_generation'],
                        record['conversation_id'])
@@ -219,7 +222,7 @@ def check_toolkit(session, run: AdmittedRun, conversation, toolkit_id: int, gove
     """Every registry rule for one toolkit."""
     found = session.query(EliteATool.type, EliteATool.meta, EliteATool.settings['url'].label('url')).filter(
         EliteATool.id == toolkit_id).first()
-    if found is None or is_internal_resource(found.meta) or is_internal_mcp_toolkit(found.type, found.url):
+    if found is None or is_internal_resource(found.meta) or is_internal_mcp_toolkit(found.type, found.url, found.meta):
         raise FetchRefused(NOT_FOUND)
     if found.type == APPLICATION_TOOLKIT_TYPE:
         raise FetchRefused(WRONG_KIND)
@@ -325,8 +328,9 @@ def require_consent(needed, given) -> None:
 
 def require_unchanged(checked: Checked, now: Checked, entity: dict) -> None:
     """What was expanded is what was checked: the stored rows read again after the expansion say the same, and the
-    entity holds no toolkit that was not among them."""
-    served = {tool.get('id') for tool in expanded_tools(entity)}
+    entity holds no stored toolkit that was not among them. The toolkits the expansion adds at runtime (web search,
+    the platform's MCP toolkits) have no row and no id."""
+    served = {tool.get('id') for tool in expanded_tools(entity)} - {None}
     if (checked.consent, checked.state) != (now.consent, now.state) or not served <= checked.toolkit_ids:
         raise FetchRefused(CONSENT_REQUIRED)
 
@@ -337,6 +341,72 @@ def settings_tree(value):
         yield value
     for member in (value.values() if isinstance(value, dict) else value if isinstance(value, list) else ()):
         yield from settings_tree(member)
+
+
+def unseen_sub_agents(scanned: dict) -> set:
+    """``(application id, version id)`` of the sub-agents the prefetch left out, which the runtime would fetch itself;
+    a link without both ids is ``(None, None)``."""
+    prefetched, unseen = scanned['application']['subagent_version_details'], set()
+    for tools in _tool_lists(scanned):
+        for tool in tools if isinstance(tools, list) else ():
+            if not isinstance(tool, dict) or tool.get('type') != 'application':
+                continue
+            settings = tool.get('settings') if isinstance(tool.get('settings'), dict) else {}
+            link = (row_id_of(settings.get('application_id')), row_id_of(settings.get('application_version_id')))
+            if f'{link[0]}:{link[1]}' not in prefetched:
+                unseen.add(link if None not in link else (None, None))
+    return unseen
+
+
+def row_id_of(value):
+    """The row id a stored link names, as a number or as its digits (the prefetch and the walk take both)."""
+    if is_row_id(value):
+        return value
+    return int(value) if isinstance(value, str) and value.isascii() and value.isdigit() else None
+
+
+def reaches_platform_mcp(run, scanned: dict) -> bool:
+    """Outside enforce the platform's own MCP carries the sender's token, so an agent that reaches it would act on
+    the platform as the sender: such an agent is attached, not discovered. A sub-agent the runtime fetches itself is
+    judged by its stored tree, as the listing judges it. The builder counts only where the runtime can fetch the
+    sub-agent: its toolkits come with that fetch and cannot be taken out here. One in a folder the sender cannot
+    write to it never fetches (PATCH version)."""
+    if has_internal_mcp(scanned):
+        return True
+    unseen = unseen_sub_agents(scanned)
+    if (None, None) in unseen:
+        return True
+    if not unseen:
+        return False
+    denied = _denied_application_ids(run.project_id, sorted({app_id for app_id, _ in unseen}), run.sender_id)
+    versions = {version_id for _, version_id in unseen}
+    fetchable = {version_id for app_id, version_id in unseen if app_id not in denied}
+    with db.with_project_schema_session(run.project_id) as session:
+        trees = walk_sub_agent_trees(session, run.project_id, versions)
+        if set(trees) != versions:
+            return True
+        subtree = sorted(versions.union(*trees.values()))
+        fetchable_subtree = sorted(fetchable.union(*(trees[version_id] for version_id in fetchable)))
+        return bool(platform_mcp_version_ids(session, subtree, with_builder=False)) or bool(
+            fetchable_subtree and platform_mcp_version_ids(session, fetchable_subtree, with_builder=True))
+
+
+def is_added_platform_mcp(tool) -> bool:
+    """A platform MCP toolkit the expansion added (the builder's): it has no stored row."""
+    return isinstance(tool, dict) and tool.get('id') is None and has_internal_mcp({'tools': [tool]})
+
+
+def without_added_platform_mcp(entity: dict) -> dict:
+    """Outside enforce the builder's MCP toolkits carry the sender's token, so an agent the model chose runs without
+    them; the run builds the agent from these details and never asks for them again."""
+    subtree = {}
+    for key, details in entity['subagent_version_details'].items():
+        version_details = details.get('version_details') if isinstance(details, dict) else None
+        if isinstance(version_details, dict) and isinstance(version_details.get('tools'), list):
+            tools = [tool for tool in version_details['tools'] if not is_added_platform_mcp(tool)]
+            details = {**details, 'version_details': {**version_details, 'tools': tools}}
+        subtree[key] = details
+    return {**entity, 'subagent_version_details': subtree}
 
 
 def expanded_tools(entity: dict) -> list:
@@ -355,8 +425,10 @@ def personal_project_id(user_id):
 def require_no_indirect_use(run: AdmittedRun, entity: dict, personal_toolkit_ids: set) -> None:
     """A toolkit whose expanded settings hold a second toolkit, or a credential of the sender's personal project
     that its own stored settings do not name, is not served: none of the rules above looked at either."""
+    # The toolkits the expansion adds (web search) come from platform configuration, not from anyone's settings
+    stored = [tool for tool in expanded_tools(entity) if tool.get('id') is not None]
     foreign = False
-    for tool in expanded_tools(entity):
+    for tool in stored:
         nested = [found for found in settings_tree(tool.get('settings')) if found is not tool.get('settings')]
         if any(isinstance(found.get('settings'), dict) and 'toolkit_name' in found for found in nested):
             raise FetchRefused(NOT_AVAILABLE)
@@ -365,7 +437,7 @@ def require_no_indirect_use(run: AdmittedRun, entity: dict, personal_toolkit_ids
     if not foreign:
         return
     personal = personal_project_id(run.sender_id)
-    for tool in expanded_tools(entity):
+    for tool in stored:
         if tool.get('id') not in personal_toolkit_ids and any(
                 found.get('configuration_project_id') == personal for found in settings_tree(tool.get('settings'))):
             raise FetchRefused(NOT_AVAILABLE)
@@ -392,10 +464,14 @@ def fetch_application(run: AdmittedRun, kind: str, application_id: int, governed
         application, checked = check_application(session, run, conversation, kind, application_id, governed)
     require_consent(checked.consent, consent_fingerprint)
     entity = expanded_application(run, application)
+    if not governed:
+        entity = without_added_platform_mcp(entity)
+    scanned = {'project_id': run.project_id, 'application': {'subagent_version_details': entity['subagent_version_details']}}
+    if not governed and reaches_platform_mcp(run, scanned):
+        raise FetchRefused(NOT_AVAILABLE)
     with db.with_project_schema_session(run.project_id) as session:
         require_unchanged(checked, check_version(session, run, ref, application['version_id'], governed), entity)
     require_no_indirect_use(run, entity, checked.personal_toolkit_ids)
-    scanned = {'project_id': run.project_id, 'application': {'subagent_version_details': entity['subagent_version_details']}}
     return entity, scanned, checked
 
 

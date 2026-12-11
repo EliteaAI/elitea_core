@@ -57,7 +57,7 @@ def project_texts(project_id: int) -> dict:
                 entry = application_entry(found, project_id, [])
                 texts[entry['ref']] = capability_text(entry)
         for toolkit in read_toolkit_rows(session, None):
-            if not is_internal_resource(toolkit.meta) and not is_internal_mcp_toolkit(toolkit.type, toolkit.url):
+            if not is_internal_resource(toolkit.meta) and not is_internal_mcp_toolkit(toolkit.type, toolkit.url, toolkit.meta):
                 entry = toolkit_entry(toolkit, project_id)
                 texts[entry['ref']] = capability_text(entry)
         for skill_id, name, description in session.query(Skill.id, Skill.name, Skill.description).all():

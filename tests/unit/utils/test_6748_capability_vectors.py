@@ -451,6 +451,16 @@ class TestRanking:
         assert ranked(rank, world, ticket, [query()])['results'][0]['scores'] == []
         assert world.database.ran('capability_vectors v') == []
 
+    def test_the_call_count_lives_as_long_as_the_offer_it_limits(self, rank, tickets, world):
+        ticket = offered_run(world, tickets)
+        calls_key = tickets.offer_key(ticket) + tickets.CALLS_SUFFIX
+        ranked(rank, world, ticket, [query(vector=None)])
+        world.redis.ttls[calls_key] = 5
+
+        ranked(rank, world, ticket, [query(vector=None)])
+
+        assert (world.redis.values[calls_key], world.redis.ttls[calls_key]) == (2, fetch_tests.CONTEXT_TTL_S)
+
     def test_without_the_vector_extension_nothing_is_ranked(self, rank, tickets, world):
         ticket = offered_run(world, tickets)
         world.database.extension_schema = None

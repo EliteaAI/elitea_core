@@ -25,6 +25,9 @@ from .capability_discovery_switch import (
 )
 from .credential_decision import _declared_uses, _is_credential_dict, toolkit_secret_fields
 from .credential_slots import has_free_form_secret
+from .builder_keys import is_builder_enabled
+from .internal_tools import is_internal_mcp_toolkit as matches_internal_mcp
+from .mcp_config import is_mcp_exposure_enabled
 from .capability_vectors import entry_hashes
 from .folder_access import APPLICATION_ENTITY_TYPES, TOOLKIT_ENTITY_TYPES, build_folder_ids_exclusion_clause
 from .governance import is_governed
@@ -183,8 +186,11 @@ def kind_of(agent_type) -> str:
     return KIND_PIPELINE if agent_type == AgentTypes.pipeline.value else KIND_AGENT
 
 
-def is_internal_mcp_toolkit(toolkit_type, url) -> bool:
-    return has_internal_mcp({'tools': [{'type': toolkit_type, 'settings': {'url': url}}]})
+def is_internal_mcp_toolkit(toolkit_type, url, meta) -> bool:
+    """By its own URL, or, without one, by the admin's pre-built URL for its type, as the expansion decides it (a
+    user's local MCP server never is)."""
+    return has_internal_mcp({'tools': [{'type': toolkit_type, 'settings': {'url': url}}]}) or \
+        matches_internal_mcp({'type': toolkit_type or '', 'meta': meta, 'settings': {'url': url}})
 
 
 def carries_credential(toolkit, project_id: int, user_id) -> bool:
@@ -608,6 +614,43 @@ def governance_admitted(session, project_id: int, user_id, usable: dict) -> dict
             if version_id in bound and not ({version_id} | tree) & refused}
 
 
+def builder_version_ids(session, version_ids) -> set:
+    """The versions with the builder on."""
+    return {version_id for version_id, internal_tools in session.execute(
+        select(ApplicationVersion.id, ApplicationVersion.meta['internal_tools'])
+        .where(ApplicationVersion.id.in_(version_ids))
+    ).all() if is_builder_enabled(internal_tools)}
+
+
+def read_version_mcp_urls(session, version_ids) -> list:
+    """``(entity_version_id, type, url, meta)`` of the MCP toolkits of these versions."""
+    return session.execute(
+        select(EntityToolMapping.entity_version_id, EliteATool.type, EliteATool.settings['url'].label('url'),
+               EliteATool.meta)
+        .join(EliteATool, EliteATool.id == EntityToolMapping.tool_id)
+        .where(EntityToolMapping.entity_type == ToolEntityTypes.agent.value,
+               EntityToolMapping.entity_version_id.in_(version_ids), EliteATool.type.like('mcp%'))
+    ).all()
+
+
+def platform_mcp_version_ids(session, version_ids, with_builder: bool) -> set:
+    """The versions that reach the platform's own MCP: a stored internal MCP toolkit, and, ``with_builder``, the
+    builder while the deployment exposes MCP (the expansion adds the builder's toolkits only then)."""
+    stored = {row.entity_version_id for row in read_version_mcp_urls(session, version_ids)
+              if is_internal_mcp_toolkit(row.type, row.url, row.meta)}
+    if not with_builder or not is_mcp_exposure_enabled():
+        return stored
+    return stored | builder_version_ids(session, version_ids)
+
+
+def without_platform_mcp(session, usable: dict) -> dict:
+    """Outside enforce the platform's own MCP carries the sender's token, so an agent that reaches it anywhere in its
+    tree is attached, not discovered (the fetch refuses it too). The builder does not count: the fetch serves such an
+    agent without the toolkits the builder adds."""
+    reaching = platform_mcp_version_ids(session, sorted(set(usable).union(*usable.values())), with_builder=False)
+    return {version_id: tree for version_id, tree in usable.items() if not ({version_id} | tree) & reaching}
+
+
 def read_application_entries(  # pylint: disable=R0913
     session, project_id: int, user_id, restricted_folder_ids, attached: set, governed: bool, approved: set,
     own_exempt: bool,
@@ -619,6 +662,8 @@ def read_application_entries(  # pylint: disable=R0913
     usable = nesting_valid_trees(session, project_id, list(applications))
     if governed and usable:
         usable = governance_admitted(session, project_id, user_id, usable)
+    elif usable:
+        usable = without_platform_mcp(session, usable)
     variables = read_version_variables(session, list(usable)) if usable else {}
     uses = version_personal_credential_uses(session, project_id, user_id, usable)
     own = own_version_ids(session, user_id, {
@@ -660,7 +705,7 @@ def read_toolkit_entries(  # pylint: disable=R0913
     toolkits = [
         toolkit for toolkit in read_toolkit_rows(session, restricted_folder_ids)
         if not is_attached(attached, ParticipantTypes.toolkit, project_id, toolkit.id)
-        and not is_internal_resource(toolkit.meta) and not is_internal_mcp_toolkit(toolkit.type, toolkit.url)
+        and not is_internal_resource(toolkit.meta) and not is_internal_mcp_toolkit(toolkit.type, toolkit.url, toolkit.meta)
     ]
     if governed and toolkits:
         refused = {
