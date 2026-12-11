@@ -50,7 +50,7 @@ from .utils.scheduler_bindings import (
 )
 from pydantic import ValidationError
 
-from .models.pd.sio import NextInputSuggestionPayload
+from .models.pd.sio import NextInputSuggestionPayload, ChatRecapPayload
 from .utils.sio_utils import SioEvents
 from .scripts.tool_icons import download_github_repo_zip, unzip_file
 from .utils.prompt_eliminate_utils import prompt_2_agent_migration
@@ -660,6 +660,14 @@ class Module(module.ModuleModel):
                 group="R-2.0.9",
             )
             this.for_module("admin").module.register_admin_task(
+                "sweep_api_runs", self.sweep_api_runs,
+                group="R-2.0.9",
+            )
+            this.for_module("admin").module.register_admin_task(
+                "index_api_run_retention", self.index_api_run_retention,
+                group="R-2.0.9",
+            )
+            this.for_module("admin").module.register_admin_task(
                 "migrate_elitea_builder_keys", self.migrate_elitea_builder_keys,
                 group="R-2.0.9",
             )
@@ -685,6 +693,7 @@ class Module(module.ModuleModel):
         self._ensure_schedule_streak_column()
         self._ensure_agent_identity_schema()
         self._start_governance()
+        self._register_stored_login_refresh()
         self._start_internal_obo()
         self._start_token_scope()
         self._check_entra_obo()
@@ -826,6 +835,11 @@ class Module(module.ModuleModel):
                         log.exception("Failed to register %s", name)
             self.governed_handlers_registered = any(self._governed_handlers.values())
             return self._governed_handlers["validate"] and self._governed_handlers["release"]
+
+    def _register_stored_login_refresh(self):
+        """Worker bus `stored_login_access_token` (#7916): registered in every mode, the grant is the proof."""
+        from .utils.stored_login_refresh import register_handler  # pylint: disable=C0415
+        register_handler(this.for_module("worker_client").module, self.stored_login_access_token)
 
     def _unregister_governed_handlers(self):
         with self._governed_handlers_lock:
@@ -1188,6 +1202,11 @@ class Module(module.ModuleModel):
                 store_capability_offer(self, kwargs, capability_ticket or context_ref)
                 # a mandate run carries its time limit here (admit_dispatch); it is for Main only, the worker never sees it
                 deadline = (kwargs.get("meta") or {}).pop("context_deadline", None) if context_ref else None
+                # a fresh injection, a forged grant, or Main's own child dispatch of a run (#7916)
+                grant_view = kwargs.get("kwargs") if isinstance(kwargs.get("kwargs"), dict) else {}
+                if {"_stored_login_grantable", "stored_login_grant", "mcp_tokens"} & set(grant_view):
+                    from .utils.stored_login_refresh import issue_dispatch_grant  # pylint: disable=C0415
+                    issue_dispatch_grant(self, kwargs)   # #7916: after admission, before the worker sees it
                 task_id = _original_start_task(*args, **kwargs)
                 if context_ref:
                     track_context(self, task_id, admission.project_id, context_ref, deadline=deadline)
@@ -1258,6 +1277,7 @@ class Module(module.ModuleModel):
         self.event_node.subscribe("voice_asr_vad_flush", self.voice_asr_vad_flush)
         # Next-input suggestion (indexer → pylon_main → browser)
         self.event_node.subscribe("next_input_suggestion_ready", self.next_input_suggestion_ready)
+        self.event_node.subscribe("chat_recap_ready", self.chat_recap_ready)
         # self.event_node.subscribe("log_data", self.log_data)
         # configurations
         self.event_node.subscribe("application_toolkit_configurations_collected", self.toolkit_configurations_collected)
@@ -1461,6 +1481,22 @@ class Module(module.ModuleModel):
         if sid:
             self.context.sio.emit(SioEvents.asr_vad_flush, {}, to=sid)
 
+    def chat_recap_ready(self, event: str, payload: dict, *args):
+        from .utils.chat_recap_utils import store_chat_recap
+        from .utils.sio_utils import get_chat_room
+        try:
+            p = ChatRecapPayload.model_validate(payload)
+        except ValidationError:
+            log.warning("chat_recap_ready: invalid payload")
+            return
+        recap = store_chat_recap(p.project_id, p.conversation_id, p.recap, p.turn, p.message_id, p.max_chars)
+        if recap:
+            self.context.sio.emit(
+                SioEvents.chat_recap_ready,
+                {"conversation_id": p.conversation_id, "recap": recap},
+                room=get_chat_room(p.conversation_id),
+            )
+
     def next_input_suggestion_ready(self, event: str, payload: dict, *args):
         try:
             p = NextInputSuggestionPayload.model_validate(payload)
@@ -1523,6 +1559,7 @@ class Module(module.ModuleModel):
         self.event_node.unsubscribe("voice_tts_done", self.voice_tts_done)
         self.event_node.unsubscribe("voice_tts_error", self.voice_tts_error)
         self.event_node.unsubscribe("next_input_suggestion_ready", self.next_input_suggestion_ready)
+        self.event_node.unsubscribe("chat_recap_ready", self.chat_recap_ready)
         self.event_node.unsubscribe("voice_asr_transcript_delta", self.voice_asr_transcript_delta)
         self.event_node.unsubscribe("voice_asr_transcript_done", self.voice_asr_transcript_done)
         self.event_node.unsubscribe("voice_asr_error", self.voice_asr_error)
@@ -1667,6 +1704,12 @@ class Module(module.ModuleModel):
             this.for_module("admin").module.unregister_admin_task(
                 "close_stuck_chat_runs", self.close_stuck_chat_runs
             )
+            this.for_module("admin").module.unregister_admin_task(
+                "sweep_api_runs", self.sweep_api_runs
+            )
+            this.for_module("admin").module.unregister_admin_task(
+                "index_api_run_retention", self.index_api_run_retention
+            )
         except Exception as e:
             log.exception("Failed to unregister admin tasks: %s", e)
 
@@ -1747,6 +1790,14 @@ class Module(module.ModuleModel):
                     'rpc_kwargs': {'idle_days': 30},
                     'name': 'skill_scratch_sweep',
                     'cron': '0 4 * * *',
+                    'active': True,
+                },
+                {
+                    # Deletes REST and MCP runs past Admin -> Features -> Run History retention (#7812)
+                    'rpc_func': 'elitea_core_sweep_api_runs',
+                    'rpc_kwargs': {},
+                    'name': 'api_run_retention',
+                    'cron': '23 3 * * *',
                     'active': True,
                 },
                 {

@@ -102,6 +102,7 @@ def env(monkeypatch):
         _INTERNAL_MCP_ENDPOINT_RE=re.compile(r"/app/(?:\{project_id\}|\d+)/mcp/(?P<suffix>[^?#]+)")))
     monkeypatch.setitem(sys.modules, f"{UTILS}.schedule_runs", SimpleNamespace(
         disable_by_credential=lambda *args: state.switched.append(args)))
+    load("utils/stored_login_store.py", fresh=True)
     load("utils/stored_oauth_tokens.py", fresh=True)
     state.prerun = load("utils/schedule_prerun.py", fresh=True)
 

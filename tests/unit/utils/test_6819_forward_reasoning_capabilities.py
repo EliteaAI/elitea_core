@@ -45,6 +45,7 @@ def builder(models_path):
                  'get_public_base_url': lambda: 'https://public.invalid',
                  'normalize_runtime_max_tokens': lambda value: None if value in (None, -1) else value,
                  'next_input_suggestion_config': lambda *a: {'enabled': False},
+                 'build_chat_recap_payload': lambda *a: {'enabled': False},
                  'serialize': lambda value: value,
                  'AgentTypes': NS(pipeline=NS(value='pipeline')), 'resolve_application_name': lambda p: 'fixture',
                  'resolve_runtime_skills': lambda version: [], 'consume_message_skills': lambda text, skills: (text, []), 'merge_invoked_skills': lambda message, resumed: [*message, *(resumed or [])],

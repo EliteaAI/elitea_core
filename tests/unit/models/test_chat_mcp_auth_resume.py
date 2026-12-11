@@ -88,6 +88,7 @@ _module(
     normalize_runtime_max_tokens=lambda value: None if value in (None, -1) else value,
 )
 _module('utils.next_input_suggestion_utils', next_input_suggestion_config=lambda _project_id: {'enabled': False})
+_module('utils.chat_recap_utils', build_chat_recap_payload=lambda *a: {'enabled': False})
 _module(
     'utils.skill_utils',
     merge_invoked_skills=lambda message, resumed: [*message, *(resumed or [])],
@@ -117,7 +118,7 @@ for short_name in (
     'models.pd', 'models.pd.chat', 'models.pd.tool', 'models.pd.utils',
     'models.pd.version', 'utils', 'utils.application_tools',
     'utils.internal_tools', 'utils.llm_settings',
-    'utils.next_input_suggestion_utils', 'utils.skill_utils', 'utils.skill_mentions', 'utils.skill_scratch',
+    'utils.next_input_suggestion_utils', 'utils.chat_recap_utils', 'utils.skill_utils', 'utils.skill_mentions', 'utils.skill_scratch',
 ):
     sys.modules[f'plugins.elitea_core.{short_name}'] = sys.modules[short_name]
 predict_utils = importlib.import_module('plugins.elitea_core.utils.predict_utils')

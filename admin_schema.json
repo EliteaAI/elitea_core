@@ -569,6 +569,67 @@
       "requires_restart": false,
       "visible_when": { "field": "is_next_input_suggestion_enabled", "value": true }
     },
+    "is_chat_recap_enabled": {
+      "type": "boolean",
+      "title": "Enable Chat Recap",
+      "description": "When enabled, long chats show a short running recap above the input, refreshed by a low-tier model every few turns. Visible to all participants.",
+      "path": "chat_recap_guardrail.is_enabled",
+      "section": "guardrails",
+      "default": false,
+      "requires_restart": false
+    },
+    "chat_recap_disallowed_project_ids": {
+      "type": "array",
+      "items": { "type": "integer" },
+      "title": "Chat Recap Disallowed Projects",
+      "description": "Projects where the chat recap stays off even though the feature is enabled above.",
+      "path": "chat_recap_guardrail.disallowed_project_ids",
+      "section": "guardrails",
+      "default": [],
+      "requires_restart": false,
+      "enum_source": "projects",
+      "visible_when": { "field": "is_chat_recap_enabled", "value": true }
+    },
+    "chat_recap_min_turns": {
+      "type": "integer",
+      "title": "Recap Minimum Turns",
+      "description": "The recap appears only once the chat has at least this many user messages.",
+      "path": "chat_recap_guardrail.min_turns",
+      "section": "guardrails",
+      "default": 6,
+      "requires_restart": false,
+      "visible_when": { "field": "is_chat_recap_enabled", "value": true }
+    },
+    "chat_recap_every_n_turns": {
+      "type": "integer",
+      "title": "Recap Refresh Every N Turns",
+      "description": "The recap is regenerated on every Nth user message (higher is cheaper, but staler).",
+      "path": "chat_recap_guardrail.every_n_turns",
+      "section": "guardrails",
+      "default": 3,
+      "requires_restart": false,
+      "visible_when": { "field": "is_chat_recap_enabled", "value": true }
+    },
+    "chat_recap_timeout_seconds": {
+      "type": "integer",
+      "title": "Recap Generation Timeout (seconds)",
+      "description": "Max time allowed for recap generation. Exceeding it silently keeps the previous recap.",
+      "path": "chat_recap_guardrail.timeout_seconds",
+      "section": "guardrails",
+      "default": 15,
+      "requires_restart": false,
+      "visible_when": { "field": "is_chat_recap_enabled", "value": true }
+    },
+    "chat_recap_max_chars": {
+      "type": "integer",
+      "title": "Recap Max Length (chars)",
+      "description": "Hard cap on the stored recap text.",
+      "path": "chat_recap_guardrail.max_chars",
+      "section": "guardrails",
+      "default": 600,
+      "requires_restart": false,
+      "visible_when": { "field": "is_chat_recap_enabled", "value": true }
+    },
     "max_conversation_starters": {
       "type": "integer",
       "title": "Max Chat Starters per Version",
@@ -949,15 +1010,6 @@
         "maximum": 1440
       }
     },
-    "legacy_index_step_enabled": {
-      "type": "boolean",
-      "title": "Legacy Index Schedule Migration Enabled",
-      "description": "When enabled, the scheduler tick moves per-index schedules of the toolkit settings to the Schedules page. Off by default: run the admin task migrate_legacy_index_schedules for each project first (dry run, then live), then switch this on. Disable it before restoring legacy index schedules.",
-      "path": "scheduler.schedules.legacy_index_step_enabled",
-      "section": "schedules",
-      "strict_type": true,
-      "default": false
-    },
     "schedules_dispatch_cap": {
       "type": "integer",
       "title": "Schedules Dispatch Cap",
@@ -1086,15 +1138,6 @@
         "maximum": 1000
       }
     },
-    "schedules_legacy_step_enabled": {
-      "type": "boolean",
-      "title": "Schedules Legacy Step Enabled",
-      "description": "When enabled, the tick moves legacy pipeline schedule triggers into schedules and still fires the ones it could not move. Disable after every project is migrated. Set it to false before a revert with the RPC schedules_restore_legacy_triggers(project_id); rows migrated before the original trigger was stored cannot be restored.",
-      "path": "scheduler.schedules.legacy_step_enabled",
-      "section": "schedules",
-      "strict_type": true,
-      "default": true
-    },
     "index_scheduling_enabled": {
       "type": "boolean",
       "title": "Index Scheduling Enabled",
@@ -1117,12 +1160,28 @@
     "record_api_runs": {
       "type": "boolean",
       "title": "Record API and MCP Runs",
-      "description": "Adds a Run History row for every agent and pipeline run started over the REST predict API or MCP, listed for the caller and for project admins (only the caller can open it). This setting applies to the whole environment. Each row stores the run's input (redacted by the input guardrail, first 4000 characters) and its answer as a private chat. Rows are kept until someone deletes them: there is no automatic cleanup yet, so busy integrations such as CI jobs or polling MCP clients add many rows. When disabled, these runs are not recorded and the API and MCP Trigger Type filters show only runs recorded earlier.",
+      "description": "Adds a Run History row for every agent and pipeline run started over the REST predict API or MCP, listed for the caller and for project admins (only the caller can open it). This setting applies to the whole environment. Each row stores the run's input (redacted by the input guardrail, first 4000 characters) and its answer as a private chat. Rows are kept until someone deletes them unless the retention below is set, and busy integrations such as CI jobs or polling MCP clients add many rows. When disabled, these runs are not recorded and the API and MCP Trigger Type filters show only runs recorded earlier.",
       "path": "record_api_runs",
       "section": "run_history",
       "strict_type": true,
       "default": false,
       "requires_restart": false
+    },
+    "record_api_runs_retention_days": {
+      "type": "integer",
+      "title": "Keep API and MCP Runs (days)",
+      "description": "Off (0) by default: runs are kept forever. Set a number of days to delete recorded API and MCP runs older than that every night at 03:23; the first night deletes every run already past it, and deleted runs can't be restored. This applies to runs recorded earlier even while recording is off. Kept: runs still in progress, runs with a working share link, and runs an unfinished history evaluation reads. Allowed range: 0–3650.",
+      "path": "record_api_runs_retention_days",
+      "section": "run_history",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 3650,
+      "requires_restart": false,
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 3650
+      }
     },
     "analytics_enabled": {
       "type": "boolean",

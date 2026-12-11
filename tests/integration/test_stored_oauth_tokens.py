@@ -33,8 +33,13 @@ def svc(monkeypatch):
     tools.log = logging.getLogger("stored_oauth_tokens_test")
     for name, module in (("pylon", pylon), ("pylon.core", core), ("pylon.core.tools", tools)):
         monkeypatch.setitem(sys.modules, name, module)
-    spec = importlib.util.spec_from_file_location("stored_oauth_tokens_under_test", _PATH)
+    # Inside a package stub, so the module's relative import of the storage adapter resolves
+    package = types.ModuleType("stored_tokens_pkg")
+    package.__path__ = [str(_PATH.parent)]
+    monkeypatch.setitem(sys.modules, "stored_tokens_pkg", package)
+    spec = importlib.util.spec_from_file_location("stored_tokens_pkg.stored_oauth_tokens", _PATH)
     module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, module)
     spec.loader.exec_module(module)
     return module
 
@@ -276,7 +281,7 @@ def test_predict_payload_calls_the_injection_after_prefetch():
     call = source.index("inject_stored_logins(payload, parsed.project_id, expansion_user_id)")
     assert prefetch < call
     helper = source[source.index("def inject_stored_logins("):source.index("def generate_predict_payload(")]
-    assert "configurations_get_stored_login(" in helper and "user_id=expansion_user_id" in helper
+    assert "load_login(project_id, expansion_user_id" in helper
     assert "except Exception" in helper
 
 

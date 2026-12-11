@@ -43,6 +43,7 @@ def env(monkeypatch):
     monkeypatch.setattr(tools, "rpc_tools", SimpleNamespace(RpcMixin=lambda: SimpleNamespace(
         rpc=SimpleNamespace(timeout=lambda s: rpc))), raising=False)
     monkeypatch.setattr(tools, "this", SimpleNamespace(module=SimpleNamespace(get_redis_client=Redis)), raising=False)
+    load("utils/stored_login_store.py", fresh=True)
     load("utils/stored_oauth_tokens.py", fresh=True)
     state.mod = load("utils/mcp_saved_login.py", fresh=True)
     state.request = SimpleNamespace(token_endpoint="https://auth.example.com/token", resource=SERVER, used_dcr=True)

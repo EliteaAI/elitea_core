@@ -2,6 +2,7 @@
 
 import hashlib
 import time
+from collections.abc import Mapping, Set
 from typing import Callable, Optional
 from urllib.parse import urlparse
 
@@ -79,10 +80,68 @@ def mcp_login_fits_tool(tool: dict, login_url: Optional[str]) -> bool:
     """A saved MCP login serves only the server it was made for; the SDK keys tokens by the toolkit's URL."""
     tool_url = ((tool or {}).get("settings") or {}).get("url")
     return bool(tool_url and login_url) and canonical_resource(tool_url) == canonical_resource(login_url)
-LOGIN_RESOLVERS = {**{key: _graph_login for key in GRAPH_CONFIGURATION_KEYS}, "dataverse_configuration": _dataverse_login,
-                   MCP_LOGIN_KEY: _mcp_login}
-# Only these toolkits save a login that Main can refresh; add a type when it implements the same flow
-UNATTENDED_LOGIN_TYPES = frozenset(LOGIN_RESOLVERS)
+
+
+def _provider_login(config: dict) -> Optional[dict]:
+    """Any credential signed in through a registered OAuth app: the provider facts come with the stored login."""
+    oauth = config.get("oauth")
+    endpoint = (oauth.get("token_endpoint") or "").strip() if isinstance(oauth, dict) else ""
+    if not endpoint.startswith(("https://", "http://")):
+        return None
+    return {"authority": endpoint, "token_endpoint": endpoint, "token_key": oauth.get("provider") or endpoint,
+            "scope": None, "expired_errors": tuple(oauth.get("expired_errors") or ())}
+
+
+STATIC_LOGIN_RESOLVERS = {**{key: _graph_login for key in GRAPH_CONFIGURATION_KEYS},
+                          "dataverse_configuration": _dataverse_login, MCP_LOGIN_KEY: _mcp_login}
+PROVIDER_TYPES_TTL_SECONDS = 60
+_provider_types = {"at": 0.0, "types": frozenset()}
+
+
+def provider_login_keys() -> frozenset:
+    """Settings keys of credential types a registered provider serves; a failed read keeps the last answer."""
+    if time.monotonic() - _provider_types["at"] >= PROVIDER_TYPES_TTL_SECONDS:
+        try:
+            from .stored_login_store import oauth_login_types  # pylint: disable=C0415
+            _provider_types["types"] = frozenset(f"{t}_configuration" for t in oauth_login_types())
+            _provider_types["at"] = time.monotonic()   # stamped on success only: a failure is retried next call
+        except Exception as e:  # pylint: disable=W0703
+            log.warning("OAuth provider types not read: %s", type(e).__name__)
+    return _provider_types["types"]
+
+
+class _LoginResolvers(Mapping):
+    """Static entries (Microsoft, Dataverse, MCP) win; any other type a provider serves resolves generically."""
+
+    def __getitem__(self, key):
+        if key in STATIC_LOGIN_RESOLVERS:
+            return STATIC_LOGIN_RESOLVERS[key]
+        if key in provider_login_keys():
+            return _provider_login
+        raise KeyError(key)
+
+    def __iter__(self):
+        return iter([*STATIC_LOGIN_RESOLVERS, *sorted(provider_login_keys() - set(STATIC_LOGIN_RESOLVERS))])
+
+    def __len__(self):
+        return len(STATIC_LOGIN_RESOLVERS) + len(provider_login_keys() - set(STATIC_LOGIN_RESOLVERS))
+
+
+class _UnattendedLoginTypes(Set):
+    """Credential types whose saved login Main can refresh: the keys of LOGIN_RESOLVERS, as they stand now."""
+
+    def __contains__(self, key):
+        return key in LOGIN_RESOLVERS
+
+    def __iter__(self):
+        return iter(LOGIN_RESOLVERS)
+
+    def __len__(self):
+        return len(LOGIN_RESOLVERS)
+
+
+LOGIN_RESOLVERS = _LoginResolvers()
+UNATTENDED_LOGIN_TYPES = _UnattendedLoginTypes()
 
 
 def iter_credential_refs(tools: list):
@@ -132,14 +191,17 @@ def _mcp_endpoint_trusted(redis, login: dict, server_url: str, discover: Callabl
 
 def get_access_token(redis, config: dict, login: dict, refresh_fn: Callable, sleep: Callable = time.sleep,
                      save_fn: Optional[Callable] = None, discover_fn: Optional[Callable] = None,
-                     fresh: bool = False) -> Optional[str]:
-    """Cached access token for the stored login, refreshing it at most once per lifetime; None on a transient error.
-
-    `fresh` skips the cached token and refreshes, so a login revoked at the provider shows at once (#7859); it still
-    takes the lock, and a refresh another caller is doing serves it.
-    """
+                     fresh: bool = False, rejected_fp: Optional[str] = None) -> Optional[str]:
+    """Cached access token for the stored login, refreshed at most once per lifetime; None on a transient error.
+    `fresh` (#7859) skips the cache; `rejected_fp` (#7916) serves a cached token other than the rejected one."""
     suffix = f"{config['configuration_uuid']}:{_login_fingerprint(config, login)}"
     cache_key, lock_key = f"{CACHE_PREFIX}{suffix}", f"{LOCK_PREFIX}{suffix}"
+    if rejected_fp is not None:
+        from .stored_login_grant import token_fp  # pylint: disable=C0415
+        cached = redis.get(cache_key)
+        if cached and token_fp(cached) != rejected_fp:
+            return cached   # another run already refreshed past the rejected token
+        fresh = True
     stale = redis.get(cache_key) if fresh else None
     cached = None if fresh else redis.get(cache_key)
     if cached:
@@ -153,9 +215,9 @@ def get_access_token(redis, config: dict, login: dict, refresh_fn: Callable, sle
                 return cached
         return None
     try:
-        cached = None if fresh else redis.get(cache_key)
-        if cached:
-            return cached
+        cached = redis.get(cache_key)
+        if cached and (not fresh or cached != stale):
+            return cached   # refreshed by another caller between our check and the lock: never reuse its old token
         if login.get("mcp") and discover_fn and not _mcp_endpoint_trusted(redis, login, config.get("url"), discover_fn):
             # The secret and refresh token never go to an endpoint the server does not advertise (edited credential)
             log.warning("Saved MCP login %s: token endpoint not advertised by its server; not refreshed",
@@ -186,9 +248,12 @@ def get_access_token(redis, config: dict, login: dict, refresh_fn: Callable, sle
             redis.setex(f"{CACHE_PREFIX}{config['configuration_uuid']}:{rotated_fp}", ttl, token)
         return token
     except Exception as e:  # pylint: disable=W0703
-        if getattr(e, "error", None) in EXPIRED_ERRORS:
+        if getattr(e, "passthrough", False):   # the caller's own refusal (#7916 rate limit), not a provider failure
+            raise
+        error = getattr(e, "error", None)
+        if error in EXPIRED_ERRORS or error in login.get("expired_errors", ()):
             _forget_tokens(redis, cache_key, config["configuration_uuid"])
-            raise StoredLoginExpired(config["configuration_uuid"], e.error) from None
+            raise StoredLoginExpired(config["configuration_uuid"], error) from None
         log.warning("Stored OAuth login refresh failed for credential %s: %s",
                     config.get("configuration_uuid"), type(e).__name__)
         return None
@@ -206,14 +271,8 @@ def _forget_tokens(redis, cache_key: str, configuration_uuid: str) -> None:
 
 def make_rotation_saver(rpc) -> Callable:
     """save_fn writing a rotated refresh token back to the credential's own project, unless the login changed."""
-    def save(config: dict, rotated: str) -> bool:
-        if not config.get("project_id") or not config.get("type"):
-            return False
-        return rpc.configurations_save_stored_login(
-            project_id=config["project_id"], configuration_uuid=config["configuration_uuid"],
-            expected_type=config["type"], fields={"refresh_token": rotated},
-            expected_refresh_token=config["refresh_token"])
-    return save
+    from .stored_login_store import rotation_saver  # pylint: disable=C0415
+    return rotation_saver(rpc)
 
 
 def _save_rotated(save_fn: Optional[Callable], config: dict, rotated: str) -> bool:
@@ -254,8 +313,10 @@ def strip_mcp_login_secrets(tools: list) -> None:
 
 
 def inject_stored_oauth_tokens(payload: dict, redis, refresh_fn: Callable, load_fn: Callable,
-                               save_fn: Optional[Callable] = None, discover_fn: Optional[Callable] = None) -> int:
-    """Add access tokens for stored logins to payload['mcp_tokens']; browser tokens always win."""
+                               save_fn: Optional[Callable] = None, discover_fn: Optional[Callable] = None,
+                               allowed_uuids: Optional[Set] = None, grant_scope: Optional[tuple] = None) -> int:
+    """Add stored-login access tokens to payload['mcp_tokens'] (browser tokens win); `allowed_uuids` limits them under
+    enforce, `grant_scope` (project_id, user_id) records them for the mid-run refresh grant (#7916)."""
     # Payload tool dicts can be client-supplied: only their uuid is used, the login comes from load_fn (DB)
     tokens = payload.setdefault("mcp_tokens", {})
     strip_mcp_login_secrets(collect_payload_tools(payload))
@@ -264,6 +325,8 @@ def inject_stored_oauth_tokens(payload: dict, redis, refresh_fn: Callable, load_
         if configuration_uuid in seen:
             continue
         seen.add(configuration_uuid)
+        if allowed_uuids is not None and configuration_uuid not in allowed_uuids:
+            continue
         config = load_fn(configuration_uuid, credential_type)
         if not config or not config.get("refresh_token") or config.get("configuration_uuid") != configuration_uuid:
             continue
@@ -294,4 +357,7 @@ def inject_stored_oauth_tokens(payload: dict, redis, refresh_fn: Callable, load_
         elif token:
             tokens[token_key] = {"access_token": token}
             added += 1
+            if grant_scope is not None and not login.get("mcp"):
+                from .stored_login_grant import mark_grantable  # pylint: disable=C0415
+                mark_grantable(redis, payload, *grant_scope, configuration_uuid, credential_type)
     return added

@@ -244,6 +244,14 @@ def test_client_meta_cannot_forge_server_owned_keys(usage):
     assert usage.strip_server_owned_meta(None, stored) is None
 
 
+def test_client_cannot_overwrite_the_chat_recap(usage):
+    # #7962: a participant's conversation update must keep the server-written recap
+    stored = {'recap': {'text': 'real recap', 'turn': 6}}
+    result = usage.strip_server_owned_meta({'recap': {'text': 'injected'}, 'persona': 'x'}, stored)
+    assert result['recap'] == {'text': 'real recap', 'turn': 6}
+    assert 'recap' not in usage.strip_server_owned_meta({'recap': {'text': 'injected'}}, {})
+
+
 # --- manual trigger 403 rule --------------------------------------------------------------
 
 @pytest.mark.parametrize('fields, new, stored, allowed, admin, denied', [

@@ -49,6 +49,8 @@ def prerun(monkeypatch):
         f'{PACKAGE}.utils.stored_oauth_tokens': types.SimpleNamespace(
             UNATTENDED_LOGIN_TYPES=frozenset({'sharepoint_configuration', 'dataverse_configuration',
                                               'mcp_login_configuration'}),
+            STATIC_LOGIN_RESOLVERS=frozenset({'sharepoint_configuration', 'dataverse_configuration',
+                                              'mcp_login_configuration'}),
             mcp_login_fits_tool=lambda tool, url: True),
         f'{PACKAGE}.utils.credential_decision': types.SimpleNamespace(DELEGATED_AUTH_MODE='entra_delegated'),
         f'{PACKAGE}.models.enums.all': types.SimpleNamespace(NotificationEventTypes=types.SimpleNamespace(

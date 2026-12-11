@@ -2359,7 +2359,8 @@ class RPC:
         login_payload = {'tools': [data['toolkit_config']], 'mcp_tokens': dict(data.get('mcp_tokens') or {})}
         # A (re-)login check must reach the sign-in, so the current saved login does not answer it
         if not data.pop('skip_stored_logins', False):
-            inject_stored_logins(login_payload, project_id, user_id)
+            # Not an admitted task: no credential decision is made, so nothing to wait for at dispatch
+            inject_stored_logins(login_payload, project_id, user_id, defer=False)
         else:
             from ..utils.stored_oauth_tokens import strip_mcp_login_secrets  # pylint: disable=C0415
             strip_mcp_login_secrets(login_payload['tools'])

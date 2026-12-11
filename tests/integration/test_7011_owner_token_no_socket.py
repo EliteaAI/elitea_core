@@ -63,6 +63,7 @@ def predict_utils(monkeypatch):
         f'{PKG}.stored_oauth_tokens': {'inject_stored_oauth_tokens': None},
         f'{PKG}.llm_settings': {'normalize_runtime_max_tokens': None},
         f'{PKG}.next_input_suggestion_utils': {'next_input_suggestion_config': None},
+        f'{PKG}.chat_recap_utils': {'build_chat_recap_payload': None},
         f'{PKG}.skill_mentions': {'merge_disclosable_skills': None, 'merge_mention_candidates': None},
         f'{PKG}.skill_utils': {'consume_message_skills': None, 'resolve_runtime_skills': None},
         f'{PKG}.subagent_prefetch': {'attach_subagent_prefetch': None, 'expand_version_for_runtime': None},

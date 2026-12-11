@@ -1038,3 +1038,24 @@ def test_the_child_stash_never_stores_the_run_token(ns, env, parallel):
     [stored] = written.values()
     assert "internal_run_token" not in stored["child_payload"] and "eio1." not in json.dumps(stored)
     assert stored["child_payload"]["user_input"] == "hi" and "internal_run_token" in payload   # the dispatched one is untouched
+
+
+def test_the_child_stash_never_stores_the_stored_login_grant(ns, env, parallel):
+    """#7916 review: a governed child is stashed after start_task minted its refresh grant (a bearer secret). The real
+    stash drops it with the run token; the HITL resume mints a new one inside inheriting()."""
+    written = {}
+    host = types.SimpleNamespace(get_redis_client=lambda: types.SimpleNamespace(
+        set=lambda key, value, ex=None: written.update({key: value})))
+    payload = {"thread_id": "root:B:c", "stored_login_grant": "grant-secret-value", "mcp_tokens": {"u:p": {}}}
+    parallel.Method._parallel_child_stash(host, "child-1", payload, {"project_id": 1})
+    [stored] = written.values()
+    assert "grant-secret-value" not in stored and "stored_login_grant" not in stored and '"mcp_tokens"' in stored
+    assert payload["stored_login_grant"] == "grant-secret-value"   # the dispatched dict itself is not changed
+
+
+def test_the_hitl_child_resume_dispatches_inside_inheriting():
+    """#7916 review: the resumed child must get a fresh grant; only dispatches inside inheriting() inherit one."""
+    text = (PLUGIN_ROOT / "rpc" / "chat_all.py").read_text()
+    body = text[text.index("def _continue_child_resume"):]
+    body = body[:body.index("\n    def ", 10)]
+    assert "with inheriting():" in body and body.index("with inheriting():") < body.index("self.task_node.start_task(")

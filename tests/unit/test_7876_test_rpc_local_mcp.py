@@ -239,3 +239,17 @@ class TestLocalMcpCheckFailure:
 
         assert handed['meta'] == {}
         assert env.expanded == ['mcp_jira']
+
+
+# --- #7915: the MCP connection test is not an admitted task, so its saved login is never deferred -------------------
+
+def test_7915_the_mcp_connection_test_injects_the_saved_login_at_once(env):
+    # Under enforce an admitted run waits for the credential decision (deferred); this task is never admitted, so
+    # deferring would leave the mark unconsumed and the saved login unused. It must inject straight away.
+    calls = []
+    env.namespace['inject_stored_logins'] = lambda payload, project_id, user_id, **kwargs: calls.append(kwargs)
+    env.registered = {'mcp_jira': {}}
+
+    env.run('test_mcp_connection_sio', UNSAVED)
+
+    assert calls == [{'defer': False}]
