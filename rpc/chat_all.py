@@ -57,6 +57,7 @@ from ..utils.exceptions import InputGuardrailBlockedError, PoolSaturationError
 from ..utils.input_guardrail import (
     INSPECTED_PAYLOAD_KEY, accepted_history_hashes, check_chat_input, check_resume_input, participant_entity, redacted_input,
 )
+from ..utils.run_id import resume_run_id
 from ..utils.parallel_hitl import (
     EXECUTION_GENERATION_KEY, begin_execution_generation,
     claim_supervisor_decision_phase, decisions_for_child,
@@ -116,6 +117,11 @@ def authoring_kwargs(conversation, participant, chat_project_id, rpc_func) -> di
     if rpc_func != CHAT_PREDICT_MAPPER[ParticipantTypes.application]:
         return {}
     return {"authoring": True} if is_authoring_conversation(conversation, participant, chat_project_id) else {}
+
+
+def _resumed_run_kwargs(run_id, rpc_func):
+    # Only the application predict RPC takes a platform run id; its payload model drops unknown keys
+    return {'platform_run_id': run_id} if run_id and rpc_func == 'applications_predict_sio' else {}
 
 
 def _chat_trigger_kwargs(rpc_func: str) -> dict:
@@ -2593,6 +2599,9 @@ class RPC:
                         message_id=parsed.message_id,
                     )
 
+            # Captured before any branch below swaps response_msg or mints a generation
+            resumed_run_id = resume_run_id(response_msg.meta, str(response_msg.uuid))
+
             # Independent in-process fan-out (#6264): first offer the exact
             # invocation-scoped decision to the active root worker. The worker
             # resumes only that child while siblings continue. If no live
@@ -2975,6 +2984,7 @@ class RPC:
                     **_chat_trigger_kwargs(rpc_func),
                     **_approve_all_kwargs(session, conversation, rpc_func, parsed.project_id),
                     **_owner_absent_kwargs(session, conversation, rpc_func),
+                    **_resumed_run_kwargs(resumed_run_id, rpc_func),
                 )
                 self.finalize_timed_out_response(
                     session, response_msg, result, await_task_timeout, project_id=parsed.project_id,

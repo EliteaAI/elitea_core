@@ -125,6 +125,7 @@ def do_predict(monkeypatch, world):  # noqa: F811 -- the fixture imported above
         "utils.governance": {"is_governed": lambda *a, **k: False},
         "utils.mandate_admission": {"mandate_admission_request": None},
         "utils.trigger_principal": {"resolve_trigger_principal": lambda *a, **k: None},
+        "utils.run_id": {"task_run_id": lambda *a, **k: None},
     }
     for name in (PKG, f"{PKG}.methods", f"{PKG}.models", f"{PKG}.models.pd", f"{PKG}.utils"):
         module(name)

@@ -1193,6 +1193,7 @@ class Module(module.ModuleModel):
             # payload on redact; inert while input_guardrail.enabled is false
             apply_input_guardrail(kwargs)
             stamp_predict_run_id(kwargs)
+            getattr(self, 'run_progress_stamp_start_task', lambda _kwargs: None)(kwargs)
             after_dispatch = []   # audit only: its evaluation waits for nothing, so it runs once the task is started
             capability_ticket, task_id, context_ref = None, None, None
             try:
@@ -1215,6 +1216,7 @@ class Module(module.ModuleModel):
                 track_capability_ticket(self, task_id, capability_ticket)
                 if task_id is None:
                     drop_capability_offer(self, capability_ticket or context_ref)
+                    getattr(self, 'run_progress_dispatch_failed', lambda _kwargs: None)(kwargs)
                 for evaluate in after_dispatch:
                     try:
                         evaluate()

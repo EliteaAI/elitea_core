@@ -20,6 +20,7 @@ from ..utils.trigger_principal import resolve_trigger_principal
 from ..utils.utils import verify_signature
 from ..utils.exceptions import VerifySignatureError, PoolSaturationError
 from ..utils.api_run_history import open_api_run_conversation, should_record_api_run
+from ..utils.run_id import task_run_id
 from ..utils.pipeline_execution import TriggerType
 from ..utils.input_guardrail import inspect_and_unsecret
 from ..utils.vectorstore import get_pgvector_connection_string
@@ -221,6 +222,7 @@ class Method:
             result = {
                 "message": "Task started",
                 "task_id": task_id,
+                "run_id": task_run_id(self.task_node, task_id),
             }
         else:
             started = time.monotonic()

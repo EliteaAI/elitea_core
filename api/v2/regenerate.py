@@ -13,6 +13,7 @@ from ...models.pd.message import MessageGroupDetail
 from ...models.pd.predict import SioRegenerateModel, SioPredictModel
 from ...rpc.chat_all import CHAT_PREDICT_MAPPER, prepare_conversation_history, generate_payload, PayloadGenerationError, process_attachment_message_items, \
     resolve_attachment_llm_settings, _chat_trigger_kwargs
+from ...utils.run_id import PLATFORM_RUN_ID_META_KEY
 from ...utils.chat_history import generate_payload_chat_history
 from ...utils.chat_feature_flags import get_context_manager_feature_flag
 from ...models.enums.all import ChatHistoryRole, AgentTypes
@@ -198,6 +199,8 @@ class PromptLibAPI(api_tools.APIModeHandler):
             # on reply_msg. The meta writer keeps keys a run does not report, so a stale block
             # card would survive a successful retry on reload (#6886).
             fresh_meta.pop('input_guardrail', None)
+            # A retry is a new run and must not keep the discarded run's id (#7961)
+            fresh_meta.pop(PLATFORM_RUN_ID_META_KEY, None)
             # The stream writer maps a summarization boundary through this, as on predict/continue
             if get_context_manager_feature_flag(regenerate_payload['project_id']):
                 fresh_meta['chat_history_group_ids'] = history_group_ids

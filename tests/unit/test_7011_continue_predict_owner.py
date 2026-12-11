@@ -717,7 +717,8 @@ def _continue_predict(schedule_meta, events, allowed=True, names=None, **request
     used = {node.id for node in ast.walk(method) if isinstance(node, ast.Name)} - set(dir(builtins))
     helpers = [node for node in ast.parse(CHAT_ALL).body
                if getattr(node, 'name', None) in {
-                   '_chat_trigger_kwargs', '_approve_all_kwargs', '_owner_absent_kwargs'}]
+                   '_chat_trigger_kwargs', '_approve_all_kwargs', '_owner_absent_kwargs',
+                   '_resumed_run_kwargs'}]
     calls = _PredictCalls()
     resumed = types.SimpleNamespace(author_participant=None, reply_to_id=None, uuid='m-1')
     conversation = types.SimpleNamespace(id=CONVERSATION_ID, meta=schedule_meta, uuid='c-1')

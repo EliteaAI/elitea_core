@@ -87,7 +87,7 @@ from ..utils.toolkits_utils import get_mcp_schemas
 from ..utils.tracing_utils import add_trace_context_to_meta
 from ..utils.chat_feature_flags import get_context_manager_feature_flag
 from ..utils.vectorstore import get_pgvector_connection_string
-from ..utils.run_id import PREDICT_RUN_ID_KWARGS_KEY
+from ..utils.run_id import PREDICT_RUN_ID_KWARGS_KEY, task_run_id
 from ..utils.usage_attribution import ENTITY_KWARGS_KEY, ROOT_ENTITY_KWARGS_KEY
 from ..utils.validator_cache import make_validator_cache_key, toolkit_validator_cache
 from ..utils.toolkit_test_rooms import guard_test_stream
@@ -824,7 +824,7 @@ class RPC:
         if await_task_timeout > 0:
             return _join_blocking(self, task_id, int(await_task_timeout), "predict_sio")
 
-        return {"task_id": task_id}
+        return {"task_id": task_id, "run_id": task_run_id(self.task_node, task_id)}
 
     @web.rpc("applications_predict_sio_llm", "predict_sio_llm")
     def predict_sio_llm(self,
