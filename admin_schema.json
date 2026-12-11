@@ -970,6 +970,25 @@
       "default": "17 2 * * 0",
       "visible_when": { "field": "eval_auto_run_enabled", "value": true }
     },
+    "eval_monitoring_run_enabled": {
+      "type": "boolean",
+      "title": "Scheduled Agent Monitoring Enabled",
+      "description": "Evaluates the agents project admins picked on their project's Monitoring page, on the cron below, with each agent's own mode and sampling. Off stops every scheduled monitoring run: the environment evaluation no longer picks them up either. Project admins can still use Run now. To stop monitoring everywhere, turn off Project agent monitoring in the Agent Evaluation settings.",
+      "path": "scheduler.eval_monitoring_run.enabled",
+      "section": "schedules",
+      "strict_type": true,
+      "default": true
+    },
+    "eval_monitoring_run_cron": {
+      "type": "string",
+      "title": "Scheduled Agent Monitoring Cron",
+      "description": "When the monitored agents are evaluated. Standard 5-field cron expression (e.g. '47 2 * * 0' = Sundays at 02:47). Agents unchanged since a recent result are not re-run.",
+      "path": "scheduler.eval_monitoring_run.cron",
+      "section": "schedules",
+      "format": "cron",
+      "default": "47 2 * * 0",
+      "visible_when": { "field": "eval_monitoring_run_enabled", "value": true }
+    },
     "schedules_min_interval_minutes": {
       "type": "integer",
       "title": "Schedules Minimum Interval (minutes)",

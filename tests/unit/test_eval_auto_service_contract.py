@@ -38,7 +38,8 @@ def _service_constant(name):
 def platform_schedules():
     created = []
     managed = [{"name": name, "rpc_func": f"{name}_rpc", "cron": f"{index} 1 * * *", "active": index % 2 == 0}
-               for index, name in enumerate(("index_scheduling", "pipeline_scheduling", "eval_auto_run"))]
+               for index, name in enumerate(("index_scheduling", "pipeline_scheduling", "eval_auto_run",
+                                             "eval_monitoring_run"))]
     namespace = {
         "build_scheduler_sync_plan": lambda config: managed,
         "Empty": type("Empty", (Exception,), {}),
@@ -131,20 +132,21 @@ def test_a_drain_that_died_after_claiming_does_not_hold_the_job_open():
 
 
 def test_opening_a_job_is_serialised():
-    tick = _service_function("tick")
-    lock = tick.index("session.execute(_JOB_LOCK)")
-    assert lock < tick.rindex("_open_job(session)") < tick.index("EvalAutoJob(")
+    opening = _service_function("_open_and_queue")
+    lock = opening.index("session.execute(_JOB_LOCK)")
+    assert lock < opening.rindex("_open_job(session)") < opening.index("EvalAutoJob(")
 
 
 def test_a_job_is_committed_with_its_items():
     # A drain closes any open job with nothing pending; a job committed before its items, or one
     # left behind by a failed listing, would be closed early or never get items.
     tick = _service_function("tick")
-    assert tick.index("_enumerate(settings)") < tick.index("session.execute(_JOB_LOCK)")
-    after_job = tick[tick.index("EvalAutoJob("):]
+    assert tick.index("_enumerate(settings)") < tick.rindex("_queue_due(")
+    opening = _service_function("_open_and_queue")
+    after_job = opening[opening.index("EvalAutoJob("):]
     assert after_job.count("session.commit()") == 1
-    assert after_job.index("session.add(EvalAutoItem(") < after_job.index("session.commit()")
-    assert "project_list" not in tick
+    assert after_job.index("session.add(_queue_item(") < after_job.index("session.commit()")
+    assert "project_list" not in tick and "project_list" not in opening
 
 
 def test_run_now_items_launch_outside_the_window():
@@ -164,7 +166,11 @@ def test_a_run_the_pool_never_started_is_settled():
 def test_only_the_versions_that_can_be_default_are_loaded():
     source = (PLUGIN_ROOT / "utils" / "eval_auto_service.py").read_text()
     assert "selectinload" not in source
-    assert "ApplicationVersion.name == 'base'" in _service_function("_default_versions")
+    assert "ApplicationVersion.name == 'base'" in _service_function("applications_with_default")
+    assert "applications_with_default(session, application_ids)" in _service_function("_default_versions")
+    # The Monitoring view reads the same query rather than a copy of it
+    assert "applications_with_default(session, application_ids)" in (
+        PLUGIN_ROOT / "utils" / "eval_monitoring_service.py").read_text()
 
 
 def test_the_back_off_reads_not_evaluated_attempts():
@@ -323,3 +329,266 @@ def test_human_scores_are_redacted_for_hidden_cases():
     # A reviewer's note on a case from a private chat can quote it (#7483 D15).
     for name in ("eval_human_scores.py", "eval_results.py"):
         assert "redact_human_score" in (PLUGIN_ROOT / "api" / "v2" / name).read_text()
+
+
+# --- project agent monitoring ---------------------------------------------------------------------
+
+def test_the_monitoring_schedule_is_managed_and_on_by_default(platform_schedules):
+    assert platform_schedules["eval_monitoring_run"] == {
+        "rpc_func": "eval_monitoring_run_rpc", "rpc_kwargs": {}, "name": "eval_monitoring_run",
+        "cron": "3 1 * * *", "active": False, "match_handler": True,
+    }
+    source = (PLUGIN_ROOT / "utils" / "scheduler_bindings.py").read_text()
+    assert "'eval_monitoring_run': {'cron': '47 2 * * 0', 'enabled': True}" in source
+    assert "'eval_monitoring_run': 'elitea_core_eval_monitoring_tick'" in source
+    assert "elitea_core_eval_monitoring_tick" in _rpc_names(PLUGIN_ROOT / "rpc" / "eval_auto.py")
+    bootstrap = ast.unparse(_module_method("_bootstrap_platform_schedules"))
+    assert "managed['eval_monitoring_run']['active']" in bootstrap
+
+
+def test_every_tick_joins_an_open_job_before_opening_one():
+    # A project's Run now still running at the weekly cron must not cost the environment its turn.
+    tick = _service_function("tick")
+    assert "'job_running'" not in tick and "_queue_due(" in tick
+    queue_due = _service_function("_queue_due")
+    assert queue_due.index("_join_job(") < queue_due.index("_open_and_queue(")
+    # A job opened between the two locked steps is joined, not reported as running.
+    assert queue_due.rindex("_join_job(") > queue_due.index("'job_running'")
+    # The environment tick evaluates monitored agents too, with the project admin's settings.
+    assert "monitoring_rules.merge_candidates(environment, monitored)" in tick
+
+
+def test_closing_finished_jobs_holds_the_job_lock():
+    drain = _service_function("drain")
+    assert drain.index("session.execute(_JOB_LOCK)") < drain.index("_close_finished_jobs(session)")
+
+
+def test_joining_keeps_the_job_size_cap():
+    join = _service_function("_join_job")
+    assert "settings['max_agents_per_job'] - len(held)" in join and "'deferred'" in join
+
+
+def test_joining_holds_the_job_lock_and_skips_agents_the_job_holds():
+    join = _service_function("_join_job")
+    assert join.index("session.execute(_JOB_LOCK)") < join.index("_open_job(session)") < join.index("session.add(")
+    assert "monitoring_rules.joinable(candidates, held)" in join
+
+
+def test_monitored_items_carry_their_source_and_settings():
+    queue = _service_function("_queue_item")
+    assert "meta[monitoring_rules.SOURCE_KEY] = monitoring_rules.SOURCE_MONITORING" in queue
+    assert "meta[monitoring_rules.OVERRIDES_KEY] = item['overrides']" in queue
+
+
+def test_monitored_agents_ignore_the_super_admin_scope_but_not_dead_projects():
+    enumerate_ = _service_function("_enumerate_monitored")
+    assert "project_in_scope" not in enumerate_
+    assert "filter_={'create_success': True}" in enumerate_ and "if pid not in live_projects" in enumerate_
+    candidates = _service_function("_monitored_candidates")
+    assert "AgentTypes.pipeline.value" in candidates
+    # Same acting user as the environment job: the version author.
+    assert "'owner_id': version['author_id']" in candidates
+
+
+def test_project_run_now_is_rate_limited_per_agent_and_joins_an_open_job():
+    run_now = _service_function("run_now_project")
+    assert "monitoring_rules.project_run_now_wait(" in run_now and "monitoring_rules.agent_run_now_wait(" in run_now
+    assert "'cooldown'" in run_now
+    assert "_queue_due(ready" in run_now
+    assert "force=True" in run_now
+    # The kill switch comes before anything is read or queued
+    assert run_now.index("'monitoring_disabled'") < run_now.index("_enumerate_monitored(")
+    # A project the Super Admin excluded says so, rather than "nothing monitored"
+    assert run_now.index("'project_excluded'") < run_now.index("_enumerate_monitored(")
+    # Only the named agents are read, not the whole project
+    assert "application_ids=application_ids" in run_now
+
+
+def test_a_version_run_is_refused_while_the_open_job_holds_the_agent():
+    run_now = _service_function("run_now_project")
+    assert "_held_by_open_job(" in run_now and "'agent_busy'" in run_now
+    assert "monitoring_rules.version_run_wait(" in run_now
+    # The answer says whether that version was queued, so the UI never promises a score that won't come
+    assert "result['queued_version_id']" in run_now
+
+
+def test_a_join_that_adds_nothing_says_why():
+    join = _service_function("_join_job")
+    assert "monitoring_rules.join_refusal(" in join and "'deferred'" in join
+
+
+def test_the_environment_tick_merges_picks_only_while_monitoring_and_its_schedule_are_on():
+    tick = _service_function("tick")
+    assert "monitoring_merged_into_environment(settings)" in tick
+    assert "'monitoring_disabled'" in tick
+    merged = _service_function("monitoring_merged_into_environment")
+    assert "settings['monitoring_enabled']" in merged and "monitoring_schedule_enabled()" in merged
+
+
+def test_enumeration_reads_only_the_projects_with_picks_and_honours_the_deny_list():
+    enumerate_ = _service_function("_enumerate_monitored")
+    assert "ids_=sorted(by_project)" in enumerate_
+    assert "monitoring_rules.project_may_monitor(pid, settings)" in enumerate_
+
+
+def test_a_tag_pinned_item_evaluates_the_version_it_was_queued_with():
+    default_version = _service_function("_default_version")
+    assert "history_version_ids" in default_version and "item.application_version_id" in default_version
+    loader = (PLUGIN_ROOT / "utils" / "eval_auto_history_loader.py").read_text()
+    assert "settings.get('history_version_ids')" in loader
+
+
+def test_the_dashboard_can_filter_by_source():
+    latest = _service_function("list_latest")
+    assert "source == SCOPE_MONITORING" in latest
+    assert "source=source" in (PLUGIN_ROOT / "rpc" / "eval_auto.py").read_text()
+
+
+def _monitoring_service_function(name):
+    tree = ast.parse((PLUGIN_ROOT / "utils" / "eval_monitoring_service.py").read_text())
+    return ast.unparse(next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == name))
+
+
+def test_picks_of_deleted_agents_free_their_place_under_the_limit():
+    add = _monitoring_service_function("add_agents")
+    # Dropped where the limit is checked, under the per-project lock, before counting
+    assert add.index("_SELECTION_LOCK") < add.index("gone = ") < add.index("rules.over_limit(")
+    assert "session.delete(existing.pop(app_id))" in add
+    # An agent named in this request is never dropped: it exists (checked above)
+    assert "- set(cleaned)" in add
+
+
+def test_the_view_names_owners_in_one_call_and_survives_auth_being_down():
+    names = _monitoring_service_function("_owner_names")
+    assert names.count("get_authors_data(") == 1 and "except Exception" in names
+    assert "_owner_names([row['owner_id'] for row in rows])" in _monitoring_service_function("monitoring_view")
+
+
+def test_the_agent_tags_come_from_one_join_query():
+    tagged = _service_function("tagged_versions")
+    assert "ApplicationVersionTagAssociation" in tagged and ".join(Tag," in tagged
+    assert "tagged_versions(session, application_ids)" in _monitoring_service_function("_project_tags")
+
+
+# --- Analyze with AI over monitoring ---------------------------------------------------------------
+
+def _api_source(name):
+    return (PLUGIN_ROOT / "api" / "v2" / f"{name}.py").read_text()
+
+
+def test_analyze_is_project_admin_only_and_reads_monitored_agents():
+    source = _api_source("analyze_monitoring")
+    post = source[source.index("def post("):]
+    # The history evaluation consent lets authors and project admins read private chat turns
+    assert "@require_project_settings_admin" in source
+    assert post.index("is_monitored(") < post.index("default_version(") < post.index("load_runs(")
+    assert "load_runs(project_id, items, req.runs, user_id)" in post
+
+
+def test_analyze_calls_no_llm_without_results_problems_or_turns_to_cite():
+    post = _api_source("analyze_monitoring")
+    post = post[post.index("def post("):]
+    assert '"code": NO_RESULTS' in post
+    call = post.index("_call_llm(")
+    assert post.index("NO_RESULTS") < post.index("has_problems(aggr)") < call
+    # Only Not Evaluated results: no run to cite, so the reasons are the answer
+    assert post.index("if not runs:") < call and "not_evaluated_diagnosis(aggr)" in post
+
+
+def test_analyze_validates_each_item_and_logs_no_item_text():
+    source = _api_source("analyze_monitoring")
+    post = source[source.index("def post("):]
+    assert "analysis.keep_valid(grounded" in post
+    # No whole-response 422: one bad item is dropped, and errors with item values are never logged
+    assert "ValidationError as exc:\n            log" not in post and "exc.errors()" not in post
+    assert "_ITEM_MODELS = {" in source
+
+
+def test_analyze_grounds_masks_and_dry_runs_every_item():
+    post = _api_source("analyze_monitoring")
+    post = post[post.index("def post("):]
+    call = post.index("_call_llm(")
+    assert call < post.index("mask_strings(parsed, _mask)") < post.index("analysis.ground(")
+    assert "_patch_applies(_Patch(fix), agent['instructions'])" in post
+    assert "for field, (model, cap) in _ITEM_MODELS.items()" in post
+    source = _api_source("analyze_monitoring")
+    for field in ("'findings'", "'agent_fixes'", "'dataset_cases'", "'advisory'"):
+        assert field in source[source.index("_ITEM_MODELS = {"):]
+    # The chat a citation points at comes from the snapshot, never the model
+    assert "ref['conversation_id'] = conversations.get(" in post
+
+
+def test_analyze_targets_the_default_version():
+    service = (PLUGIN_ROOT / "utils" / "monitoring_analysis_service.py").read_text()
+    assert "application.get_default_version()" in service
+    assert "fetch_evaluated_version(project_id, application_id, version.id)" in service
+
+
+def test_the_result_rows_carry_the_normalised_score_and_the_judged_answer():
+    utils = (PLUGIN_ROOT / "utils" / "enhancement_utils.py").read_text()
+    assert "'normalized_score': row.normalized_score" in utils
+    # A live run's answer is only on the result's evidence, never on the snapshot case
+    assert "'evidence': row.evidence or {}" in utils
+
+
+def test_run_now_can_evaluate_one_given_version_live():
+    run_now = _service_function("run_now_project")
+    assert "if version_id is not None:" in run_now and "_pin_version(project_id, candidates[0], version_id)" in run_now
+    assert "'one_agent_for_a_version'" in run_now and "'no_such_version'" in run_now
+    pin = _service_function("_pin_version")
+    # Live, pinned: the launch then evaluates this version (_default_version honours the pin)
+    assert "'mode': monitoring_rules.MODE_LIVE" in pin and "'history_version_ids': [version.id]" in pin
+    assert "ApplicationVersion.application_id == candidate['application_id']" in pin
+    assert "history_version_ids" in _service_function("_default_version")
+    # A forked version has its own limits (per version, and per agent per day), not the repeat cooldown
+    assert "monitoring_rules.version_run_wait(manual, candidates[0]['application_id'], version_id, now)" in run_now
+
+
+def _owner_names_with(fake_authors):
+    """``_owner_names`` and its cache, compiled on their own, with ``get_authors_data`` replaced."""
+    import time as time_module
+    import types
+    tree = ast.parse((PLUGIN_ROOT / "utils" / "eval_monitoring_service.py").read_text())
+    wanted = {"OWNER_NAME_TTL_SECONDS", "_OWNER_NAMES", "_owner_names"}
+    body = [node for node in tree.body
+            if (isinstance(node, ast.FunctionDef) and node.name in wanted)
+            or (isinstance(node, (ast.Assign, ast.AnnAssign))
+                and {getattr(t, "id", None) for t in ([node.target] if isinstance(node, ast.AnnAssign) else node.targets)} & wanted)]
+    source = ast.unparse(ast.Module(body=body, type_ignores=[]))
+    source = source.replace("from .authors import get_authors_data", "get_authors_data = FAKE")
+    import typing
+    namespace = {"time": time_module, "log": types.SimpleNamespace(exception=lambda *a, **k: None), "FAKE": fake_authors,
+                 "Dict": typing.Dict, "Tuple": typing.Tuple, "List": typing.List, "Optional": typing.Optional}
+    exec(compile(source, "eval_monitoring_service", "exec"), namespace)  # noqa: S102 -- test-only, our own file
+    return namespace
+
+
+def test_owner_names_are_cached_between_polls_and_refreshed_after_the_ttl():
+    calls = []
+
+    def fake(ids):
+        calls.append(list(ids))
+        return [{"id": uid, "name": f"user {uid}"} for uid in ids]
+
+    ns = _owner_names_with(fake)
+    assert ns["_owner_names"]([3, 4, None, 3], now=100.0) == {3: "user 3", 4: "user 4"}
+    assert ns["_owner_names"]([3, 4], now=200.0) == {3: "user 3", 4: "user 4"}
+    # Only the new id is asked for while the others are fresh
+    ns["_owner_names"]([3, 5], now=250.0)
+    assert calls == [[3, 4], [5]]
+    ns["_owner_names"]([3], now=100.0 + ns["OWNER_NAME_TTL_SECONDS"] + 1)
+    assert calls[-1] == [3]
+
+
+def test_owner_names_fall_back_to_the_cached_ones_when_auth_is_down():
+    state = {"up": True}
+
+    def fake(ids):
+        if not state["up"]:
+            raise RuntimeError("auth down")
+        return [{"id": uid, "name": f"user {uid}"} for uid in ids]
+
+    ns = _owner_names_with(fake)
+    ns["_owner_names"]([3], now=0.0)
+    state["up"] = False
+    assert ns["_owner_names"]([3, 9], now=10.0) == {3: "user 3"}

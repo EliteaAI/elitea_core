@@ -57,6 +57,10 @@ scheduler:
   eval_auto_run:
     enabled: false
     cron: "17 2 * * 0"
+  # The agents project admins picked for monitoring; joins the environment job when one is open
+  eval_monitoring_run:
+    enabled: true
+    cron: "47 2 * * 0"
   schedules:
     min_interval_minutes: 5
     max_enabled_per_project: 50

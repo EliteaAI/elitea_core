@@ -71,13 +71,15 @@ def test_every_scheduler_row_is_declared(bindings):
         "index_scheduling",
         "pipeline_scheduling",
         "eval_auto_run",
+        "eval_monitoring_run",
     }
 
 
 def test_every_managed_schedule_names_the_schedules_section(bindings):
     assert {
         name: binding["section"] for name, binding in bindings.SCHEDULER_CONFIG_BINDINGS.items()
-    } == {"index_scheduling": "schedules", "pipeline_scheduling": "schedules", "eval_auto_run": "schedules"}
+    } == {"index_scheduling": "schedules", "pipeline_scheduling": "schedules", "eval_auto_run": "schedules",
+          "eval_monitoring_run": "schedules"}
 
 
 def test_every_declared_field_exists_in_the_admin_schema(bindings, admin_schema):
@@ -89,7 +91,8 @@ def test_every_declared_field_exists_in_the_admin_schema(bindings, admin_schema)
 
 
 def test_cron_props_declare_the_cron_format(admin_schema):
-    for field in ("index_scheduling_cron", "pipeline_scheduling_cron", "eval_auto_run_cron"):
+    for field in ("index_scheduling_cron", "pipeline_scheduling_cron", "eval_auto_run_cron",
+                  "eval_monitoring_run_cron"):
         assert admin_schema[field].get("format") == "cron"
 
 
@@ -753,6 +756,7 @@ BOOTSTRAPPED_SCHEDULES = [
     "pat_expiration_check",
     "pipeline_scheduling",
     "eval_auto_run",
+    "eval_monitoring_run",
     "eval_auto_drain",
 ]
 
@@ -828,6 +832,7 @@ CONFIGURED = {
         "index_scheduling": {"cron": "*/15 * * * *", "enabled": True},
         "pipeline_scheduling": {"cron": "0 * * * *", "enabled": False},
         "eval_auto_run": {"cron": "17 3 * * 1", "enabled": True},
+        "eval_monitoring_run": {"cron": "47 3 * * 1", "enabled": False},
     },
 }
 
@@ -1038,7 +1043,8 @@ def test_a_registration_hands_over_the_bindings_and_logs_nothing(bindings):
     assert logs == []
 
 
-@pytest.mark.parametrize("name", ["index_scheduling", "pipeline_scheduling", "eval_auto_run"])
+@pytest.mark.parametrize("name", ["index_scheduling", "pipeline_scheduling", "eval_auto_run",
+                                  "eval_monitoring_run"])
 def test_an_unusable_cron_names_the_field_and_the_fallback(bindings, logged, name):
     others = set(bindings.SCHEDULER_CONFIG_BINDINGS) - {name}
     bindings.build_scheduler_sync_plan({name: {"cron": "9 *"}})
@@ -1049,7 +1055,8 @@ def test_an_unusable_cron_names_the_field_and_the_fallback(bindings, logged, nam
     assert not any(other in line.rendered for other in others)
 
 
-@pytest.mark.parametrize("name", ["index_scheduling", "pipeline_scheduling", "eval_auto_run"])
+@pytest.mark.parametrize("name", ["index_scheduling", "pipeline_scheduling", "eval_auto_run",
+                                  "eval_monitoring_run"])
 def test_a_non_boolean_flag_names_the_field_and_the_fallback(bindings, logged, name):
     others = set(bindings.SCHEDULER_CONFIG_BINDINGS) - {name}
     bindings.build_scheduler_sync_plan({name: {"enabled": "false"}})

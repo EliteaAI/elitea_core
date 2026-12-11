@@ -5,6 +5,7 @@ from tools import db
 
 from ..models.elitea_tools import EliteATool
 from ..models.enums.events import ApplicationEvents
+from ..utils.eval_monitoring_service import forget_agent, forget_project
 
 
 class Event:
@@ -23,6 +24,19 @@ class Event:
                 )
             ).delete()
             session.commit()
+        # Its monitoring pick would otherwise hold a place under the project's limit
+        try:
+            forget_agent(application_data['project_id'], application_data['id'])
+        except Exception:  # pylint: disable=broad-except
+            log.exception('Could not drop the monitoring pick of agent %s', application_data.get('id'))
+
+    @web.event('project_deleted')
+    def project_deleted_monitoring_handler(self, context, event, project_data: dict):
+        """Drop the deleted project's monitoring picks; they live in the shared schema."""
+        try:
+            forget_project(int(project_data['id']))
+        except Exception:  # pylint: disable=broad-except
+            log.exception('Could not drop the monitoring picks of project %s', project_data.get('id'))
 
     @web.event(ApplicationEvents.application_version_deleted)
     def application_version_deleted_handler(self, context, event, version_data: dict):

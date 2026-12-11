@@ -87,6 +87,11 @@ DEFAULT_SETTINGS = {
     'max_concurrent_history_runs': 4,
     # Chats change when the version does not, so an agent scored from history is due sooner.
     'history_reevaluate_after_days': 7,
+    # How many agents a project admin may pick for monitoring.
+    'max_monitored_agents_per_project': 25,
+    # The Super Admin's stop for every monitoring path (schedules, Run now, version runs, Analyze
+    # with AI); project admins' picks are kept while it is off.
+    'monitoring_enabled': True,
 }
 
 # (minimum, maximum) of each numeric setting; a stored value outside it is clamped.
@@ -106,6 +111,7 @@ _BOUNDS = {
     'history_max_share_per_user': (0.1, 1.0),
     'max_concurrent_history_runs': (1, 20),
     'history_reevaluate_after_days': (1, 90),
+    'max_monitored_agents_per_project': (1, 500),
 }
 _CHOICES = {
     'project_scope_mode': (SCOPE_ALL, SCOPE_ALLOW, SCOPE_DENY),
