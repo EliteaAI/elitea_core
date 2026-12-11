@@ -51,6 +51,19 @@ class FakeRedis:
     def hgetall(self, key):
         return self.h.get(key, {})
 
+    def hkeys(self, key):
+        return list(self.h.get(key, {}))
+
+    def _field(self, key, field):
+        h = self.h.get(key, {})
+        return h.get(field, h.get(field.encode() if isinstance(field, str) else field))
+
+    def hget(self, key, field):
+        return self._field(key, field)
+
+    def hmget(self, key, fields):
+        return [self._field(key, f) for f in fields]
+
 
 def _state(run_id, status, project_id=3, user_id=3):
     return {"status": status, "meta": {"platform_run_id": run_id, "project_id": project_id,
@@ -211,3 +224,29 @@ def test_wanted_is_bounded():
         clock[0] += 1
         leases.want(f"r{i}", 3)
     assert len(leases._wanted) <= rp.MAX_WANTED and leases.wanted(f"r{rp.MAX_WANTED + 49}") == 3
+
+
+def test_read_caps_tasks_keeps_root_and_skips_tombstones():
+    redis = FakeRedis()
+    fields = {b"run": json.dumps({"phase": "running"}).encode(), b"closed:old": b"1",
+              b"ROOT": json.dumps({"role": "root", "updated_at": 1}).encode()}
+    for i in range(40):
+        fields[f"C{i}".encode()] = json.dumps({"role": "child", "updated_at": 100 + i}).encode()
+    redis.h[rp.SNAPSHOT_KEY.format("R")] = fields
+    snap = rp.read_snapshot(redis, "R")
+    assert len(snap["tasks"]) == rp.MAX_TASKS_READ and "ROOT" in snap["tasks"]
+    assert "closed:old" not in snap["tasks"] and "C39" in snap["tasks"] and "C0" not in snap["tasks"]
+    assert snap["run"]["truncated"] is True
+
+
+def test_first_wait_is_bounded_and_backs_off(monkeypatch):
+    clock, sleeps = [0.0], []
+    monkeypatch.setattr(rp.time, "monotonic", lambda: clock[0])
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        clock[0] += seconds
+    rp.wait_for_snapshot(FakeRedis(), "R", 30, sleep=sleep)
+    # A 30 s request is clamped to MAX_FIRST_WAIT_S, with 100 ms -> 1 s backoff
+    assert abs(sum(sleeps) - rp.MAX_FIRST_WAIT_S) < 1e-6
+    assert sleeps[:3] == [0.1, 0.2, 0.4] and max(sleeps) <= 1.0 and len(sleeps) <= 9

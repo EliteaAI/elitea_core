@@ -13,9 +13,13 @@ ARM_EVENT_TYPE = "progress_arm"
 SNAPSHOT_KEY = "run_progress:{}"
 ARMED_KEY = "progress_armed:{}"
 RUN_FIELD = "run"
+CLOSED_PREFIX = "closed:"
+# Each task field is capped at 4 KB by the worker, so one read stays under ~64 KB
+MAX_TASKS_READ = 16
 LEASE_TTL_S = 24 * 3600
 HANDOFF_GRACE_S = 10.0
 REARM_AFTER_S = 10.0
+MAX_FIRST_WAIT_S = 5.0
 LIVE_STATUSES = frozenset({"pending", "running"})
 MAX_WANTED = 10000
 RUN_ID_META_KEY = "platform_run_id"  # twin of utils.run_id.PLATFORM_RUN_ID_META_KEY; kept import-free for tests
@@ -169,24 +173,34 @@ class Leases:
 
 
 def read_snapshot(redis, run_id: str) -> dict:
-    """`{"run": ..., "tasks": {task_id: ...}}` from the run hash; empty when absent or unreadable."""
+    """`{"run": ..., "tasks": {...}}`, at most MAX_TASKS_READ tasks (root first, then newest); empty if absent."""
+    key = SNAPSHOT_KEY.format(run_id)
     try:
-        raw = redis.hgetall(SNAPSHOT_KEY.format(run_id)) or {}
+        names = [n.decode() if isinstance(n, bytes) else str(n) for n in (redis.hkeys(key) or [])]
+        names = [n for n in names if n != RUN_FIELD and not n.startswith(CLOSED_PREFIX)]
+        values = redis.hmget(key, [RUN_FIELD, *names]) if names else [redis.hget(key, RUN_FIELD)]
     except Exception as exc:  # pylint: disable=W0703
         log.debug("run_progress: read failed (%s)", type(exc).__name__)
         return {}
-    run, tasks = None, {}
-    for key, value in raw.items():
-        key = key.decode() if isinstance(key, bytes) else str(key)
-        try:
-            parsed = json.loads(value.decode() if isinstance(value, bytes) else value)
-        except (TypeError, ValueError):
-            continue
-        if key == RUN_FIELD:
-            run = parsed
-        else:
-            tasks[key] = parsed
+    run = _parse(values[0])
+    parsed = {name: _parse(raw) for name, raw in zip(names, values[1:])}
+    tasks = {name: value for name, value in parsed.items() if value is not None}
+    truncated = len(tasks) > MAX_TASKS_READ
+    if truncated:
+        order = sorted(tasks, key=lambda t: (tasks[t].get("role") != "root", -(tasks[t].get("updated_at") or 0)))
+        tasks = {t: tasks[t] for t in order[:MAX_TASKS_READ]}
+    if truncated and run is not None:
+        run = {**run, "truncated": True}
     return {"run": run, "tasks": tasks} if (run or tasks) else {}
+
+
+def _parse(value):
+    if value is None:
+        return None
+    try:
+        return json.loads(value.decode() if isinstance(value, bytes) else value)
+    except (TypeError, ValueError):
+        return None
 
 
 def last_update(snapshot: dict) -> float:
@@ -207,12 +221,16 @@ def try_arm(redis, event_node, view: RunView) -> bool:
 
 
 def wait_for_snapshot(redis, run_id: str, timeout_s: float, sleep=time.sleep) -> dict:
-    deadline = time.monotonic() + max(float(timeout_s or 0), 0)
+    # Yields under gevent; backoff keeps a waiting first call to a handful of Redis reads
+    deadline = time.monotonic() + min(max(float(timeout_s or 0), 0), MAX_FIRST_WAIT_S)
+    delay = 0.1
     while True:
         snapshot = read_snapshot(redis, run_id)
-        if snapshot.get("tasks") or time.monotonic() >= deadline:
+        remaining = deadline - time.monotonic()
+        if snapshot.get("tasks") or remaining <= 0:
             return snapshot
-        sleep(0.1)
+        sleep(min(delay, remaining))
+        delay = min(delay * 2, 1.0)
 
 
 def phase_of(view: RunView, snapshot: dict) -> str:

@@ -787,14 +787,14 @@
     "run_progress_first_call_wait_s": {
       "type": "integer",
       "title": "Run Progress: First Call Wait (s)",
-      "description": "How long the first call for a run waits for its first snapshot.",
+      "description": "How long the first call for a run waits for its first snapshot (at most 5 s).",
       "path": "run_progress.first_call_wait_s",
       "section": "runtime",
       "default": 3,
       "minimum": 0,
-      "maximum": 30,
+      "maximum": 5,
       "requires_restart": false,
-      "value_schema": {"type": "integer", "minimum": 0, "maximum": 30}
+      "value_schema": {"type": "integer", "minimum": 0, "maximum": 5}
     },
     "run_progress_push_interval_s": {
       "type": "integer",
