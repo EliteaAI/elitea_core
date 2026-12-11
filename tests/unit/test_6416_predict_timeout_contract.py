@@ -21,12 +21,23 @@ def _blocking_join_block() -> str:
     return body[body.index('if is_blocking:'):]
 
 
+def _join_helper() -> str:
+    # The blocking join lives in one helper shared with predict_sio (#7960 follow-up)
+    source = (PLUGIN_ROOT / 'rpc' / 'application.py').read_text()
+    start = source.index('def _join_blocking(')
+    return source[start:source.index('\ndef ', start + 1)]
+
+
+def test_predict_sio_llm_blocks_through_the_shared_join():
+    assert '_join_blocking(self, task_id' in _blocking_join_block()
+
+
 def test_a_completed_join_returns_the_result_under_a_result_key():
-    assert re.search(r'return \{"result": result\}', _blocking_join_block())
+    assert re.search(r'return \{"result": result\}', _join_helper())
 
 
 def test_a_timed_out_join_returns_only_a_task_id():
-    block = _blocking_join_block()
+    helper = _join_helper()
 
-    assert re.search(r'return \{"task_id": task_id\}', block)
-    assert '"result": None' not in block
+    assert re.search(r'return \{"task_id": task_id\}', helper)
+    assert '"result": None' not in helper
