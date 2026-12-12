@@ -38,6 +38,12 @@ SKILL_FIELDS = SKILL_LEVEL_FIELDS | SKILL_VERSION_FIELDS
 PROJECT_CONTEXT_FIELDS = frozenset({'content', 'enabled', 'activation_description'})
 APPLICATION_RELATION_OP = 'patch_elitea_core_application_relation'
 SKILL_RELATION_OP = 'patch_elitea_core_skill'
+# Raw operations that write a pipeline version (stage2 chat 869: the model called the create operation with the
+# YAML under `pipeline_settings`, and an empty pipeline was saved). They get the checks of propose('pipeline').
+PIPELINE_WRITE_OPS = frozenset({'post_elitea_core_applications', 'post_elitea_core_versions',
+                                'put_elitea_core_version'})
+# What pipeline_settings holds; graph keys there mean the YAML was put in the wrong field.
+PIPELINE_GRAPH_KEYS = frozenset({'nodes', 'entry_point', 'state', 'interrupt_before', 'interrupt_after'})
 LOOKUP_OPS = {'toolkit': 'list_toolkits', 'model': 'list_models', 'configuration': 'list_configurations'}
 
 
@@ -517,6 +523,9 @@ class BuilderService:
         mismatch = self._version_mismatch(dispatch_args)
         if mismatch:
             return _invalid(mismatch, [{'field': 'entity_version_id', 'message': mismatch}])
+        refusal = self._pipeline_operation_refusal(op_id, dispatch_args)
+        if refusal:
+            return refusal
         if self.material is not None and self.material(self.catalog.tool(op_id), dispatch_args):
             # (#7228) a credential value never goes through the model: refused before anything is stored
             return {'status': 'refused', 'code': 'CREDENTIALS_VIA_FORM',
@@ -737,6 +746,45 @@ class BuilderService:
             if chip:
                 result['chip'] = chip
         return result
+
+    @staticmethod
+    def _pipeline_versions(op_id, args):
+        """The pipeline version bodies an operation would write: ``[(field prefix, version dict)]``."""
+        if op_id == 'post_elitea_core_applications':
+            versions = args.get('versions') if isinstance(args.get('versions'), list) else []
+            return [(f'versions[{i}]', v) for i, v in enumerate(versions)
+                    if isinstance(v, dict) and v.get('agent_type') == 'pipeline']
+        if op_id in PIPELINE_WRITE_OPS and args.get('agent_type') == 'pipeline':
+            return [('', args)]
+        return []
+
+    def _pipeline_operation_refusal(self, op_id, args):
+        """A pipeline written through a raw operation gets what propose('pipeline', ...) checks: YAML in
+        `instructions` (not in `pipeline_settings`), and YAML that builds and runs. The model is pointed back to
+        propose('pipeline'), which also attaches toolkits and keeps the instructions backup."""
+        hint = ("Create or change pipelines with post_elitea_core_builder_propose type 'pipeline' "
+                "(changes: {name, instructions: <YAML>, toolkits: [<id>]}), not with this operation.")
+        errors = []
+        for prefix, version in self._pipeline_versions(op_id, args):
+            at = f'{prefix}.' if prefix else ''
+            settings = version.get('pipeline_settings')
+            misplaced = sorted(PIPELINE_GRAPH_KEYS & set(settings)) if isinstance(settings, dict) else []
+            if misplaced:
+                errors.append({'field': f'{at}pipeline_settings', 'message': (
+                    f"{', '.join(misplaced)} belong in `instructions` as YAML; pipeline_settings holds only the "
+                    f"trigger. Saved like this, the pipeline has no nodes.")})
+            instructions = version.get('instructions')
+            if op_id == 'put_elitea_core_version' and 'instructions' not in version:
+                continue  # a settings-only update keeps the stored YAML
+            if not (isinstance(instructions, str) and instructions.strip()):
+                if not misplaced:
+                    errors.append({'field': f'{at}instructions', 'message': 'a pipeline needs its YAML here'})
+                continue
+            for finding in pipelines.as_errors(pipelines.new_errors(None, instructions)):
+                errors.append({**finding, 'field': f'{at}{finding["field"]}'})
+        if not errors:
+            return None
+        return _invalid(f'This would save a pipeline that cannot run; nothing was called. {hint}', errors)
 
     def _version_mismatch(self, args):
         """A link names the agent (entity_id) and one of its versions (entity_version_id); both must match."""
