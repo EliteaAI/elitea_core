@@ -20,6 +20,7 @@ from tools import db, rpc_tools, this
 
 from .admission import _identity_modes
 from .authors import get_authors_data
+from .discovery_checks import keep_discoverable_entries
 from .capability_discovery_switch import (
     SETTINGS_TYPE, is_capability_discovery_enabled, is_ranked_by_embeddings, one_switch_read_per_turn,
 )
@@ -58,6 +59,7 @@ RUN_AGENT_TOOL, LOAD_TOOLKIT_TOOL, INVOKE_DISCOVERED_TOOL = 'run_agent', 'load_t
 TOOLKIT_DETAILS_PERMISSION = 'models.applications.tool.details'
 # The child thread of a run_agent call parked for durable dispatch: <parent>:dispatch_<epoch>:<reference>:<call id>
 PARKED_DISCOVERED_CHILD = re.compile(r':dispatch_[0-9a-f]+:(?:agent|pipeline):[1-9][0-9]*:')
+PARKED_DISCOVERED_REFERENCE = re.compile(r':dispatch_[0-9a-f]+:((?:agent|pipeline):[1-9][0-9]*):')
 # The list bounds and run limits every discovery turn carries (ADR D3)
 LIMITS = {
     'list_max_entries': 60,
@@ -788,6 +790,18 @@ def count_capability_calls(steps, question_id) -> dict:
             'loaded_toolkits': len(loaded)}
 
 
+def read_used_references(steps) -> set:
+    """The references the conversation's own model already ran or loaded: those of its top-level discovery calls, and
+    the agents and pipelines of its parked calls, which are recorded only in their child's thread id."""
+    used = {reference_of(step) for step in steps
+            if step.kind == KIND_TOOL_CALL and step.parent_agent_name is None and not step.child_thread_id}
+    for step in steps:
+        parked = PARKED_DISCOVERED_REFERENCE.search(step.child_thread_id or '') if isinstance(step.child_thread_id, str) else None
+        if parked:
+            used.add(parked.group(1))
+    return used - {''}
+
+
 def build_project_capabilities(project_id: int, sender_id, conversation, question_id) -> dict:
     """The ``project_capabilities`` of a model-chat turn; a registry that cannot be read is empty (fail closed)."""
     capabilities = {
@@ -814,6 +828,8 @@ def build_project_capabilities(project_id: int, sender_id, conversation, questio
     except Exception:  # pylint: disable=W0718
         log.exception('[Capabilities] Registry of project %s unavailable this turn', project_id)
         return capabilities
+    # Before the registry is cut to size, so an entry the check leaves out never takes a kept one's place
+    entries = keep_discoverable_entries(project_id, entries, read_used_references(steps))
     fitted = fit_registry({**capabilities, 'entries': entries, 'counts': counts}, project_id)
     if is_ranked_by_embeddings():
         # Hashed before the registry is shortened to fit, so a large project's vectors match their entities

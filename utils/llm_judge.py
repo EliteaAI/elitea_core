@@ -120,6 +120,8 @@ def run_llm_judge(
     user_id: Optional[int] = None,
     platform_run_id: Optional[str] = None,
     usage_entity: Optional[dict] = None,
+    is_system_user: bool = False,
+    max_tokens: Optional[int] = None,
 ) -> dict:
     """Run one tool-less LLM judge call and return a structured outcome (never raises).
 
@@ -129,11 +131,17 @@ def run_llm_judge(
 
     ``user_id`` names the acting user for token resolution. Callers running inside a request or SIO
     session may omit it, but a background task pool has neither, so an eval run must pass the run's
-    owner or every judge call fails with 'User token not found'.
+    owner or every judge call fails with 'User token not found'. A platform job with no person behind it passes
+    ``is_system_user`` instead and runs on the project's system token.
+
+    ``max_tokens`` caps the reply of a judge whose answer is a few tokens, so a text under judgement cannot make
+    the reply run to the model's maximum.
     """
     resolved = dict(judge_llm_settings or {})
     resolved.pop('reasoning_effort', None)
     resolved.pop('max_tokens', None)  # avoid the version's potentially small limit
+    if max_tokens is not None:
+        resolved['max_tokens'] = max_tokens
     resolved['temperature'] = temperature  # deterministic output for reliable JSON
 
     version_details = {
@@ -162,6 +170,7 @@ def run_llm_judge(
             data=data,
             await_task_timeout=timeout,
             user_id=user_id,
+            is_system_user=is_system_user,
             skip_expansion=True,
             return_chat_history=True,
             platform_run_id=platform_run_id,

@@ -9,7 +9,10 @@ from pylon.core.tools import log  # pylint: disable=E0611,E0401
 from tools import api_tools, auth, config as c, register_openapi
 
 from ...utils.constants import PROMPT_LIB_MODE
-from ...utils.capability_discovery_switch import read_platform_capability_discovery_settings, read_project_choice
+from ...utils.capability_discovery_switch import (
+    read_capability_discovery_enabled, read_platform_capability_discovery_settings, read_project_choice,
+)
+from ...utils.discovery_check_fill import recheck_after_turning_on
 from ...utils.project_capabilities import CapabilityDiscoveryProjectSettings, save_project_choice
 from ...utils.project_settings_access import require_project_settings_admin
 
@@ -57,11 +60,13 @@ class PromptLibAPI(api_tools.APIModeHandler):
             choice = CapabilityDiscoveryProjectSettings.model_validate(request.json or {})
         except ValidationError as e:
             return e.errors(include_url=False, include_context=False, include_input=False), 400
+        was_on = read_capability_discovery_enabled(project_id, unreadable=None) if choice.enabled is not False else None
         try:
             saved = save_project_choice(project_id, choice.enabled)
         except Exception:  # pylint: disable=broad-except
             log.exception("Could not save the capability discovery setting of project %s", project_id)
             return {"error": "The setting could not be saved"}, 503
+        recheck_after_turning_on(self.module, project_id, was_on, choice.enabled)
         return saved, 200
 
 

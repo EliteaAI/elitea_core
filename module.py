@@ -21,6 +21,7 @@ from .utils.binding_api import (
 )
 from .models.skill import SKILL_FILE_TABLES
 from .models.builder_changeset import BUILDER_TABLES
+from .models.entity_discovery_check import DISCOVERY_CHECK_TABLES
 from .utils.agent_identity_schema import apply_tables, project_ids_missing_tables
 from .utils.governance import init_governance
 from .utils.governance_settings import has_live_contexts, record_boot_preflight
@@ -668,6 +669,10 @@ class Module(module.ModuleModel):
                 group="R-2.0.9",
             )
             this.for_module("admin").module.register_admin_task(
+                "discovery_check_fill", self.discovery_check_fill,
+                group="R-2.1.0",
+            )
+            this.for_module("admin").module.register_admin_task(
                 "migrate_elitea_builder_keys", self.migrate_elitea_builder_keys,
                 group="R-2.0.9",
             )
@@ -690,6 +695,7 @@ class Module(module.ModuleModel):
         self._ensure_share_token_schema()
         self._ensure_skill_file_schema()
         self._ensure_builder_schema()
+        self._ensure_discovery_check_schema()
         self._ensure_schedule_streak_column()
         self._ensure_agent_identity_schema()
         self._start_governance()
@@ -1020,6 +1026,22 @@ class Module(module.ModuleModel):
                 log.info("builder schema: migrated=%s failed=%s", len(migrated), len(failed))
             except Exception:  # pylint: disable=W0703
                 log.exception("builder schema: auto-migration failed")
+
+        Thread(target=_run, daemon=True).start()
+
+    def _ensure_discovery_check_schema(self):
+        """Startup safety net: create the description check's result tables in project schemas that predate them
+        (#6746). Off-thread; a catalog check keeps steady-state boots DDL-free. New projects are covered by
+        create_all."""
+        def _run():
+            try:
+                pending = project_ids_missing_tables(DISCOVERY_CHECK_TABLES)
+                if not pending:
+                    return
+                migrated, failed = apply_tables(pending, DISCOVERY_CHECK_TABLES)
+                log.info("discovery check schema: migrated=%s failed=%s", len(migrated), len(failed))
+            except Exception:  # pylint: disable=W0703
+                log.exception("discovery check schema: auto-migration failed")
 
         Thread(target=_run, daemon=True).start()
 
@@ -1709,6 +1731,9 @@ class Module(module.ModuleModel):
             )
             this.for_module("admin").module.unregister_admin_task(
                 "index_api_run_retention", self.index_api_run_retention
+            )
+            this.for_module("admin").module.unregister_admin_task(
+                "discovery_check_fill", self.discovery_check_fill
             )
         except Exception as e:
             log.exception("Failed to unregister admin tasks: %s", e)
