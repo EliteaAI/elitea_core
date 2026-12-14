@@ -19,7 +19,8 @@ Outcome dict shape::
     {'status': 'ok'|'timeout'|'predict_exception'|'predict_error'|'unparseable',
      'data':   <parsed JSON dict> | None,   # set only when status == 'ok'
      'error':  <str> | None,                # set when status != 'ok'
-     'raw':    <predict_sio result> | None}  # None only on predict_exception
+     'raw':    <predict_sio result> | None,  # None only on predict_exception
+     'error_type': <exception class name>}  # only on predict_exception
 """
 import json
 import re
@@ -177,7 +178,9 @@ def run_llm_judge(
             usage_entity=usage_entity,
         )
     except Exception as exc:
-        return {'status': 'predict_exception', 'data': None, 'error': str(exc), 'raw': None}
+        return {
+            'status': 'predict_exception', 'data': None, 'error': str(exc), 'raw': None, 'error_type': type(exc).__name__,
+        }
 
     # Task timeout — predict_sio returns {"task_id": ...} without a "result" when join_task
     # does not complete in time. Best-effort cancel, then report timeout.

@@ -1097,6 +1097,7 @@ def update_skill(
 
     if chip_after != chip_before:
         fire_skill_updated(project_id, skill_id, chip_after)
+    context.event_manager.fire_event(ApplicationEvents.skill_saved.value, {'id': skill_id, 'owner_id': project_id})
     return result
 
 

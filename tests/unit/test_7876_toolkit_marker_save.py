@@ -158,6 +158,7 @@ def env(isolated_sys_modules):
     env.create_api = _load(f'{PKG}.api.v2.tools', 'api/v2/tools.py').PromptLibAPI()
     env.update_api = _load(f'{PKG}.api.v2.tool', 'api/v2/tool.py').PromptLibAPI()
     env.update_api.module = mock.MagicMock()
+    env.create_api.module = mock.MagicMock()
     env.request = request
     return env
 

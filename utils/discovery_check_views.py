@@ -4,9 +4,9 @@ from pylon.core.tools import log
 from sqlalchemy import func, select
 from tools import db, this
 
-from .discovery_check_fill import check_after_change, list_checkable_entities, is_paused, read_judge_settings
+from .discovery_check_fill import list_checkable_entities, is_paused, read_judge_settings
 from .discovery_checks import (
-    CheckState, CheckedType, is_check_active, is_waiting, normalise_text, read_project_checks, resolve_entity_state,
+    CheckState, CheckedType, is_check_active, normalise_text, read_project_checks, resolve_entity_state,
 )
 from .folder_access import APPLICATION_ENTITY_TYPES, TOOLKIT_ENTITY_TYPES, get_restricted_folder_ids
 from .project_capabilities import author_names, read_version_authors
@@ -65,19 +65,19 @@ def describe_duplicates(project_id: int, entity_type: str, duplicates: list) -> 
 
 
 def read_entity_check(project_id: int, entity_type: str, entity_id: int, user_id) -> dict:
-    """The check's state of one entity for its editor; an entity discovery never offers has none. Reading the state
-    of an entity that waits starts its project's fill."""
+    """The check's state of one entity for its editor; an entity discovery never offers has none. Reading it starts
+    nothing: creating or saving the entity does."""
     if not is_check_active(project_id):
         return {'state': None}
-    entities = list_checkable_entities(project_id, read_restricted_folders(project_id, user_id, [entity_type]), kinds=(entity_type,))
+    entities = list_checkable_entities(
+        project_id, read_restricted_folders(project_id, user_id, [entity_type]), kinds=(entity_type,),
+        like_entity_id=entity_id,
+    )
     target = next((entity for entity in entities if entity['entity_id'] == entity_id), None)
     if target is None:
         return {'state': None}
     checks = read_project_checks(project_id)
     row = checks['rows'].get((entity_type, entity_id))
-    if is_waiting(target['rule_kind'], target['name'], target['description'], target['routing_hash'], row,
-                  checks['filled']):
-        check_after_change(this.module, project_id, trigger='editor')
     state = resolve_entity_state(target, checks)
     duplicates = find_duplicates(target, entities)
     return {

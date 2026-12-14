@@ -1,9 +1,10 @@
 """The deterministic rules and the stored results of the description check (#6746): what a chat turn, the editor and
 the Discoverability page need to decide whether automatic discovery uses an entity.
 
-A project is gated only once it was filled (every entity checked once). Then an entity is discoverable only after it
-passed: one with no result waits, and one keeps its last result until it is checked again. The deterministic rules
-always read the current text. A result table that cannot be read gates nothing.
+A project is gated only once it was filled (every entity checked once). Then an entity is discoverable only while
+its current text has passed: one with no result waits, and so does one whose name or description changed since its
+result. A result of an older prompt stays in force until its re-check. The deterministic rules always read the
+current text. A result table that cannot be read gates nothing.
 """
 import contextvars
 import re
@@ -122,18 +123,17 @@ def note_stale(project_id: int) -> None:
 
 def resolve_check_state(kind: str, name, description, routing_hash: str, row, filled: bool) -> str:  # pylint: disable=R0913
     """What the check says of an entity now. Before the project's first fill nothing fails: a stored result is
-    shown and everything else is not checked yet."""
+    shown and everything else is not checked yet. After it a result counts only for the text it was given for: a
+    pass kept through an edit would stay for good when the new text can never be judged."""
     if not filled:
         if row is None:
             return CheckState.NOT_CHECKED
         return CheckState.OK if row.discoverable else CheckState.NEEDS_REWORK
     if fails_rules(kind, name, description):
         return CheckState.NEEDS_REWORK
-    if row is None:
+    if row is None or row.routing_hash != routing_hash:
         return CheckState.PENDING
-    if row.discoverable:
-        return CheckState.OK
-    return CheckState.NEEDS_REWORK if row.routing_hash == routing_hash else CheckState.PENDING
+    return CheckState.OK if row.discoverable else CheckState.NEEDS_REWORK
 
 
 def resolve_entity_state(entity: dict, checks: dict, filled=None) -> str:
