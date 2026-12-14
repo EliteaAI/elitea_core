@@ -5,13 +5,17 @@ from pylon.core.tools import log
 
 from ...models.enums.all import ParticipantTypes
 from ...models.message_group import ConversationMessageGroup
-from ...models.pd.message import MessageGroupDetail, MessageGroupMetaPatch
+from ...models.pd.message import MessageGroupDetail, MessageGroupMetaPatch, MessageGroupEditPatch
+from ...models.message_items.text import TextMessageItem
+from ...models.pd.participant import ParticipantCreate, ParticipantEntityUser
 from ...utils.conversation_utils import _message_group_columns, fetch_guarded_message_groups
 from ...utils.context_analytics import update_context_analytics_after_message_delete
 from ...utils.sio_utils import get_chat_room
 from ...utils.constants import PROMPT_LIB_MODE
 from ...utils.sio_utils import SioEvents
 from ...models.message_items.attachment import AttachmentMessageItem
+from ...utils.conversation_access import check_mentions, check_post_access, newly_mentioned_user_ids
+from ...utils.participant_utils import add_participant_to_conversation, notify_user_mentioned_in_conversation
 
 
 class PromptLibAPI(api_tools.APIModeHandler):
@@ -64,8 +68,8 @@ class PromptLibAPI(api_tools.APIModeHandler):
             return result, 200
 
     @register_openapi(
-        name="Update Message Meta",
-        description="Patch the meta of a message group — only the `created_entities` field may be updated.",
+        name="Update Message",
+        description="Edit a message's text and mentions, or patch its `created_entities` metadata.",
         tags=["elitea_core/chat"],
         available_to_users=True,
     )
@@ -82,8 +86,26 @@ class PromptLibAPI(api_tools.APIModeHandler):
         raw = request.get_json(silent=True) or {}
         if not raw:
             return {"error": "No data provided"}, 400
+
+        if 'created_entities' in raw:
+            try:
+                validated = MessageGroupMetaPatch.model_validate(raw)
+            except ValidationError as e:
+                return e.errors(include_url=False), 400
+            with db.get_session(project_id) as session:
+                message_group: ConversationMessageGroup = session.query(ConversationMessageGroup).filter(
+                    ConversationMessageGroup.uuid == message_group_uid,
+                ).first()
+                if message_group is None:
+                    return {"error": "Message group was not found"}, 400
+                current_meta = dict(message_group.meta or {})
+                current_meta["created_entities"] = [e.model_dump() for e in validated.created_entities]
+                message_group.meta = current_meta
+                session.commit()
+            return None, 204
+
         try:
-            validated = MessageGroupMetaPatch.model_validate(raw)
+            validated = MessageGroupEditPatch.model_validate(raw)
         except ValidationError as e:
             return e.errors(include_url=False), 400
         with db.get_session(project_id) as session:
@@ -92,11 +114,109 @@ class PromptLibAPI(api_tools.APIModeHandler):
             ).first()
             if message_group is None:
                 return {"error": "Message group was not found"}, 400
-            current_meta = dict(message_group.meta or {})
-            current_meta["created_entities"] = [e.model_dump() for e in validated.created_entities]
-            message_group.meta = current_meta
+            if message_group.is_streaming:
+                return {"error": "Streaming message can not be edited"}, 400
+
+            conversation = message_group.conversation
+            current_user = auth.current_user()
+            user_id = current_user.get('id')
+            denied = check_post_access(project_id, conversation, user_id)
+            if denied:
+                return denied[0], 400
+            author = message_group.author_participant
+            if user_id != conversation.author_id and not (
+                author.entity_name == ParticipantTypes.user
+                and author.entity_meta.get('id') == user_id
+            ):
+                return {"error": "Message can be edited only by the message or conversation author"}, 400
+
+            mentioned_user_ids, mention_refusal = check_mentions(
+                project_id, conversation, user_id, validated.mentioned_user_ids,
+            )
+            if mention_refusal:
+                return mention_refusal, 400
+
+            text_item = next(
+                (item for item in message_group.message_items if isinstance(item, TextMessageItem)),
+                None,
+            )
+            previous_content = text_item.content if text_item is not None else ''
+            previous_meta = dict(message_group.meta or {})
+            newly_mentioned_ids = newly_mentioned_user_ids(
+                previous_content,
+                previous_meta.get('mentioned_user_ids'),
+                mentioned_user_ids,
+                conversation.participants,
+            )
+
+            updated_text = False
+            if validated.updated_items:
+                updates = {
+                    str(item.get('uuid')): item.get('content')
+                    for item in validated.updated_items
+                    if item.get('item_type') == 'text_message' and item.get('uuid') is not None
+                }
+                for item in message_group.message_items:
+                    if isinstance(item, TextMessageItem) and str(item.uuid) in updates:
+                        item.content = updates[str(item.uuid)]
+                        updated_text = True
+            elif validated.content is not None:
+                text_item = next(
+                    (item for item in message_group.message_items if isinstance(item, TextMessageItem)),
+                    None,
+                )
+                if text_item is not None:
+                    text_item.content = validated.content
+                    updated_text = True
+
+            if not updated_text:
+                return {"error": "Text message item was not found"}, 400
+
+            present_user_ids = {
+                str((participant.entity_meta or {}).get('id'))
+                for participant in conversation.participants
+                if participant.entity_name == ParticipantTypes.user
+            }
+            for mentioned_user_id in mentioned_user_ids:
+                if str(mentioned_user_id) in present_user_ids:
+                    continue
+                try:
+                    add_participant_to_conversation(
+                        session=session,
+                        participant=ParticipantCreate(
+                            entity_name=ParticipantTypes.user,
+                            entity_meta=ParticipantEntityUser(id=mentioned_user_id),
+                        ),
+                        conversation=conversation,
+                        project_id=project_id,
+                        initiator_id=user_id,
+                    )
+                except ValueError:
+                    pass
+
+            for mentioned_user_id in newly_mentioned_ids:
+                try:
+                    notify_user_mentioned_in_conversation(
+                        project_id=project_id,
+                        user_id=mentioned_user_id,
+                        conversation=conversation,
+                        initiator_id=user_id,
+                        message_id=str(message_group.uuid),
+                    )
+                except Exception as ex:
+                    log.warning(f'Failed to notify mentioned user {mentioned_user_id}: {ex}')
+
+            previous_meta['mentioned_user_ids'] = mentioned_user_ids
+            message_group.meta = previous_meta
             session.commit()
-        return None, 204
+            session.refresh(message_group)
+            room = get_chat_room(conversation.uuid)
+            self.module.context.sio.emit(
+                event=SioEvents.chat_message_sync,
+                data=serialize(MessageGroupDetail.model_validate(message_group)),
+                room=room,
+            )
+        return serialize(MessageGroupDetail.model_validate(message_group)), 200
 
     @register_openapi(
         name="Delete Message",

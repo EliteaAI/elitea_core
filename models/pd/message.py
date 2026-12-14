@@ -116,3 +116,15 @@ class CreatedEntityItem(BaseModel):
 
 class MessageGroupMetaPatch(BaseModel):
     created_entities: List[CreatedEntityItem]
+
+
+class MessageGroupEditPatch(BaseModel):
+    content: Optional[str] = None
+    mentioned_user_ids: List[int] = Field(default_factory=list)
+    updated_items: Optional[List[dict]] = None
+
+    @model_validator(mode='after')
+    def validate_edit_payload(self):
+        if self.content is None and not self.updated_items:
+            raise ValueError('One of content or updated_items must be provided')
+        return self

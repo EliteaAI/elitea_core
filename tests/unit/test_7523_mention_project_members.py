@@ -49,7 +49,9 @@ def mentions():
     rpc = types.SimpleNamespace(timeout=lambda _t: types.SimpleNamespace(
         admin_get_users_ids_in_project=get_users_ids_in_project))
     namespace = load_cut(
-        _top_level(ACCESS_MODULE, {'MENTION_REFUSED', 'check_mentions', 'format_refused_mention_names'}),
+        _top_level(ACCESS_MODULE, {
+            'MENTION_REFUSED', 'check_mentions', 'format_refused_mention_names', 'newly_mentioned_user_ids',
+        }),
         {
             'rpc_tools': types.SimpleNamespace(RpcMixin=lambda: types.SimpleNamespace(rpc=rpc)),
             'auth': types.SimpleNamespace(list_users=list_users),
@@ -58,7 +60,12 @@ def mentions():
         },
         'conversation_access.py',
     )
-    return types.SimpleNamespace(check=namespace['check_mentions'], calls=calls, state=state)
+    return types.SimpleNamespace(
+        check=namespace['check_mentions'],
+        newly_mentioned=namespace['newly_mentioned_user_ids'],
+        calls=calls,
+        state=state,
+    )
 
 
 def chat(private=False, author_id=OWNER, member_ids=(OWNER,), agents=0):
@@ -116,6 +123,24 @@ def test_restricted_chat_lets_its_author_be_mentioned_even_without_a_participant
     restricted = chat(private=True, author_id=OWNER, member_ids=(SENDER,))
 
     assert mentions.check(PROJECT_ID, restricted, SENDER, [OWNER]) == ([OWNER], None)
+
+
+def test_new_mentions_notify_existing_participants_but_not_unchanged_mentions(mentions):
+    ben = types.SimpleNamespace(
+        entity_name='user',
+        entity_meta={'id': BEN},
+        meta={'user_name': 'Ben Brown'},
+    )
+    kate = types.SimpleNamespace(
+        entity_name='user',
+        entity_meta={'id': KATE},
+        meta={'user_name': 'Kate Kim'},
+    )
+
+    assert mentions.newly_mentioned('', [], [BEN], [ben]) == [BEN]
+    assert mentions.newly_mentioned('', [BEN], [BEN], [ben]) == []
+    assert mentions.newly_mentioned('@Ben Brown', None, [BEN], [ben]) == []
+    assert mentions.newly_mentioned('@Ben Brown', [], [BEN], [ben]) == [BEN]
 
 
 def test_restricted_chat_refuses_a_selected_person_who_left_the_project(mentions):

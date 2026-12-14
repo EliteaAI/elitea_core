@@ -1617,6 +1617,7 @@ class RPC:
             session.flush()
 
             msg_group_meta = dict()
+            msg_group_meta['mentioned_user_ids'] = mentioned_user_ids
             if parsed.interaction_uuid:
                 # todo: add [30] min check last message for interaction_uuid
                 msg_group_meta['interaction_uuid'] = parsed.interaction_uuid
