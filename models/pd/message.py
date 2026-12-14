@@ -6,9 +6,10 @@ from pydantic import BaseModel, ConfigDict, model_validator, field_validator, Fi
 
 from .canvas import CanvasItemDetail
 from .participant import ParticipantDetails
+from .participant_settings import EntitySettingsLlm
 from .text import TextMessageItemDetail
 from .attachment import AttachmentMessageItemDetail, AttachmentMessageItemPredict
-from .predict import ToolkitToolCallPayload
+from .predict import ToolkitToolCallPayload, EditedTextMessageItem, MAX_EDIT_MESSAGE_CHARS
 from ...utils.tool_call_format import format_tool_call_as_user_input
 
 
@@ -116,3 +117,17 @@ class CreatedEntityItem(BaseModel):
 
 class MessageGroupMetaPatch(BaseModel):
     created_entities: List[CreatedEntityItem]
+
+
+class MessageGroupEditPatch(BaseModel):
+    content: Optional[str] = Field(default=None, max_length=MAX_EDIT_MESSAGE_CHARS)
+    mentioned_user_ids: List[int] = Field(default_factory=list)
+    updated_items: Optional[List[EditedTextMessageItem]] = None
+    attachments_info: Optional[List[AttachmentMessageItemPredict]] = None
+    llm_settings: Optional[EntitySettingsLlm] = None
+
+    @model_validator(mode='after')
+    def validate_edit_payload(self):
+        if self.content is None and not self.updated_items:
+            raise ValueError('One of content or updated_items must be provided')
+        return self

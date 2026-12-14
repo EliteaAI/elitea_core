@@ -102,7 +102,7 @@ def test_regenerate_runs_in_the_url_project_whatever_the_body_claims():
         if isinstance(node, ast.Assign) and getattr(node.targets[0], 'id', None) == 'raw_predict_payload'
     )
     namespace = {
-        'parsed': SimpleNamespace(model_dump=lambda: {'question_id': 'q'}, payload={'project_id': 999}),
+        'parsed': SimpleNamespace(model_dump=lambda **_kwargs: {'question_id': 'q'}, payload={'project_id': 999}),
         'project_id': 7,
     }
     exec(compile(ast.Module([assignment], []), 'regenerate.py', 'exec'), namespace)

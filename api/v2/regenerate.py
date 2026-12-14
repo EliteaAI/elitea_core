@@ -2,6 +2,7 @@ from flask import request
 from uuid import uuid4
 from sqlalchemy.orm import joinedload
 from pydantic import ValidationError
+from pylon.core.tools import log
 
 from tools import api_tools, auth, db, config as c, serialize, register_openapi, this
 
@@ -26,6 +27,11 @@ from ...utils.parallel_hitl import (
 from ...utils.sio_utils import SioEvents, SioValidationError
 from ...utils.project_capabilities import pop_project_capabilities
 from ...utils.skill_participant_utils import pop_chat_skills, pop_skill_dispatch, record_skill_run
+from ...utils.conversation_access import check_mentions, check_post_access, newly_mentioned_user_ids
+from ...utils.participant_utils import (
+    add_message_mentioned_participants, notify_message_mentions, notify_user_added_to_conversation,
+)
+from ...utils.sio_utils import get_chat_room
 
 
 class PromptLibAPI(api_tools.APIModeHandler):
@@ -58,9 +64,38 @@ class PromptLibAPI(api_tools.APIModeHandler):
                 ConversationMessageGroup.uuid == message_group_uuid
             ).first()
 
+            if not msg_group or not msg_group.author_participant:
+                return {'error': f'No such message group with id {message_group_uuid}'}, 400
             reply_msg = session.query(ConversationMessageGroup).filter(
                 ConversationMessageGroup.id == msg_group.reply_to_id
             ).first()
+            if not reply_msg or not reply_msg.author_participant:
+                return {'error': f'You can not regenerate message group with uuid {message_group_uuid}'}, 400
+
+            user_id = auth.current_user().get('id')
+            conversation = reply_msg.conversation
+            if (
+                reply_msg.author_participant.entity_name != ChatHistoryRole.user
+                or user_id not in (conversation.author_id, reply_msg.author_participant.entity_meta.get('id'))
+            ):
+                return {'error': f'You can not regenerate message group with uuid {message_group_uuid}'}, 400
+
+            mentioned_user_ids = None
+            newly_mentioned_ids = []
+            if parsed.mentioned_user_ids is not None:
+                if not parsed.updated_items:
+                    return {'error': 'Mention updates require an edited text message'}, 400
+                denied = check_post_access(project_id, conversation, user_id)
+                if denied:
+                    return denied[0], 400
+                mentioned_user_ids, refusal = check_mentions(
+                    project_id, conversation, user_id, parsed.mentioned_user_ids,
+                )
+                if refusal:
+                    return refusal, 400
+                newly_mentioned_ids = newly_mentioned_user_ids(
+                    (reply_msg.meta or {}).get('mentioned_user_ids'), mentioned_user_ids,
+                )
 
             msg_entity_meta = msg_group.author_participant.entity_meta
 
@@ -70,19 +105,21 @@ class PromptLibAPI(api_tools.APIModeHandler):
                 checked = []
                 for update in parsed.updated_items:
                     item = next(
-                        (i for i in reply_msg.message_items if str(i.uuid) == update.get('uuid')),
+                        (i for i in reply_msg.message_items if str(i.uuid) == str(update.uuid)),
                         None,
                     )
                     if item and isinstance(item, TextMessageItem):
                         try:
                             content, verdict = check_chat_input(
-                                update['content'], project_id, auth.current_user().get('id'),
+                                update.content, project_id, auth.current_user().get('id'),
                                 entity=participant_entity(msg_group.author_participant),
                             )
                         except InputGuardrailBlockedError as e:
                             session.rollback()
                             return e.body(), 422
                         checked.append((item, content, verdict))
+                if mentioned_user_ids is not None and not checked:
+                    return {'error': 'Text message item was not found'}, 400
                 for item, content, verdict in checked:
                     item.content = content
                     if verdict:
@@ -93,10 +130,35 @@ class PromptLibAPI(api_tools.APIModeHandler):
                 if checked and guardrail_notice is None and (reply_msg.meta or {}).get('input_guardrail'):
                     # The edit is clean: the old notice no longer describes the stored text
                     reply_msg.meta = {k: v for k, v in reply_msg.meta.items() if k != 'input_guardrail'}
-                session.commit()
+                try:
+                    added_participants = []
+                    if mentioned_user_ids is not None:
+                        added_participants = add_message_mentioned_participants(
+                            session, conversation, project_id, user_id, mentioned_user_ids, commit=False,
+                        )
+                        reply_msg.meta = {**(reply_msg.meta or {}), 'mentioned_user_ids': mentioned_user_ids}
+                    session.commit()
+                except Exception:
+                    session.rollback()
+                    log.exception("Failed to save edited message and mentioned participants")
+                    return {'error': 'Failed to save edited message and mentioned participants'}, 500
                 session.refresh(reply_msg)
+                if mentioned_user_ids is not None:
+                    for participant in added_participants:
+                        try:
+                            notify_user_added_to_conversation(project_id, participant, conversation, user_id)
+                        except Exception:
+                            log.exception("Failed to notify added participant")
+                    notify_message_mentions(project_id, conversation, user_id, reply_msg.uuid, newly_mentioned_ids)
+                    self.module.context.sio.emit(
+                        event=SioEvents.chat_message_sync,
+                        data=serialize(MessageGroupDetail.model_validate(reply_msg)),
+                        room=get_chat_room(conversation.uuid),
+                    )
 
-            raw_predict_payload = {**parsed.model_dump(), **parsed.payload, 'project_id': project_id}
+            raw_predict_payload = {
+                **parsed.model_dump(exclude={'mentioned_user_ids'}), **parsed.payload, 'project_id': project_id,
+            }
             try:
                 predict_payload = SioPredictModel.model_validate(raw_predict_payload)
             except ValidationError as e:
@@ -158,19 +220,6 @@ class PromptLibAPI(api_tools.APIModeHandler):
 
             if not parsed.payload.get('user_input'):
                 regenerate_payload['user_input'] = reply_msg.message_items[-1].content
-            conversation_author_id = reply_msg.conversation.author_id
-
-            if not msg_group and not msg_group.author_participant:
-                return {'error': f'No such message group with id {message_group_uuid}'}, 400
-
-            reply_msg_entity_meta = reply_msg.author_participant.entity_meta
-
-            if not reply_msg.author_participant.entity_name == ChatHistoryRole.user:
-                return {'error': f'You can not regenerate message group with uuid {message_group_uuid}'}, 400
-
-            if auth.current_user().get("id") not in (conversation_author_id, reply_msg_entity_meta.get("id")):
-                return {'error': f'You can not regenerate message group with uuid {message_group_uuid}'}, 400
-
             # Fence late partial/pause callbacks from the superseded execution
             # before mutating the reused response row. OF avoids PostgreSQL
             # attempting to lock eagerly joined nullable relationships.

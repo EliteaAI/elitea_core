@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from typing import Optional, Tuple
 
 from pylon.core.tools import log
@@ -124,6 +125,7 @@ def get_or_create_one(
         session,
         entity_name: ParticipantTypes,
         entity_meta: EntityMetaType,
+        commit: bool = True,
         **kwargs
 ) -> Tuple[Participant, Optional[dict]]:
     flt = make_query_filter_for_entity(entity_name, entity_meta)
@@ -165,7 +167,10 @@ def get_or_create_one(
             meta=serialize(meta)
         )
         session.add(p)
-        session.commit()
+        if commit:
+            session.commit()
+        else:
+            session.flush()
 
     # FIXME remove; this should fix old participants without user_name and user_avatar
     if entity_name == ParticipantTypes.user and not p.meta:
@@ -174,7 +179,10 @@ def get_or_create_one(
             'user_name': entity_details.get('user_name'),
             'user_avatar': entity_details.get('user_avatar'),
         }
-        session.commit()
+        if commit:
+            session.commit()
+        else:
+            session.flush()
 
     return p, entity_details
 
@@ -184,8 +192,10 @@ def add_participant_to_conversation(
         conversation: Conversation,
         session,
         project_id: int,
-        initiator_id: Optional[int] = None
+        initiator_id: Optional[int] = None,
+        commit: bool = True,
 ) -> ParticipantBase:
+    """With commit=False, the caller owns the transaction and post-commit notifications."""
     pinned_skill_version = None
     if participant.entity_name == ParticipantTypes.skill:
         _, skill_target = load_skill_participant_target(
@@ -197,6 +207,7 @@ def add_participant_to_conversation(
         session,
         entity_name=participant.entity_name,
         entity_meta=participant.entity_meta,
+        commit=commit,
     )
     entity_settings = get_participant_settings(
         entity_name=participant_orm.entity_name,
@@ -213,8 +224,13 @@ def add_participant_to_conversation(
             ParticipantMapping.conversation_id == conversation.id,
             ParticipantMapping.participant_id == participant_orm.id
         ).update({'entity_settings': entity_settings})
-        session.commit()
+        if commit:
+            session.commit()
+        else:
+            session.flush()
     except (IntegrityError, PendingRollbackError):
+        if not commit:
+            raise
         session.rollback()
         raise ParticipantAlreadyAddedException(
             f'Participant with id {participant_orm.id} is already added',
@@ -225,7 +241,7 @@ def add_participant_to_conversation(
     participant_model = ParticipantBase.from_orm(participant_orm)
     participant_model.entity_settings = entity_settings
 
-    if participant_orm.entity_name == ParticipantTypes.user:
+    if commit and participant_orm.entity_name == ParticipantTypes.user:
         notify_user_added_to_conversation(
             project_id=project_id,
             participant_model=participant_model,
@@ -234,10 +250,70 @@ def add_participant_to_conversation(
         )
 
     # Fire adoption counter event when a public agent is added to a conversation
-    if participant_orm.entity_name == ParticipantTypes.application:
+    if commit and participant_orm.entity_name == ParticipantTypes.application:
         _fire_adoption_event(participant_orm.entity_meta, project_id)
 
     return participant_model
+
+
+def add_message_mentioned_participants(
+        session, conversation, project_id, initiator_id, mentioned_user_ids, commit=True,
+):
+    added = []
+    present_user_ids = {
+        str((participant.entity_meta or {}).get('id'))
+        for participant in conversation.participants
+        if participant.entity_name == ParticipantTypes.user
+    }
+    for user_id in mentioned_user_ids:
+        if str(user_id) in present_user_ids:
+            continue
+        savepoint = session.begin_nested() if not commit else nullcontext()
+        try:
+            with savepoint:
+                participant = add_participant_to_conversation(
+                    session=session,
+                    participant=ParticipantCreate(
+                        entity_name=ParticipantTypes.user,
+                        entity_meta=ParticipantEntityUser(id=user_id),
+                    ),
+                    conversation=conversation,
+                    project_id=project_id,
+                    initiator_id=initiator_id,
+                    commit=commit,
+                )
+        except ParticipantAlreadyAddedException:
+            continue
+        except IntegrityError as exc:
+            constraint = getattr(getattr(exc.orig, 'diag', None), 'constraint_name', None)
+            if commit or constraint != '_participant_conversation_uc':
+                raise
+            session.expire(conversation, ['participants'])
+            if not any(
+                participant.entity_name == ParticipantTypes.user
+                and str((participant.entity_meta or {}).get('id')) == str(user_id)
+                for participant in conversation.participants
+            ):
+                raise
+            present_user_ids.add(str(user_id))
+            continue
+        present_user_ids.add(str(user_id))
+        added.append(participant)
+    return added
+
+
+def notify_message_mentions(project_id, conversation, initiator_id, message_id, mentioned_user_ids):
+    for user_id in mentioned_user_ids:
+        try:
+            notify_user_mentioned_in_conversation(
+                project_id=project_id,
+                user_id=user_id,
+                conversation=conversation,
+                initiator_id=initiator_id,
+                message_id=str(message_id),
+            )
+        except Exception as ex:
+            log.warning(f'Failed to notify mentioned user {user_id}: {ex}')
 
 
 def _fire_adoption_event(entity_meta, consumer_project_id: int):
