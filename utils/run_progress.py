@@ -19,7 +19,8 @@ MAX_TASKS_READ = 16
 LEASE_TTL_S = 24 * 3600
 HANDOFF_GRACE_S = 10.0
 REARM_AFTER_S = 10.0
-MAX_FIRST_WAIT_S = 5.0
+FIRST_CALL_WAIT_S = 10.0
+PUSH_INTERVAL_S = 2
 LIVE_STATUSES = frozenset({"pending", "running"})
 MAX_WANTED = 10000
 RUN_ID_META_KEY = "platform_run_id"  # twin of utils.run_id.PLATFORM_RUN_ID_META_KEY; kept import-free for tests
@@ -28,8 +29,6 @@ DEFAULTS = {
     "enabled": False,
     "max_armed": 100,
     "max_armed_per_project": 0,
-    "first_call_wait_s": 3,
-    "push_interval_s": 2,
 }
 
 
@@ -222,7 +221,7 @@ def try_arm(redis, event_node, view: RunView) -> bool:
 
 def wait_for_snapshot(redis, run_id: str, timeout_s: float, sleep=time.sleep) -> dict:
     # Yields under gevent; backoff keeps a waiting first call to a handful of Redis reads
-    deadline = time.monotonic() + min(max(float(timeout_s or 0), 0), MAX_FIRST_WAIT_S)
+    deadline = time.monotonic() + max(float(timeout_s or 0), 0)
     delay = 0.1
     while True:
         snapshot = read_snapshot(redis, run_id)
@@ -255,7 +254,7 @@ def stamp_start_task(redis, call_kwargs: dict, leases: Leases, cfg: dict, live_r
         return
     # Without this mark the worker builds nothing: no Redis, no subscription
     meta["progress_enabled"] = True
-    meta["progress_push_interval_s"] = cfg["push_interval_s"]
+    meta["progress_push_interval_s"] = PUSH_INTERVAL_S
     project_id = leases.wanted(str(run_id))
     if project_id is None:
         return

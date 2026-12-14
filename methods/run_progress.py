@@ -84,7 +84,7 @@ class Method:  # pylint: disable=E1101,R0903
             if not rp.try_arm(redis, self.event_node, view):
                 leases.release(view.run_id)
                 return {"error": "progress_unavailable"}, 503
-            snapshot = rp.wait_for_snapshot(redis, run_id, cfg["first_call_wait_s"])
+            snapshot = rp.wait_for_snapshot(redis, run_id, rp.FIRST_CALL_WAIT_S)
         elif view.live and not snapshot.get("tasks") and leases.may_rearm(view.run_id):
             # Recovery only for a live run that never pushed; a long silent tool call is not a missed arm
             rp.try_arm(redis, self.event_node, view)
