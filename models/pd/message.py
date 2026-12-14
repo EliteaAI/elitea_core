@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, model_validator, field_validator, Fi
 
 from .canvas import CanvasItemDetail
 from .participant import ParticipantDetails
+from .participant_settings import EntitySettingsLlm
 from .text import TextMessageItemDetail
 from .attachment import AttachmentMessageItemDetail, AttachmentMessageItemPredict
 from .predict import ToolkitToolCallPayload
@@ -122,6 +123,8 @@ class MessageGroupEditPatch(BaseModel):
     content: Optional[str] = None
     mentioned_user_ids: List[int] = Field(default_factory=list)
     updated_items: Optional[List[dict]] = None
+    attachments_info: Optional[List[AttachmentMessageItemPredict]] = None
+    llm_settings: Optional[EntitySettingsLlm] = None
 
     @model_validator(mode='after')
     def validate_edit_payload(self):

@@ -14,8 +14,33 @@ from ...utils.sio_utils import get_chat_room
 from ...utils.constants import PROMPT_LIB_MODE
 from ...utils.sio_utils import SioEvents
 from ...models.message_items.attachment import AttachmentMessageItem
+from ...rpc.chat_all import process_attachment_message_items
 from ...utils.conversation_access import check_mentions, check_post_access, newly_mentioned_user_ids
 from ...utils.participant_utils import add_participant_to_conversation, notify_user_mentioned_in_conversation
+
+
+def update_message_attachments(session, project_id, message_group, attachments_info, user_id, llm_settings):
+    desired = {item.filepath for item in attachments_info}
+    existing = {
+        item.filepath: item
+        for item in message_group.message_items
+        if isinstance(item, AttachmentMessageItem)
+    }
+    new_attachments = [item for item in attachments_info if item.filepath not in existing]
+    if new_attachments:
+        process_attachment_message_items(
+            session, project_id, message_group, new_attachments, user_id=user_id, llm_settings=llm_settings,
+        )
+        session.flush()
+        stored = {
+            item.filepath for item in message_group.message_items
+            if isinstance(item, AttachmentMessageItem)
+        }
+        if not desired.issubset(stored):
+            raise RuntimeError("Failed to process all attachments")
+    for filepath, item in existing.items():
+        if filepath not in desired:
+            session.delete(item)
 
 
 class PromptLibAPI(api_tools.APIModeHandler):
@@ -171,6 +196,17 @@ class PromptLibAPI(api_tools.APIModeHandler):
 
             if not updated_text:
                 return {"error": "Text message item was not found"}, 400
+
+            if validated.attachments_info is not None:
+                try:
+                    update_message_attachments(
+                        session, project_id, message_group, validated.attachments_info, user_id,
+                        validated.llm_settings.model_dump() if validated.llm_settings else None,
+                    )
+                except RuntimeError as ex:
+                    session.rollback()
+                    log.warning("Failed to update message attachments: %s", ex)
+                    return {"error": "Failed to update message attachments"}, 400
 
             present_user_ids = {
                 str((participant.entity_meta or {}).get('id'))

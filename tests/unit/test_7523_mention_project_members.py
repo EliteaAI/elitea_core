@@ -6,12 +6,15 @@ import ast
 import pathlib
 import re
 import types
+from typing import List, Optional
 
 import pytest
+from pydantic import BaseModel, Field, model_validator
 from fixtures.cut_source import load_cut
 
 PLUGIN_ROOT = pathlib.Path(__file__).resolve().parents[2]
 ACCESS_MODULE = PLUGIN_ROOT / 'utils' / 'conversation_access.py'
+MESSAGE_API = PLUGIN_ROOT / 'api' / 'v2' / 'message.py'
 SIO_UTILS = PLUGIN_ROOT / 'utils' / 'sio_utils.py'
 CHAT_ALL = PLUGIN_ROOT / 'rpc' / 'chat_all.py'
 PROJECT_ID, SENDER, OWNER = 5, 1, 2
@@ -143,6 +146,70 @@ def test_new_mentions_notify_existing_participants_but_not_unchanged_mentions(me
     assert mentions.newly_mentioned('', [BEN], [BEN], [ben]) == []
     assert mentions.newly_mentioned('@Ben Brown', None, [BEN], [ben]) == []
     assert mentions.newly_mentioned('@Ben Brown', [], [BEN], [ben]) == [BEN]
+
+
+def test_message_attachment_edit_adds_and_removes_items():
+    class Attachment:
+        def __init__(self, filepath):
+            self.filepath = filepath
+
+    kept, removed = Attachment('/bucket/kept'), Attachment('/bucket/removed')
+    group = types.SimpleNamespace(message_items=[kept, removed])
+    deleted = []
+    session = types.SimpleNamespace(flush=lambda: None, delete=deleted.append)
+
+    def process(_session, _project_id, group, new, **_kwargs):
+        group.message_items.extend(Attachment(item.filepath) for item in new)
+
+    namespace = load_cut(_top_level(MESSAGE_API, {'update_message_attachments'}), {
+        'AttachmentMessageItem': Attachment,
+        'process_attachment_message_items': process,
+    }, 'message.py')
+    desired = [types.SimpleNamespace(filepath=path) for path in ['/bucket/kept', '/bucket/new']]
+    namespace['update_message_attachments'](session, PROJECT_ID, group, desired, SENDER, None)
+
+    assert deleted == [removed]
+    assert [item.filepath for item in group.message_items] == ['/bucket/kept', '/bucket/removed', '/bucket/new']
+
+
+def test_message_attachment_edit_rejects_partial_processing():
+    class Attachment:
+        def __init__(self, filepath):
+            self.filepath = filepath
+
+    existing = Attachment('/bucket/old')
+    group = types.SimpleNamespace(message_items=[existing])
+    deleted = []
+    session = types.SimpleNamespace(flush=lambda: None, delete=deleted.append)
+    namespace = load_cut(_top_level(MESSAGE_API, {'update_message_attachments'}), {
+        'AttachmentMessageItem': Attachment,
+        'process_attachment_message_items': lambda *_args, **_kwargs: None,
+    }, 'message.py')
+
+    with pytest.raises(RuntimeError, match='Failed to process all attachments'):
+        namespace['update_message_attachments'](
+            session, PROJECT_ID, group, [types.SimpleNamespace(filepath='/bucket/new')], SENDER, None,
+        )
+    assert not deleted
+
+
+def test_message_edit_payload_keeps_attachment_and_model_settings():
+    namespace = load_cut(_top_level(PLUGIN_ROOT / 'models' / 'pd' / 'message.py', {'MessageGroupEditPatch'}), {
+        'BaseModel': BaseModel,
+        'Field': Field,
+        'model_validator': model_validator,
+        'Optional': Optional,
+        'List': List,
+        'AttachmentMessageItemPredict': dict,
+        'EntitySettingsLlm': dict,
+    }, 'message.py')
+    payload = namespace['MessageGroupEditPatch'].model_validate({
+        'content': 'edited',
+        'attachments_info': [{'filepath': '/bucket/new'}],
+        'llm_settings': {'model_name': 'model'},
+    })
+    assert payload.attachments_info == [{'filepath': '/bucket/new'}]
+    assert payload.llm_settings == {'model_name': 'model'}
 
 
 def test_restricted_chat_refuses_a_selected_person_who_left_the_project(mentions):
