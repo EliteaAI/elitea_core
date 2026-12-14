@@ -104,6 +104,7 @@ def env(monkeypatch):
         disable_by_credential=lambda *args: state.switched.append(args)))
     load("utils/stored_login_store.py", fresh=True)
     load("utils/stored_oauth_tokens.py", fresh=True)
+    load("utils/toolkit_meta.py", fresh=True)
     state.prerun = load("utils/schedule_prerun.py", fresh=True)
 
     def save_login(uuid, **extra):
@@ -178,8 +179,9 @@ def test_7401_a_version_save_checks_without_calling_the_token_endpoint(env):
 
 
 @pytest.mark.parametrize("tool", [
-    {"type": "mcp", "name": "Remote", "settings": {"url": "https://mcp.example.com/sse"}},
-    {"type": "mcp_github", "name": "Remote GH", "settings": {"url": "https://api.example.com/mcp"}},
+    # #7986: an MCP is browser-only only when it is set up for OAuth (here a client id) and has no saved login
+    {"type": "mcp", "name": "Remote", "settings": {"url": "https://mcp.example.com/sse", "client_id": "app"}},
+    {"type": "mcp_github", "name": "Remote GH", "settings": {"url": "https://api.example.com/mcp", "scopes": ["repo"]}},
     {"type": "openapi", "name": "API", "settings": {"openapi_configuration": {
         "configuration_uuid": "uuid-a", "oauth_discovery_endpoint": "https://idp.example.com"}}},
 ], ids=["remote-mcp", "mcp-type", "openapi-oauth"])
@@ -361,7 +363,8 @@ def recheck(env, monkeypatch):
 
 
 def test_7401_an_edit_adding_a_browser_only_toolkit_switches_its_webhooks_off(recheck):
-    recheck.expanded = {"tools": [{"type": "mcp", "name": "Remote", "settings": {"url": "https://x.example.com/sse"}}]}
+    recheck.expanded = {"tools": [{"type": "mcp", "name": "Remote",
+                                   "settings": {"url": "https://x.example.com/sse", "client_id": "app"}}]}
 
     recheck.prerun.recheck_version_triggers(34, 7)
 
@@ -420,7 +423,7 @@ def test_7401_a_link_without_a_version_starts_no_recheck(env, monkeypatch):
 # --- #7643: a saved MCP login lets a remote MCP toolkit run unattended ------------------------------------------------
 
 def remote_mcp(uuid="uuid-m", with_login=True):
-    settings = {"url": "https://mcp.example.com/mcp"}
+    settings = {"url": "https://mcp.example.com/mcp", "client_id": "app"}
     if with_login:
         settings["mcp_login_configuration"] = {"configuration_uuid": uuid, "elitea_title": "bot",
                                                "url": "https://mcp.example.com/mcp"}
@@ -457,6 +460,50 @@ def test_7643_mcp_login_reference_without_a_saved_login_needs_a_sign_in(env):
     [row] = env.check()["rows"]
 
     assert (row["status"], row["login"]) == ("sign_in_required", "gone")
+
+
+@pytest.mark.parametrize("settings", [
+    {"url": "https://mcp.example.com/mcp", "headers": {"Authorization": "Bearer {{secret.mcp_token}}"}},
+    {"url": "https://mcp.example.com/mcp"},
+    {"url": "https://mcp.example.com/mcp", "headers": {"X-Api-Key": "k"}, "client_id": None, "scopes": []},
+    # Expansion adds an empty login reference to every MCP toolkit; it is not a login
+    {"url": "https://mcp.example.com/mcp", "headers": {"Authorization": "Bearer t"}, "mcp_login_configuration": None},
+], ids=["fixed-bearer-header", "no-auth", "empty-oauth-fields", "expanded-empty-login"])
+def test_7986_an_mcp_without_oauth_runs_unattended(env, settings):
+    # Fixed headers or no auth need nobody signed in: a direct run of the same toolkit already works
+    env.expanded = {"tools": [{"type": "mcp", "name": "Remote", "settings": settings}]}
+
+    assert statuses(env.check()) == [("Remote", "ok")] and env.refreshes == []
+
+
+@pytest.mark.parametrize("settings", [
+    {"url": "https://mcp.example.com/mcp"},
+    {"url": "https://mcp.example.com/mcp", "headers": {"Authorization": "Bearer t"}},
+], ids=["no-auth-fields", "fixed-header"])
+def test_7986_a_prebuilt_mcp_still_needs_a_saved_login(env, settings):
+    # The admin config or a 401 at run time can make a prebuilt server OAuth; its saved settings cannot tell
+    env.expanded = {"tools": [{"type": "mcp_presales", "name": "Presales", "settings": settings}]}
+
+    [row] = env.check()["rows"]
+
+    assert row["status"] == "unsupported" and row["reason"] == env.prerun.BROWSER_ONLY_TEXT
+
+
+def test_7986_the_platform_prebuilt_mcp_runs_with_the_run_token(env):
+    env.expanded = {"tools": [{"type": "mcp_elitea_chat", "name": "Chat",
+                               "settings": {"url": "https://h/app/{project_id}/mcp/elitea_core/chat"}}]}
+
+    assert statuses(env.check()) == [("Chat", "ok")]
+
+
+def test_7986_an_oauth_mcp_with_a_header_still_needs_a_saved_login(env):
+    # The decision is the OAuth setup, not whether some header is present
+    env.expanded = {"tools": [{"type": "mcp", "name": "Remote", "settings": {
+        "url": "https://mcp.example.com/mcp", "headers": {"X-Tenant": "t"}, "client_id": "app"}}]}
+
+    [row] = env.check()["rows"]
+
+    assert row["status"] == "unsupported" and row["reason"] == env.prerun.BROWSER_ONLY_TEXT
 
 
 def test_7643_an_expired_mcp_login_is_lost(env):

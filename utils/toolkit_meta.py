@@ -1,5 +1,7 @@
 """Helpers for toolkit ``meta``."""
 
+import re
+
 
 def drop_index_schedules(meta):
     """Return ``meta`` without ``indexes_meta``, for a toolkit entering another project.
@@ -60,3 +62,32 @@ def with_local_mcp(meta, local_mcp: bool) -> dict:
         if decided.get('mcp') is True:
             decided.pop('mcp')
     return decided
+
+MCP_LOGIN_KEY = 'mcp_login_configuration'
+# Saved MCP toolkit settings that mean the server is signed into with OAuth (the toolkit schema's OAuth fields)
+_MCP_OAUTH_FIELDS = ('client_id', 'client_secret', 'scopes')
+
+
+def mcp_needs_sign_in(settings) -> bool:
+    """Whether a remote MCP toolkit is set up for OAuth; fixed headers or no auth run unattended (#7986)."""
+    settings = settings if isinstance(settings, dict) else {}
+    # Expansion fills an empty login reference (None) into every MCP toolkit, so the value decides, not the key
+    return any(settings.get(field) for field in (*_MCP_OAUTH_FIELDS, MCP_LOGIN_KEY))
+
+
+# Same shape as internal_tools._INTERNAL_MCP_ENDPOINT_RE; kept here so this module stays import-free
+_INTERNAL_MCP_URL_RE = re.compile(r'/app/(?:\{project_id\}|\d+)/mcp/(?P<suffix>[^?#]+)')
+
+
+def mcp_runs_unattended(toolkit_type, settings) -> bool:
+    """Whether an MCP toolkit can run with nobody signed in, before any saved login is considered (#7986)."""
+    if is_internal_mcp(settings):
+        return True
+    # A prebuilt server can get OAuth from the admin config or a 401 at run time, so only a plain MCP is judged here
+    return (toolkit_type or '') == 'mcp' and not mcp_needs_sign_in(settings)
+
+
+def is_internal_mcp(settings) -> bool:
+    """The platform's own MCP server, which gets its token from the platform at dispatch."""
+    url = (settings or {}).get('url') if isinstance(settings, dict) else None
+    return bool(_INTERNAL_MCP_URL_RE.search(str(url or '')))

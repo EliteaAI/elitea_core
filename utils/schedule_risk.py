@@ -15,7 +15,7 @@ from ..models.pd.mcp_oauth import VAULT_SECRET_PATTERN
 from .application_tools import ConfigurationExpandError, expand_toolkit_settings
 from .pipeline_utils import validate_yaml_from_str
 from .stored_oauth_tokens import LOGIN_RESOLVERS, MCP_LOGIN_KEY, STATIC_LOGIN_RESOLVERS, mcp_login_fits_tool
-from .toolkit_meta import is_local_mcp
+from .toolkit_meta import is_local_mcp, mcp_runs_unattended
 
 CREDENTIAL_ERRORS = {'private_credential_not_found', 'credential_not_found', 'credential_type_mismatch'}
 HUMAN_NODE_TYPES = {'hitl', 'printer'}
@@ -91,6 +91,9 @@ def _uses_personal_token(tool, expanded: dict) -> bool:
     # A saved login lets the run sign in without a browser (inject_stored_logins), so only a delegated
     # credential without one needs the owner. The referenced credential is authoritative.
     if tool.type == 'mcp' or (tool.meta or {}).get('mcp') or tool.type.startswith('mcp_'):
+        # The platform's own MCP, or a plain MCP without OAuth, needs nobody; others need a saved login (#7986)
+        if mcp_runs_unattended(tool.type, tool.settings):
+            return False
         # A saved MCP login (#7643) runs as its bot account, so no person needs to be signed in
         login = expanded.get(MCP_LOGIN_KEY) or {}
         usable = (MCP_LOGIN_KEY in (tool.settings or {}) and login.get('saved_login') is True
