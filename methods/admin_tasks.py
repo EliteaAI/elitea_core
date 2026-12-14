@@ -920,6 +920,44 @@ class Method:  # pylint: disable=E1101,R0903,W0201
         return {"started": True, "retention_days": days, "projects": len(project_ids)}
 
     @web.method()
+    def discovery_check_fill(self, *args, **kwargs):
+        """Admin task: check the names and descriptions of agents, pipelines, toolkits and skills for capability
+        discovery, so results exist before discovery is turned on (R-2.1.0, #6746). Dry run by default.
+
+        Checks one project at a time and runs until the last one is done; run again, it continues with what is still
+        unchecked. The public project and projects that turned discovery off themselves are skipped, and a project
+        another check is working on is left to it. A dry run only reports how many entities each project would send
+        to its model.
+
+        Param format (optional):
+            "project_id=<all|N>[;dry_run=false]"
+        """
+        # Imported here: the module needs the running plugin
+        from ..utils.admin_task_params import dry_run_flag  # pylint: disable=C0415
+        from ..utils.discovery_check_fill import run_admin_fill  # pylint: disable=C0415
+
+        param = kwargs.get("param")
+        try:
+            project_ids = _target_project_ids(self.context.rpc_manager, param)
+        except Exception:  # pylint: disable=W0703
+            log.exception("discovery_check_fill: failed to list projects")
+            return {"error": "failed to list projects"}
+        dry_run = dry_run_flag(param)
+        projects_by_status, to_judge = {}, 0
+        for project_id in project_ids:
+            try:
+                report = run_admin_fill(self, project_id, dry_run)
+            except Exception:  # pylint: disable=W0703
+                log.exception("discovery_check_fill: project %s failed", project_id)
+                report = {"status": "failed"}
+            projects_by_status.setdefault(report["status"], []).append(project_id)
+            to_judge += report.get("to_judge", 0)
+            log.info("discovery_check_fill: project %s: %s", project_id, report)
+        result = {"dry_run": dry_run, "projects": projects_by_status, "to_judge": to_judge}
+        log.info("discovery_check_fill: %s", result)
+        return result
+
+    @web.method()
     def index_api_run_retention(self, *args, **kwargs):
         """Admin task: index the REST and MCP runs by age for the retention sweep (R-2.0.9, #7812). Idempotent.
 

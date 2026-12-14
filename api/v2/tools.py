@@ -7,6 +7,7 @@ from tools import api_tools, config as c, db, auth, serialize, store_secrets, re
 from pylon.core.tools import log
 
 from ...models.all import EliteATool
+from ...models.enums.events import ApplicationEvents
 from ...models.pd.tool import ToolDetails, ToolCreateModel
 from ...utils.toolkits_utils import get_mcp_schemas, takes_mcp_flag
 from ...utils.constants import PROMPT_LIB_MODE
@@ -215,6 +216,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
                 )
                 session.add(application_tool)
                 session.commit()
+                toolkit_id = application_tool.id
                 if tool_data.meta.get('shared'):
                     from ...utils.web_search import invalidate_web_search_cache
                     invalidate_web_search_cache()
@@ -223,9 +225,14 @@ class PromptLibAPI(api_tools.APIModeHandler):
                 result.set_online(project_id)
                 result.set_agent_type(project_id)
                 result.set_agent_meta_and_fields(project_id)
-                return serialize(result), 201
+                created = serialize(result)
         except Exception as e:
             return {"ok": False, "error": str(e)}, 400
+        # Outside the handler above: a notification that fails must not answer a saved toolkit with an error
+        self.module.context.event_manager.fire_event(
+            ApplicationEvents.toolkit_created.value, {'id': toolkit_id, 'owner_id': project_id},
+        )
+        return created, 201
 
 
 class API(api_tools.APIBase):

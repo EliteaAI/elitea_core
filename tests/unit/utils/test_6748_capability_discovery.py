@@ -166,6 +166,7 @@ def world():
         authors={AUTHOR_ID: {'id': AUTHOR_ID, 'name': 'Anna K.'}}, author_calls=[], authors_error=None,
         personal_project=None, personal_project_error=None, personal_project_lookups=[], shared_lookup=False,
         embedding_model=None, mcp_exposed=True, prebuilt_mcp={},
+        checks={'rows': {}, 'filled': False}, checks_error=None, public_project_id=None, used_skills=set(),
     )
     state.versions = lambda: {v.id: v for app in state.applications for v in app.versions} | {
         v.id: v for v in getattr(state, 'loose_versions', [])}
@@ -230,7 +231,7 @@ def cap(isolated_sys_modules, world, monkeypatch):
                            'one_folder_lookup_per_turn': lambda: shared_folder_lookup(world)},
         'create_utils': {'create_application': None, 'create_version': None},
         'llm_judge': {'run_llm_judge': None},
-        'utils': {'get_public_project_id': None},
+        'utils': {'get_public_project_id': None, 'get_public_project_id_or_none': lambda: world.public_project_id},
         'category_utils': {'apply_category_to_tag_dicts': None, 'is_valid_category': None},
         'application_utils': {'build_skill_mappings_list': None},
         'skill_export_import': {'build_skill_fork_payload': None},
@@ -275,6 +276,16 @@ def cap(isolated_sys_modules, world, monkeypatch):
           and (config['settings'] or {}).get('url') is None
           and world.prebuilt_mcp.get(config['type'], '').startswith('http://platform/app/'))
     _load('utils/capability_vectors.py', f'{PACKAGE}.utils.capability_vectors')
+    _stub(f'{PACKAGE}.models.entity_discovery_check', EntityDiscoveryCheck=object, EntityDiscoveryFill=object)
+    checks = _load('utils/discovery_checks.py', f'{PACKAGE}.utils.discovery_checks')
+
+    def read_project_checks(project_id):
+        if world.checks_error:
+            raise world.checks_error
+        return world.checks
+
+    monkeypatch.setattr(checks, 'read_project_checks', read_project_checks)
+    monkeypatch.setattr(checks, 'read_used_skill_names', lambda project_id, conversation_id: world.used_skills)
     module = _load('utils/project_capabilities.py', f'{PACKAGE}.utils.project_capabilities')
 
     monkeypatch.setattr(module, 'load_only', lambda *a: None)

@@ -18,6 +18,7 @@ from ...models.pd.application import (
 )
 
 from ...models.all import ApplicationVersion
+from ...models.enums.events import ApplicationEvents
 from ...utils.create_utils import create_application
 from ...utils.conversation_starters_utils import (
     ConversationStartersLimitError,
@@ -320,6 +321,9 @@ class PromptLibAPI(api_tools.APIModeHandler):
         with db.get_session(project_id) as session:
             application = create_application(application_data, session, project_id)
             session.commit()
+            self.module.context.event_manager.fire_event(
+                ApplicationEvents.application_created.value, {'id': application.id, 'owner_id': project_id},
+            )
 
             # Explicitly load relationships for the first version since they are now lazy
             first_version = session.query(ApplicationVersion).filter(

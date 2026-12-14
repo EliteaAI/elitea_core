@@ -46,6 +46,7 @@ from ..utils.conversation_access import check_mentions, check_post_access
 from ..utils.application_utils import build_skill_mappings_list
 from ..utils.skill_utils import validate_agent_skills, SkillInvocationLimitError, SkillVersionDeletedError
 from ..utils.capability_vector_fill import rank_by_embeddings_when_discovering
+from ..utils.discovery_check_fill import check_descriptions_when_discovering
 from ..utils.project_capabilities import (
     add_project_capabilities, one_folder_lookup_when_discovering, pop_project_capabilities,
 )
@@ -1007,6 +1008,7 @@ def _resolve_application_llm_settings(
 
 
 @one_folder_lookup_when_discovering
+@check_descriptions_when_discovering
 @rank_by_embeddings_when_discovering
 def generate_payload(session, msg_group: ConversationMessageGroup, predict_payload: SioPredictModel,
                      strict_skill_mentions: bool = False, run_user_id=None) -> dict:

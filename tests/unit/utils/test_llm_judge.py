@@ -147,6 +147,7 @@ def test_predict_exception_captured(judge_env):
     out = mod.run_llm_judge(1, {}, 's', '{}', 10)
     assert out['status'] == 'predict_exception' and out['raw'] is None
     assert 'boom' in out['error']
+    assert out['error_type'] == 'RuntimeError'
 
 
 def test_predict_error_envelope(judge_env):
