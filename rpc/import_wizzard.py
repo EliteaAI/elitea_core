@@ -145,9 +145,12 @@ def _create_minimal_toolkit(project_id: int, author_id: int, toolkit_type: str, 
 
     with db.get_session(project_id) as session:
         # Create minimal settings with selected_tools
-        minimal_settings = settings or {}
+        minimal_settings = dict(settings or {})
         if selected_tools:
             minimal_settings['selected_tools'] = selected_tools
+
+        from ..utils.application_tools import wrap_provider_hub_secret_fields  # pylint: disable=C0415
+        wrap_provider_hub_secret_fields(toolkit_type, minimal_settings, project_id, blank_on_error=True)
 
         # Merge provided meta (e.g., mcp flag) with import metadata
         toolkit_meta = {key: value for key, value in (meta or {}).items() if key != 'indexes_meta'}   # C9-SEC-72

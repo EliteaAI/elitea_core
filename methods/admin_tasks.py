@@ -2429,6 +2429,129 @@ class Method:  # pylint: disable=E1101,R0903,W0201
         return {"migrated": total_migrated, "dry_run": dry_run}
 
     @web.method()
+    def migrate_toolkit_secrets(self, *args, **kwargs):
+        """Admin task: move cleartext secrets in toolkit settings to Vault (#7779).
+
+        Scans `elitea_tools` and the legacy `alita_tools` of every project. Fields to vault come from the toolkit
+        schema (`secret: true`) plus the MCP extras in utils/toolkit_secrets.py. Raw values are stored in Vault and
+        replaced by `{{secret.*}}` references. Anything that looks like a credential but is not a known secret field
+        (e.g. `headers.Authorization`, a URL with a password) is listed in `manual_review` and left untouched.
+
+        Idempotent and resumable: references are skipped, each project is committed on its own, so an interrupted
+        run is simply started again. A row edited while the task ran is not overwritten: it is listed in
+        `skipped_changed` and picked up by the next run. The result and the logs hold project / table / id / type / field only, never
+        a value; the `migrated` list is what owners need to rotate.
+
+        Param format:
+            "project_id=<all|N>[;dry_run]"   (`projects=` is accepted too)
+
+        Always run with dry_run first.
+        """
+        from sqlalchemy import text  # pylint: disable=C0415
+        from tools import SecretString, VaultClient  # pylint: disable=C0415
+        from ..utils.application_tools import find_toolkit_schema_by_type_everywhere  # pylint: disable=C0415
+        from ..utils.toolkit_secrets import migrate_settings, secret_fields_for  # pylint: disable=C0415
+        import json  # pylint: disable=C0415
+
+        param = kwargs.get("param", "") or ""
+        dry_run, project_id_filter, project_id_found = False, None, False
+        for seg in [s.strip() for s in param.split(";")]:
+            key, _, value = seg.partition("=")
+            if key.strip().lower() in ("project_id", "projects"):   # the Admin UI hint sends `projects=`
+                project_id_found = True
+                value = value.strip()
+                if value.lower() != "all":
+                    try:
+                        project_id_filter = int(value)
+                    except ValueError:
+                        return {"error": f"invalid project_id: '{value}'"}
+            elif seg.lower() == "dry_run":
+                dry_run = True
+        if not project_id_found:
+            return {"error": "project_id= is required. Format: project_id=<all|N>[;dry_run]"}
+
+        try:
+            projects = [{"id": project_id_filter}] if project_id_filter is not None \
+                else self.context.rpc_manager.call.project_list() or []
+        except Exception:  # pylint: disable=W0703
+            log.exception("migrate_toolkit_secrets: failed to list projects")
+            return {"error": "failed to list projects"}
+
+        migrated, manual_review, skipped, failed_projects = [], [], [], []
+        for project in projects:
+            project_id = project["id"]
+            schema = f"p_{int(project_id)}"
+            project_migrated, project_review, project_skipped, updates = [], [], [], []
+            vault_client = None
+            fields_by_type = {}
+
+            def store(value):
+                nonlocal vault_client
+                if vault_client is None:
+                    vault_client = VaultClient(project=project_id)
+                secret = SecretString(value)
+                secret.vault_client = vault_client
+                return secret.store_secret()
+
+            try:
+                with db.with_project_schema_session(project_id) as session:
+                    for table in ("elitea_tools", "alita_tools"):
+                        exists = session.execute(
+                            text("SELECT 1 FROM information_schema.tables WHERE table_schema = :s AND table_name = :t"),
+                            {"s": schema, "t": table},
+                        ).first()
+                        if not exists:
+                            continue
+                        rows = session.execute(text(f"SELECT id, type, settings, name, author_id FROM {schema}.{table}")).all()
+                        for row_id, type_, settings, name, author_id in rows:
+                            if not isinstance(settings, dict):
+                                project_review.append({"project_id": project_id, "table": table, "id": row_id,
+                                                       "type": type_, "name": name, "author_id": author_id,
+                                                       "field": "<settings>"})
+                                continue
+                            if type_ not in fields_by_type:
+                                try:
+                                    tk, _ = find_toolkit_schema_by_type_everywhere(type_, project_id, None)
+                                except Exception:  # pylint: disable=W0703
+                                    tk = None
+                                fields_by_type[type_] = secret_fields_for(type_, tk)
+                            result = migrate_settings(type_, settings, fields_by_type[type_], store, dry_run=dry_run)
+                            where = {"project_id": project_id, "table": table, "id": row_id, "type": type_,
+                                     "name": name, "author_id": author_id}   # who to ask; never a value
+                            project_migrated += [{**where, "field": f} for f in result["migrated"]]
+                            project_review += [{**where, "field": f} for f in result["review"]]
+                            if result["migrated"] and not dry_run:
+                                updates.append((table, row_id, settings, result["settings"], where, result["migrated"]))
+                    for table, row_id, old_settings, new_settings, where, fields in updates:
+                        # Only if the row is still what the scan read: a toolkit edited meanwhile keeps its edit
+                        changed = session.execute(
+                            text(f"UPDATE {schema}.{table} SET settings = CAST(:new AS jsonb) "
+                                 f"WHERE id = :id AND settings = CAST(:old AS jsonb)"),
+                            {"new": json.dumps(new_settings), "old": json.dumps(old_settings), "id": row_id},
+                        ).rowcount
+                        if changed == 0:
+                            project_migrated = [m for m in project_migrated
+                                                if not (m["table"] == table and m["id"] == row_id)]
+                            project_skipped += [{**where, "field": f} for f in fields]
+                    if updates:
+                        session.commit()
+            except Exception:  # pylint: disable=W0703
+                log.exception("migrate_toolkit_secrets: project %s failed, rolled back", project_id)
+                failed_projects.append(project_id)
+                continue
+            migrated += project_migrated
+            manual_review += project_review
+            skipped += project_skipped
+
+        log.info(
+            "%smigrate_toolkit_secrets: %s field(s) %s, %s for manual review, %s failed project(s)",
+            "[DRY RUN] " if dry_run else "", len(migrated), "to migrate" if dry_run else "migrated",
+            len(manual_review), len(failed_projects),
+        )
+        return {"dry_run": dry_run, "migrated": migrated, "manual_review": manual_review,
+                "skipped_changed": skipped, "failed_projects": failed_projects}
+
+    @web.method()
     def chat_cleanup_dup_msgs(self, *args, **kwargs):
         """Admin task: remove duplicate message groups from a single conversation.
 

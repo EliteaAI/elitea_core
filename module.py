@@ -479,6 +479,9 @@ class Module(module.ModuleModel):
                 "migrate_mcp_client_secrets", self.migrate_mcp_client_secrets
             )
             this.for_module("admin").module.register_admin_task(
+                "migrate_toolkit_secrets", self.migrate_toolkit_secrets, group="R-2.1.0"
+            )
+            this.for_module("admin").module.register_admin_task(
                 "migrate_conversation_source_to_elitea", self.migrate_conversation_source_to_elitea
             )
             this.for_module("admin").module.register_admin_task(
@@ -1601,6 +1604,9 @@ class Module(module.ModuleModel):
             )
             this.for_module("admin").module.unregister_admin_task(
                 "migrate_mcp_client_secrets", self.migrate_mcp_client_secrets
+            )
+            this.for_module("admin").module.unregister_admin_task(
+                "migrate_toolkit_secrets", self.migrate_toolkit_secrets
             )
             this.for_module("admin").module.unregister_admin_task(
                 "migrate_conversation_source_to_elitea", self.migrate_conversation_source_to_elitea

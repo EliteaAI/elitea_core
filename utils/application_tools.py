@@ -198,6 +198,8 @@ def _expand_toolkit_reference_value(toolkit_reference, project_id: int, user_id:
 
 
 def expand_toolkit_settings(type_: str, settings: dict, project_id: int, user_id: int):
+    from .toolkit_secrets import secret_fields_for  # pylint: disable=C0415
+
     tk , _ = find_toolkit_schema_by_type_everywhere(type_, project_id, user_id)
     if tk is None:
         raise ValidatorNotSupportedError(f"Toolkit schema not found for type: {type_}")
@@ -296,6 +298,12 @@ def expand_toolkit_settings(type_: str, settings: dict, project_id: int, user_id
                 'msg': str(ex)
             })
 
+    # Fields stored vaulted by the save path but not marked `secret: true` by the schema (MCP `client_secret`,
+    # `api_key`) are read by the same rule (utils/toolkit_secrets.py)
+    for fieldname in secret_fields_for(type_, tk):
+        if fieldname not in provider_hub_secret_fieldnames:
+            provider_hub_secret_fieldnames.append(fieldname)
+
     # Resolve vault refs for provider-hub secret fields (read direction only).
     # {{secret.xxx}} refs stored in DB are un-vaulted here so the SDK receives
     # plain-text values. Plain-text values (not yet migrated) are left as-is.
@@ -347,7 +355,7 @@ def expand_toolkit_settings(type_: str, settings: dict, project_id: int, user_id
     return settings
 
 
-def wrap_provider_hub_secret_fields(type_: str, settings: dict, project_id: int) -> None:
+def wrap_provider_hub_secret_fields(type_: str, settings: dict, project_id: int, blank_on_error: bool = False) -> None:
     """At save time: store Provider Hub 'secret':true field values in Vault.
 
     Mutates settings dict in-place, replacing plain-text values with
@@ -356,54 +364,45 @@ def wrap_provider_hub_secret_fields(type_: str, settings: dict, project_id: int)
     is called later.
 
     Idempotent: skips fields whose value is already a {{secret.xxx}} vault ref.
+
+    A vault error propagates, so a failed save never keeps the raw value. With `blank_on_error` (the import fallback,
+    which creates a placeholder to be configured later) the raw secret fields are emptied instead.
     """
     from tools import SecretString, VaultClient  # pylint: disable=C0415
-
-    # MCP toolkit types use a dynamic schema (only 'selected_tools' property) that
-    # does not declare OAuth credential fields with 'secret: true'. We track this
-    # so we can add client_secret to the wrap list even when the schema is absent.
-    is_mcp_type = (type_ == 'mcp' or type_.startswith('mcp_'))
+    from .toolkit_secrets import migrate_settings, secret_fields_for  # pylint: disable=C0415
 
     try:
         tk, _ = find_toolkit_schema_by_type_everywhere(type_, project_id, None)
     except Exception:
         tk = None
-        if not is_mcp_type:
-            return
 
-    if tk is None and not is_mcp_type:
-        return
-
-    secret_fieldnames = []
-    if tk is not None:
-        secret_fieldnames = [
-            k for k, v in tk.get('properties', {}).items()
-            if v.get('secret') is True
-        ]
-
-    # For MCP toolkit types also wrap OAuth credential fields that are not
-    # declared in the dynamic schema (schema only contains 'selected_tools').
-    if is_mcp_type:
-        for field in ('client_secret',):
-            if field not in secret_fieldnames:
-                secret_fieldnames.append(field)
-
+    # Schema `secret: true` fields plus the extras the dynamic MCP schema does not declare (utils/toolkit_secrets.py)
+    secret_fieldnames = secret_fields_for(type_, tk)
     if not secret_fieldnames:
         return
 
     vault_client = None
-    for fieldname in secret_fieldnames:
-        current_val = settings.get(fieldname)
-        if (
-            current_val
-            and isinstance(current_val, str)
-            and not SecretString._secret_pattern.match(current_val)
-        ):
-            if vault_client is None:
-                vault_client = VaultClient(project=project_id)
-            s = SecretString(current_val)
-            s.vault_client = vault_client
-            settings[fieldname] = s.store_secret()
+
+    def store(value):
+        nonlocal vault_client
+        if vault_client is None:
+            vault_client = VaultClient(project=project_id)
+        s = SecretString(value)
+        s.vault_client = vault_client
+        return s.store_secret()
+
+    try:
+        result = migrate_settings(type_, settings, secret_fieldnames, store)
+    except Exception:  # pylint: disable=W0703
+        if not blank_on_error:
+            raise
+        log.warning("wrap_provider_hub_secret_fields: vault write failed for type %s, secret fields blanked", type_)
+        for fieldname in secret_fieldnames:
+            if isinstance(settings.get(fieldname), str) and settings[fieldname]:
+                settings[fieldname] = ''
+        return
+    for fieldname in result['migrated']:
+        settings[fieldname] = result['settings'][fieldname]
 
 
 def _extract_pgvector_schema(toolkit_detail):
