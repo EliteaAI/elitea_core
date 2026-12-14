@@ -9,10 +9,21 @@ class PromptLibAPI(api_tools.APIModeHandler):  # pylint: disable=R0903
         description="Current step of a running agent or pipeline run, keyed by the run_id returned with task_id. "
                     "The first call starts progress for the run and may wait a few seconds; later calls are cheap. "
                     "No tool arguments or outputs are returned.",
+        mcp_description="""
+        USE to see what a running agent or pipeline is doing now: the active tool / LLM / pipeline node, the tool call
+        number, and the phase (running, waiting_input, finished, failed).
+
+        CRITICAL: `run_id` is the string `run_id` returned next to `task_id` by an async predict or a webhook,
+        NOT the task_id. The first call for a run may wait up to 10 s; later calls return at once.
+        Unknown run, another project's run, or a run of another user (unless you are a project admin) -> 404.
+
+        Example: { 'run_id': '4e8bf494-57fe-4e97-9bfe-640448ef7a4d' }
+        """,
         parameters=[
             {"name": "project_id", "in": "path", "required": True, "schema": {"type": "integer"}},
             {"name": "run_id", "in": "path", "required": True, "schema": {"type": "string"}},
         ],
+        mcp_tool=True,
         tags=["elitea_core/applications"],
     )
     @auth.decorators.check_api({
