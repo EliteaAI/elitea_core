@@ -752,7 +752,7 @@
     },
     "run_progress_enabled": {
       "type": "boolean",
-      "title": "Run Progress API (beta)",
+      "title": "Run Progress API",
       "description": "Lets API, webhook and schedule callers ask what a running agent or pipeline is doing now (GET run_progress/<run_id>). Off by default. Runs nobody asks about cost nothing; tool arguments and outputs are never returned.",
       "path": "run_progress.enabled",
       "section": "runtime",
@@ -769,6 +769,7 @@
       "default": 100,
       "minimum": 1,
       "maximum": 10000,
+      "visible_when": { "field": "run_progress_enabled", "value": true },
       "requires_restart": false,
       "value_schema": {"type": "integer", "minimum": 1, "maximum": 10000}
     },
@@ -781,6 +782,7 @@
       "default": 0,
       "minimum": 0,
       "maximum": 10000,
+      "visible_when": { "field": "run_progress_enabled", "value": true },
       "requires_restart": false,
       "value_schema": {"type": "integer", "minimum": 0, "maximum": 10000}
     },
@@ -793,6 +795,7 @@
       "default": 3,
       "minimum": 0,
       "maximum": 5,
+      "visible_when": { "field": "run_progress_enabled", "value": true },
       "requires_restart": false,
       "value_schema": {"type": "integer", "minimum": 0, "maximum": 5}
     },
@@ -805,6 +808,7 @@
       "default": 2,
       "minimum": 1,
       "maximum": 60,
+      "visible_when": { "field": "run_progress_enabled", "value": true },
       "requires_restart": false,
       "value_schema": {"type": "integer", "minimum": 1, "maximum": 60}
     },
