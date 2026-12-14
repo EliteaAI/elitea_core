@@ -45,6 +45,10 @@ class FakeSession:
         return self._version if version_id == VERSION_ID else None
 
 
+# An MCP set up for OAuth (#7986): only such a toolkit needs a sign-in when it has no saved login
+OAUTH_MCP = {'url': 'https://mcp', 'client_id': 'app'}
+
+
 def _tool(type_='jira', name='Jira', settings=None, meta=None):
     return types.SimpleNamespace(type=type_, name=name, settings=settings or {}, meta=meta or {})
 
@@ -174,7 +178,7 @@ class TestEL7011R1HumanSteps:
     def test_el7011_r1_3_expansion_error_of_one_toolkit_keeps_the_other_warnings(self, scan):
         scan.version = _version(
             meta={'internal_tools': ['ask_user']},
-            tools=[_tool('jira', 'Jira'), _tool('git', 'Git'), _tool('mcp', 'Remote')],
+            tools=[_tool('jira', 'Jira'), _tool('git', 'Git'), _tool('mcp', 'Remote', settings=OAUTH_MCP)],
         )
         scan.expand_errors = {'jira': [{'loc': ('x',), 'msg': 'boom'}], 'git': [_error('a', 'credential_not_found')]}
         warnings = scan.run()
@@ -275,8 +279,8 @@ class TestEL7011R2Credentials:
 
 class TestEL7011R2PersonalToken:
     @pytest.mark.parametrize('tool', [
-        _tool('mcp', 'Remote'),
-        _tool('mcp_github', 'Hub', meta={'mcp': True}),
+        _tool('mcp', 'Remote', settings=OAUTH_MCP),
+        _tool('mcp_github', 'Hub', settings={'url': 'https://mcp', 'scopes': ['repo']}, meta={'mcp': True}),
         _tool('openapi', 'Api', settings={'oauth_discovery_endpoint': 'https://idp'}),
     ])
     def test_el7011_cr_mcp_and_inline_openapi_endpoint_block_the_save(self, scan, tool):
@@ -312,6 +316,22 @@ class TestEL7011R2PersonalToken:
         scan.expanded['mcp'] = {'url': 'https://mcp', 'mcp_login_configuration': {
             'url': 'https://mcp', 'token_endpoint': 'https://auth/token', 'saved_login': True}}
         assert scan.run() == []
+
+    @pytest.mark.parametrize('settings', [
+        {'url': 'https://mcp', 'headers': {'Authorization': 'Bearer {{secret.mcp_token}}'}},
+        {'url': 'https://mcp'},
+        {'url': 'http://pylon_main:8080/app/12/mcp/elitea_core'},
+    ], ids=['fixed-bearer-header', 'no-auth', 'internal-elitea-mcp'])
+    def test_7986_mcp_without_oauth_does_not_block(self, scan, settings):
+        # Fixed headers, no auth or the platform's own MCP run unattended; a direct run of them already works
+        scan.version = _version(tools=[_tool('mcp', 'Remote', settings=settings)])
+        scan.expanded['mcp'] = dict(settings)
+        assert scan.run() == []
+
+    def test_7986_oauth_mcp_without_a_saved_login_still_blocks(self, scan):
+        scan.version = _version(tools=[_tool('mcp', 'Remote', settings=OAUTH_MCP)])
+        scan.expanded['mcp'] = dict(OAUTH_MCP)
+        assert _codes(scan.run()) == ['personal_signin_required']
 
     def test_7643_mcp_login_reference_without_token_still_blocks(self, scan):
         scan.version = _version(tools=[_tool('mcp', 'Remote', settings={'mcp_login_configuration': {'elitea_title': 'bot'}})])
@@ -462,7 +482,8 @@ class TestEL7011CrRiskReviewSplit:
     """Owner CR 2026-10-21: what blocks a save, what needs a confirmation, what is only a notice."""
 
     def test_el7011_cr_blocking_findings_carry_the_fix_link_of_the_entity(self, scan):
-        scan.version = _version('pipeline', instructions=PIPELINE, tools=[_tool('git', 'Git'), _tool('mcp', 'Remote')])
+        scan.version = _version('pipeline', instructions=PIPELINE,
+                                tools=[_tool('git', 'Git'), _tool('mcp', 'Remote', settings=OAUTH_MCP)])
         scan.expand_errors = {'git': [_error('a', 'credential_not_found')]}
         review = scan.review()
         assert _codes(review['blocking']) == [
