@@ -4,6 +4,7 @@
 """
 import ast
 import pathlib
+import re
 import types
 
 import pytest
@@ -53,6 +54,7 @@ def mentions():
             'MENTION_REFUSED', 'check_mentions', 'format_refused_mention_names', 'newly_mentioned_user_ids',
         }),
         {
+            're': re,
             'rpc_tools': types.SimpleNamespace(RpcMixin=lambda: types.SimpleNamespace(rpc=rpc)),
             'auth': types.SimpleNamespace(list_users=list_users),
             'log': types.SimpleNamespace(warning=lambda *a, **k: None),
