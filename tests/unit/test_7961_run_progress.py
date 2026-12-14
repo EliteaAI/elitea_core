@@ -126,7 +126,7 @@ def test_start_task_of_a_wanted_run_starts_armed():
     leases.want("R", 3)
     call = {"meta": {"platform_run_id": "R"}, "kwargs": {}}
     rp.stamp_start_task(redis, call, leases, _cfg(), live_runs=set)
-    assert call["meta"]["progress_armed"] is True and call["meta"]["progress_push_interval_s"] == 2
+    assert call["meta"]["progress_armed"] is True and call["meta"]["progress_push_interval_s"] == rp.PUSH_INTERVAL_S == 2
     assert redis.get(rp.ARMED_KEY.format("R")) == "3" and leases.holds("R")
 
 
@@ -246,7 +246,7 @@ def test_first_wait_is_bounded_and_backs_off(monkeypatch):
     def sleep(seconds):
         sleeps.append(seconds)
         clock[0] += seconds
-    rp.wait_for_snapshot(FakeRedis(), "R", 30, sleep=sleep)
-    # A 30 s request is clamped to MAX_FIRST_WAIT_S, with 100 ms -> 1 s backoff
-    assert abs(sum(sleeps) - rp.MAX_FIRST_WAIT_S) < 1e-6
-    assert sleeps[:3] == [0.1, 0.2, 0.4] and max(sleeps) <= 1.0 and len(sleeps) <= 9
+    rp.wait_for_snapshot(FakeRedis(), "R", rp.FIRST_CALL_WAIT_S, sleep=sleep)
+    # The wait is a ceiling: it ends at FIRST_CALL_WAIT_S, with 100 ms -> 1 s backoff
+    assert rp.FIRST_CALL_WAIT_S == 10.0 and abs(sum(sleeps) - rp.FIRST_CALL_WAIT_S) < 1e-6
+    assert sleeps[:3] == [0.1, 0.2, 0.4] and max(sleeps) <= 1.0 and len(sleeps) <= 16
