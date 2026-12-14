@@ -6,7 +6,8 @@ import ast
 import pathlib
 import re
 import types
-from typing import List, Optional
+from typing import List, Optional, Literal
+from uuid import UUID
 
 import pytest
 from pydantic import BaseModel, Field, model_validator
@@ -21,6 +22,7 @@ PROJECT_ID, SENDER, OWNER = 5, 1, 2
 ANNA, BEN, KATE = 11, 12, 13
 NAMES = {SENDER: 'Sam Sender', OWNER: 'Olga Owner', ANNA: 'Anna Admin', BEN: 'Ben Brown', KATE: 'Kate Kim'}
 OUTSIDER = 99
+TEXT_UUID = '00000000-0000-0000-0000-000000000001'
 
 
 class IntegrityError(Exception):
@@ -33,6 +35,15 @@ def _top_level(path, names):
         if getattr(node, 'name', None) in names
         or any(getattr(target, 'id', None) in names for target in getattr(node, 'targets', []))
     ]
+
+
+def edit_models():
+    return load_cut(_top_level(PLUGIN_ROOT / 'models' / 'pd' / 'predict.py', {
+        'MAX_EDIT_MESSAGE_CHARS', 'EditedTextMessageItem', 'SioRegenerateModel',
+    }), {
+        'BaseModel': BaseModel, 'Field': Field, 'Optional': Optional, 'List': List,
+        'Literal': Literal, 'UUID': UUID,
+    }, 'regenerate_model.py')
 
 
 @pytest.fixture
@@ -131,21 +142,10 @@ def test_restricted_chat_lets_its_author_be_mentioned_even_without_a_participant
 
 
 def test_new_mentions_notify_existing_participants_but_not_unchanged_mentions(mentions):
-    ben = types.SimpleNamespace(
-        entity_name='user',
-        entity_meta={'id': BEN},
-        meta={'user_name': 'Ben Brown'},
-    )
-    kate = types.SimpleNamespace(
-        entity_name='user',
-        entity_meta={'id': KATE},
-        meta={'user_name': 'Kate Kim'},
-    )
-
-    assert mentions.newly_mentioned('', [], [BEN], [ben]) == [BEN]
-    assert mentions.newly_mentioned('', [BEN], [BEN], [ben]) == []
-    assert mentions.newly_mentioned('@Ben Brown', None, [BEN], [ben]) == []
-    assert mentions.newly_mentioned('@Ben Brown', [], [BEN], [ben]) == [BEN]
+    assert mentions.newly_mentioned([], [BEN]) == [BEN]
+    assert mentions.newly_mentioned([BEN], [BEN]) == []
+    assert mentions.newly_mentioned(None, [BEN]) == [BEN]
+    assert mentions.newly_mentioned([BEN], [BEN, KATE, KATE]) == [KATE]
 
 
 @pytest.fixture
@@ -156,7 +156,7 @@ def regenerate_mentions(mentions):
 
     class Text:
         def __init__(self):
-            self.uuid = 'text'
+            self.uuid = TEXT_UUID
             self.content = 'original'
 
     class Group:
@@ -179,7 +179,7 @@ def regenerate_mentions(mentions):
     )
     state = types.SimpleNamespace(
         added=[], notified=[], emitted=[], rollback=False, blocked=False, dispatch_blocked=False,
-        denied=False, user_id=SENDER,
+        denied=False, user_id=SENDER, cleared=[],
     )
 
     class Query:
@@ -228,12 +228,10 @@ def regenerate_mentions(mentions):
         if state.dispatch_blocked:
             raise Blocked()
 
-    parsed_model = load_cut(_top_level(PLUGIN_ROOT / 'models' / 'pd' / 'predict.py', {'SioRegenerateModel'}), {
-        'BaseModel': BaseModel, 'Optional': Optional, 'List': List,
-    }, 'regenerate_model.py')['SioRegenerateModel']
+    parsed_model = edit_models()['SioRegenerateModel']
     raw = {
         'payload': {}, 'sid': 'socket', 'question_id': 'question', 'conversation_uuid': 'conversation',
-        'updated_items': [{'uuid': 'text', 'content': 'edited @Ben Brown'}],
+        'updated_items': [{'uuid': TEXT_UUID, 'item_type': 'text_message', 'content': 'edited @Ben Brown'}],
         'mentioned_user_ids': [BEN],
     }
     request = types.SimpleNamespace(json=raw)
@@ -242,7 +240,7 @@ def regenerate_mentions(mentions):
         context=types.SimpleNamespace(sio=sio, rpc_manager=types.SimpleNamespace(
             call=types.SimpleNamespace(predict=dispatch),
         )),
-        clear_chat_run_stopped=lambda *_args: None,
+        clear_chat_run_stopped=lambda *args: state.cleared.append(args),
     )
     api_source = ast.parse((PLUGIN_ROOT / 'api' / 'v2' / 'regenerate.py').read_text())
     api_class = next(node for node in api_source.body if isinstance(node, ast.ClassDef) and node.name == 'PromptLibAPI')
@@ -300,6 +298,15 @@ def test_regenerate_edit_notifies_new_mentions_and_keeps_old_mentions(regenerate
     assert [event['event'] for event in state.emitted] == ['sync']
 
 
+def test_regenerate_accepts_legacy_text_update_without_item_type(regenerate_mentions):
+    state = regenerate_mentions
+    state.raw['updated_items'][0].pop('item_type')
+    state.raw.pop('mentioned_user_ids')
+
+    assert state.run()[1] == 200
+    assert state.question.message_items[0].content == 'edited @Ben Brown'
+
+
 @pytest.mark.parametrize('mention_ids', [None, []])
 def test_regenerate_distinguishes_omitted_mentions_from_removed_mentions(regenerate_mentions, mention_ids):
     state = regenerate_mentions
@@ -333,6 +340,22 @@ def test_regenerate_refusals_never_add_or_notify_mentions(regenerate_mentions, f
     assert not state.added
     assert not state.notified
     assert state.question.meta['mentioned_user_ids'] == []
+    if failure == 'owner':
+        assert not state.cleared
+
+
+@pytest.mark.parametrize('field,value', [
+    ('uuid', 'not-a-uuid'),
+    ('item_type', 'canvas_message'),
+])
+def test_regenerate_rejects_malformed_text_updates_before_side_effects(regenerate_mentions, field, value):
+    state = regenerate_mentions
+    state.raw['updated_items'][0][field] = value
+
+    assert state.run()[1] == 400
+    assert not state.added
+    assert not state.notified
+    assert state.question.message_items[0].content == 'original'
 
 
 def test_message_attachment_edit_adds_and_removes_items():
@@ -381,6 +404,7 @@ def test_message_attachment_edit_rejects_partial_processing():
 
 
 def test_message_edit_payload_keeps_attachment_and_model_settings():
+    models = edit_models()
     namespace = load_cut(_top_level(PLUGIN_ROOT / 'models' / 'pd' / 'message.py', {'MessageGroupEditPatch'}), {
         'BaseModel': BaseModel,
         'Field': Field,
@@ -389,6 +413,8 @@ def test_message_edit_payload_keeps_attachment_and_model_settings():
         'List': List,
         'AttachmentMessageItemPredict': dict,
         'EntitySettingsLlm': dict,
+        'EditedTextMessageItem': models['EditedTextMessageItem'],
+        'MAX_EDIT_MESSAGE_CHARS': models['MAX_EDIT_MESSAGE_CHARS'],
     }, 'message.py')
     payload = namespace['MessageGroupEditPatch'].model_validate({
         'content': 'edited',

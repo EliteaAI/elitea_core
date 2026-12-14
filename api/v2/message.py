@@ -1,10 +1,12 @@
 from flask import request
+from sqlalchemy import or_
 
 from tools import api_tools, auth, db, config as c, MinioClient, serialize, register_openapi
 from pylon.core.tools import log
 
 from ...models.enums.all import ParticipantTypes
 from ...models.message_group import ConversationMessageGroup
+from ...models.participants import Participant
 from ...models.pd.message import MessageGroupDetail, MessageGroupMetaPatch, MessageGroupEditPatch
 from ...models.message_items.text import TextMessageItem
 from ...utils.conversation_utils import _message_group_columns, fetch_guarded_message_groups
@@ -15,7 +17,9 @@ from ...utils.sio_utils import SioEvents
 from ...models.message_items.attachment import AttachmentMessageItem
 from ...rpc.chat_all import process_attachment_message_items
 from ...utils.conversation_access import check_mentions, check_post_access, newly_mentioned_user_ids
-from ...utils.participant_utils import add_message_mentioned_participants, notify_message_mentions
+from ...utils.participant_utils import (
+    add_message_mentioned_participants, notify_message_mentions, notify_user_added_to_conversation,
+)
 
 
 def update_message_attachments(session, project_id, message_group, attachments_info, user_id, llm_settings):
@@ -93,7 +97,10 @@ class PromptLibAPI(api_tools.APIModeHandler):
 
     @register_openapi(
         name="Update Message",
-        description="Edit a message's text and mentions, or patch its `created_entities` metadata.",
+        description=(
+            "Edit a user message with no later AI answer, or patch its `created_entities` metadata. "
+            "Edited text is limited to 200,000 characters."
+        ),
         tags=["elitea_core/chat"],
         available_to_users=True,
     )
@@ -135,7 +142,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
         with db.get_session(project_id) as session:
             message_group: ConversationMessageGroup = session.query(ConversationMessageGroup).filter(
                 ConversationMessageGroup.uuid == message_group_uid,
-            ).first()
+            ).with_for_update(of=ConversationMessageGroup).first()
             if message_group is None:
                 return {"error": "Message group was not found"}, 400
             if message_group.is_streaming:
@@ -148,11 +155,27 @@ class PromptLibAPI(api_tools.APIModeHandler):
             if denied:
                 return denied[0], 400
             author = message_group.author_participant
+            if not author or author.entity_name != ParticipantTypes.user:
+                return {"error": "Only user messages can be edited"}, 400
             if user_id != conversation.author_id and not (
-                author.entity_name == ParticipantTypes.user
-                and author.entity_meta.get('id') == user_id
+                (author.entity_meta or {}).get('id') == user_id
             ):
                 return {"error": "Message can be edited only by the message or conversation author"}, 400
+
+            if (message_group.meta or {}).get('context', {}).get('included') is False:
+                return {"error": "Summarized message can not be edited"}, 400
+            later_answer = session.query(ConversationMessageGroup.id).outerjoin(
+                Participant, Participant.id == ConversationMessageGroup.author_participant_id,
+            ).filter(
+                ConversationMessageGroup.conversation_id == message_group.conversation_id,
+                or_(
+                    ConversationMessageGroup.reply_to_id == message_group.id,
+                    ConversationMessageGroup.id > message_group.id,
+                ),
+                or_(Participant.id.is_(None), Participant.entity_name != ParticipantTypes.user),
+            ).first()
+            if later_answer:
+                return {"error": "Message with a later AI answer must be edited by regenerating"}, 400
 
             mentioned_user_ids, mention_refusal = check_mentions(
                 project_id, conversation, user_id, validated.mentioned_user_ids,
@@ -160,25 +183,17 @@ class PromptLibAPI(api_tools.APIModeHandler):
             if mention_refusal:
                 return mention_refusal, 400
 
-            text_item = next(
-                (item for item in message_group.message_items if isinstance(item, TextMessageItem)),
-                None,
-            )
-            previous_content = text_item.content if text_item is not None else ''
             previous_meta = dict(message_group.meta or {})
             newly_mentioned_ids = newly_mentioned_user_ids(
-                previous_content,
                 previous_meta.get('mentioned_user_ids'),
                 mentioned_user_ids,
-                conversation.participants,
             )
 
             updated_text = False
             if validated.updated_items:
                 updates = {
-                    str(item.get('uuid')): item.get('content')
+                    str(item.uuid): item.content
                     for item in validated.updated_items
-                    if item.get('item_type') == 'text_message' and item.get('uuid') is not None
                 }
                 for item in message_group.message_items:
                     if isinstance(item, TextMessageItem) and str(item.uuid) in updates:
@@ -207,22 +222,32 @@ class PromptLibAPI(api_tools.APIModeHandler):
                     log.warning("Failed to update message attachments: %s", ex)
                     return {"error": "Failed to update message attachments"}, 400
 
-            add_message_mentioned_participants(
-                session, conversation, project_id, user_id, mentioned_user_ids,
-            )
-
             previous_meta['mentioned_user_ids'] = mentioned_user_ids
             message_group.meta = previous_meta
-            session.commit()
+            try:
+                added_participants = add_message_mentioned_participants(
+                    session, conversation, project_id, user_id, mentioned_user_ids, commit=False,
+                )
+                session.commit()
+            except Exception:
+                session.rollback()
+                log.exception("Failed to save edited message and mentioned participants")
+                return {"error": "Failed to save edited message and mentioned participants"}, 500
             session.refresh(message_group)
+            for participant in added_participants:
+                try:
+                    notify_user_added_to_conversation(project_id, participant, conversation, user_id)
+                except Exception:
+                    log.exception("Failed to notify added participant")
             notify_message_mentions(project_id, conversation, user_id, message_group.uuid, newly_mentioned_ids)
             room = get_chat_room(conversation.uuid)
-            self.module.context.sio.emit(
-                event=SioEvents.chat_message_sync,
-                data=serialize(MessageGroupDetail.model_validate(message_group)),
-                room=room,
-            )
-        return serialize(MessageGroupDetail.model_validate(message_group)), 200
+            result = serialize(MessageGroupDetail.model_validate(message_group))
+        self.module.context.sio.emit(
+            event=SioEvents.chat_message_sync,
+            data=result,
+            room=room,
+        )
+        return result, 200
 
     @register_openapi(
         name="Delete Message",

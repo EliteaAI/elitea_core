@@ -124,6 +124,7 @@ def get_or_create_one(
         session,
         entity_name: ParticipantTypes,
         entity_meta: EntityMetaType,
+        commit: bool = True,
         **kwargs
 ) -> Tuple[Participant, Optional[dict]]:
     flt = make_query_filter_for_entity(entity_name, entity_meta)
@@ -165,7 +166,10 @@ def get_or_create_one(
             meta=serialize(meta)
         )
         session.add(p)
-        session.commit()
+        if commit:
+            session.commit()
+        else:
+            session.flush()
 
     # FIXME remove; this should fix old participants without user_name and user_avatar
     if entity_name == ParticipantTypes.user and not p.meta:
@@ -174,7 +178,10 @@ def get_or_create_one(
             'user_name': entity_details.get('user_name'),
             'user_avatar': entity_details.get('user_avatar'),
         }
-        session.commit()
+        if commit:
+            session.commit()
+        else:
+            session.flush()
 
     return p, entity_details
 
@@ -184,8 +191,10 @@ def add_participant_to_conversation(
         conversation: Conversation,
         session,
         project_id: int,
-        initiator_id: Optional[int] = None
+        initiator_id: Optional[int] = None,
+        commit: bool = True,
 ) -> ParticipantBase:
+    """With commit=False, the caller owns the transaction and post-commit notifications."""
     pinned_skill_version = None
     if participant.entity_name == ParticipantTypes.skill:
         _, skill_target = load_skill_participant_target(
@@ -197,6 +206,7 @@ def add_participant_to_conversation(
         session,
         entity_name=participant.entity_name,
         entity_meta=participant.entity_meta,
+        commit=commit,
     )
     entity_settings = get_participant_settings(
         entity_name=participant_orm.entity_name,
@@ -213,8 +223,13 @@ def add_participant_to_conversation(
             ParticipantMapping.conversation_id == conversation.id,
             ParticipantMapping.participant_id == participant_orm.id
         ).update({'entity_settings': entity_settings})
-        session.commit()
+        if commit:
+            session.commit()
+        else:
+            session.flush()
     except (IntegrityError, PendingRollbackError):
+        if not commit:
+            raise
         session.rollback()
         raise ParticipantAlreadyAddedException(
             f'Participant with id {participant_orm.id} is already added',
@@ -225,7 +240,7 @@ def add_participant_to_conversation(
     participant_model = ParticipantBase.from_orm(participant_orm)
     participant_model.entity_settings = entity_settings
 
-    if participant_orm.entity_name == ParticipantTypes.user:
+    if commit and participant_orm.entity_name == ParticipantTypes.user:
         notify_user_added_to_conversation(
             project_id=project_id,
             participant_model=participant_model,
@@ -234,13 +249,16 @@ def add_participant_to_conversation(
         )
 
     # Fire adoption counter event when a public agent is added to a conversation
-    if participant_orm.entity_name == ParticipantTypes.application:
+    if commit and participant_orm.entity_name == ParticipantTypes.application:
         _fire_adoption_event(participant_orm.entity_meta, project_id)
 
     return participant_model
 
 
-def add_message_mentioned_participants(session, conversation, project_id, initiator_id, mentioned_user_ids):
+def add_message_mentioned_participants(
+        session, conversation, project_id, initiator_id, mentioned_user_ids, commit=True,
+):
+    added = []
     present_user_ids = {
         str((participant.entity_meta or {}).get('id'))
         for participant in conversation.participants
@@ -250,7 +268,7 @@ def add_message_mentioned_participants(session, conversation, project_id, initia
         if str(user_id) in present_user_ids:
             continue
         try:
-            add_participant_to_conversation(
+            participant = add_participant_to_conversation(
                 session=session,
                 participant=ParticipantCreate(
                     entity_name=ParticipantTypes.user,
@@ -259,10 +277,13 @@ def add_message_mentioned_participants(session, conversation, project_id, initia
                 conversation=conversation,
                 project_id=project_id,
                 initiator_id=initiator_id,
+                commit=commit,
             )
         except ParticipantAlreadyAddedException:
             continue
         present_user_ids.add(str(user_id))
+        added.append(participant)
+    return added
 
 
 def notify_message_mentions(project_id, conversation, initiator_id, message_id, mentioned_user_ids):

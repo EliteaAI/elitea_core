@@ -90,13 +90,8 @@ class PromptLibAPI(api_tools.APIModeHandler):
                 )
                 if refusal:
                     return refusal, 400
-                old_text = next(
-                    (item.content for item in reply_msg.message_items if isinstance(item, TextMessageItem)),
-                    '',
-                )
                 newly_mentioned_ids = newly_mentioned_user_ids(
-                    old_text, (reply_msg.meta or {}).get('mentioned_user_ids'),
-                    mentioned_user_ids, conversation.participants,
+                    (reply_msg.meta or {}).get('mentioned_user_ids'), mentioned_user_ids,
                 )
 
             msg_entity_meta = msg_group.author_participant.entity_meta
@@ -107,13 +102,13 @@ class PromptLibAPI(api_tools.APIModeHandler):
                 checked = []
                 for update in parsed.updated_items:
                     item = next(
-                        (i for i in reply_msg.message_items if str(i.uuid) == update.get('uuid')),
+                        (i for i in reply_msg.message_items if str(i.uuid) == str(update.uuid)),
                         None,
                     )
                     if item and isinstance(item, TextMessageItem):
                         try:
                             content, verdict = check_chat_input(
-                                update['content'], project_id, auth.current_user().get('id'),
+                                update.content, project_id, auth.current_user().get('id'),
                                 entity=participant_entity(msg_group.author_participant),
                             )
                         except InputGuardrailBlockedError as e:

@@ -9,7 +9,7 @@ from .participant import ParticipantDetails
 from .participant_settings import EntitySettingsLlm
 from .text import TextMessageItemDetail
 from .attachment import AttachmentMessageItemDetail, AttachmentMessageItemPredict
-from .predict import ToolkitToolCallPayload
+from .predict import ToolkitToolCallPayload, EditedTextMessageItem, MAX_EDIT_MESSAGE_CHARS
 from ...utils.tool_call_format import format_tool_call_as_user_input
 
 
@@ -120,9 +120,9 @@ class MessageGroupMetaPatch(BaseModel):
 
 
 class MessageGroupEditPatch(BaseModel):
-    content: Optional[str] = None
+    content: Optional[str] = Field(default=None, max_length=MAX_EDIT_MESSAGE_CHARS)
     mentioned_user_ids: List[int] = Field(default_factory=list)
-    updated_items: Optional[List[dict]] = None
+    updated_items: Optional[List[EditedTextMessageItem]] = None
     attachments_info: Optional[List[AttachmentMessageItemPredict]] = None
     llm_settings: Optional[EntitySettingsLlm] = None
 

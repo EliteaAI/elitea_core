@@ -1,5 +1,3 @@
-import re
-
 from pylon.core.tools import log
 from tools import auth, db, rpc_tools, this
 from tools import config as c
@@ -282,35 +280,8 @@ def check_mentions(project_id: int, conversation, sender_id: int, mentioned_user
     }
 
 
-def newly_mentioned_user_ids(previous_content, recorded_user_ids, current_user_ids, participants) -> list[int]:
+def newly_mentioned_user_ids(recorded_user_ids, current_user_ids) -> list[int]:
     previously_mentioned = {str(user_id) for user_id in recorded_user_ids or []}
-    if recorded_user_ids is None:
-        previous_content = (previous_content or '').casefold()
-        for participant in participants or []:
-            if participant.entity_name != ParticipantTypes.user.value:
-                continue
-            user_id = (participant.entity_meta or {}).get('id')
-            if user_id is None:
-                continue
-            names = [
-                (participant.meta or {}).get(key)
-                for key in ('user_name', 'user_email', 'email', 'name', 'login')
-            ]
-            names.extend(
-                (participant.entity_meta or {}).get(key)
-                for key in ('name', 'email', 'login')
-            )
-            if any(
-                isinstance(name, str)
-                and re.search(
-                    rf"(?<![\w])@{re.escape(name.lstrip('@'))}(?![\w@.-])",
-                    previous_content,
-                    re.IGNORECASE,
-                )
-                for name in names
-                if name
-            ):
-                previously_mentioned.add(str(user_id))
     return [
         user_id
         for user_id in dict.fromkeys(current_user_ids or [])

@@ -1,7 +1,7 @@
 import mimetypes
 import uuid
 from pathlib import Path
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any, List, Literal
 from uuid import UUID
 from pydantic import BaseModel, Field, field_validator, model_validator, ValidationInfo, ConfigDict
 from tools import db, VaultClient
@@ -202,15 +202,22 @@ class SioContinuePredictModel(BaseModel):
         return self
 
 
+MAX_EDIT_MESSAGE_CHARS = 200_000
+
+
+class EditedTextMessageItem(BaseModel):
+    uuid: UUID
+    item_type: Literal['text_message'] = 'text_message'
+    content: str = Field(max_length=MAX_EDIT_MESSAGE_CHARS)
+
+
 class SioRegenerateModel(BaseModel):
     payload: dict
     sid: str
     question_id: str
     conversation_uuid: Optional[str]
-    updated_items: Optional[List[dict]] = None
+    updated_items: Optional[List[EditedTextMessageItem]] = None
     mentioned_user_ids: Optional[List[int]] = None
-    # Each entry: {"uuid": "<item uuid>", "content": "<new text content>"}
-    # Only TextMessageItem is supported for now;
 
 
 class SioPredictContinueModel(BaseModel):
