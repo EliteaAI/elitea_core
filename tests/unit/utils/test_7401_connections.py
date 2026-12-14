@@ -476,6 +476,26 @@ def test_7986_an_mcp_without_oauth_runs_unattended(env, settings):
     assert statuses(env.check()) == [("Remote", "ok")] and env.refreshes == []
 
 
+@pytest.mark.parametrize("settings", [
+    {"url": "https://mcp.example.com/mcp"},
+    {"url": "https://mcp.example.com/mcp", "headers": {"Authorization": "Bearer t"}},
+], ids=["no-auth-fields", "fixed-header"])
+def test_7986_a_prebuilt_mcp_still_needs_a_saved_login(env, settings):
+    # The admin config or a 401 at run time can make a prebuilt server OAuth; its saved settings cannot tell
+    env.expanded = {"tools": [{"type": "mcp_presales", "name": "Presales", "settings": settings}]}
+
+    [row] = env.check()["rows"]
+
+    assert row["status"] == "unsupported" and row["reason"] == env.prerun.BROWSER_ONLY_TEXT
+
+
+def test_7986_the_platform_prebuilt_mcp_runs_with_the_run_token(env):
+    env.expanded = {"tools": [{"type": "mcp_elitea_chat", "name": "Chat",
+                               "settings": {"url": "https://h/app/{project_id}/mcp/elitea_core/chat"}}]}
+
+    assert statuses(env.check()) == [("Chat", "ok")]
+
+
 def test_7986_an_oauth_mcp_with_a_header_still_needs_a_saved_login(env):
     # The decision is the OAuth setup, not whether some header is present
     env.expanded = {"tools": [{"type": "mcp", "name": "Remote", "settings": {

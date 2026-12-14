@@ -328,6 +328,22 @@ class TestEL7011R2PersonalToken:
         scan.expanded['mcp'] = dict(settings)
         assert scan.run() == []
 
+    @pytest.mark.parametrize('settings', [
+        {'url': 'https://mcp'},
+        {'url': 'https://mcp', 'headers': {'Authorization': 'Bearer t'}},
+    ], ids=['no-auth-fields', 'fixed-header'])
+    def test_7986_prebuilt_mcp_without_a_saved_login_still_blocks(self, scan, settings):
+        # The admin config or a 401 at run time can make a prebuilt server OAuth; its saved settings cannot tell
+        scan.version = _version(tools=[_tool('mcp_presales', 'Presales', settings=settings, meta={'mcp': True})])
+        scan.expanded['mcp_presales'] = dict(settings)
+        assert _codes(scan.run()) == ['personal_signin_required']
+
+    def test_7986_platform_prebuilt_mcp_does_not_block(self, scan):
+        settings = {'url': 'https://h/app/{project_id}/mcp/elitea_core/chat'}
+        scan.version = _version(tools=[_tool('mcp_elitea_chat', 'Chat', settings=settings, meta={'mcp': True})])
+        scan.expanded['mcp_elitea_chat'] = dict(settings)
+        assert scan.run() == []
+
     def test_7986_oauth_mcp_without_a_saved_login_still_blocks(self, scan):
         scan.version = _version(tools=[_tool('mcp', 'Remote', settings=OAUTH_MCP)])
         scan.expanded['mcp'] = dict(OAUTH_MCP)

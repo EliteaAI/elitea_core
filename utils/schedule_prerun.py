@@ -421,9 +421,9 @@ def _browser_only(tool: dict) -> bool:
     """A toolkit that signs in only through a browser: remote MCP, OpenAPI with OAuth."""
     type_, settings = tool.get('type') or '', tool.get('settings') or {}
     if type_ == 'mcp' or type_.startswith('mcp_') or (tool.get('meta') or {}).get('mcp'):
-        from .toolkit_meta import is_internal_mcp, mcp_needs_sign_in  # pylint: disable=C0415
-        # The platform's own MCP, fixed headers or no auth need nobody; only OAuth needs a saved login (#7986)
-        return not is_internal_mcp(settings) and mcp_needs_sign_in(settings)
+        from .toolkit_meta import mcp_runs_unattended  # pylint: disable=C0415
+        # The platform's own MCP, or a plain MCP without OAuth, needs nobody; others need a saved login (#7986)
+        return not mcp_runs_unattended(type_, settings)
     if type_ == 'openapi':
         return any(isinstance(value, dict) and value.get('oauth_discovery_endpoint') for value in settings.values()) \
             or bool(settings.get('oauth_discovery_endpoint'))

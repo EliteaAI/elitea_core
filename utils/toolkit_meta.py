@@ -79,6 +79,14 @@ def mcp_needs_sign_in(settings) -> bool:
 _INTERNAL_MCP_URL_RE = re.compile(r'/app/(?:\{project_id\}|\d+)/mcp/(?P<suffix>[^?#]+)')
 
 
+def mcp_runs_unattended(toolkit_type, settings) -> bool:
+    """Whether an MCP toolkit can run with nobody signed in, before any saved login is considered (#7986)."""
+    if is_internal_mcp(settings):
+        return True
+    # A prebuilt server can get OAuth from the admin config or a 401 at run time, so only a plain MCP is judged here
+    return (toolkit_type or '') == 'mcp' and not mcp_needs_sign_in(settings)
+
+
 def is_internal_mcp(settings) -> bool:
     """The platform's own MCP server, which gets its token from the platform at dispatch."""
     url = (settings or {}).get('url') if isinstance(settings, dict) else None
