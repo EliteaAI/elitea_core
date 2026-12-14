@@ -99,6 +99,7 @@ def edit_request(edit_schema):
 
     class Group(base):
         __tablename__ = 'groups'
+        sent_to = None
         id = Column(Integer, primary_key=True)
         uuid = Column(String)
         conversation_id = Column(Integer, ForeignKey('conversations.id'))
@@ -131,6 +132,7 @@ def edit_request(edit_schema):
     state = SimpleNamespace(
         session=session, group=Group, text=Text, participant=Participant, events=[], active=False, commits=0,
         mapping=ParticipantMapping, fail_commit=False, fail_user=None, notifications=[],
+        guardrail='clean',
         raw={'content': 'edited', 'mentioned_user_ids': [12]},
     )
     original_commit = session.commit
@@ -195,6 +197,17 @@ def edit_request(edit_schema):
         state.notifications.extend(args[-1])
         state.events.append('notified')
 
+    class GuardrailBlocked(Exception):
+        def body(self):
+            return {'error': 'input_guardrail_blocked', 'message': 'Blocked'}
+
+    def check_input(content, *_args, **_kwargs):
+        if state.guardrail == 'block':
+            raise GuardrailBlocked()
+        if state.guardrail == 'redact':
+            return '[redacted]', {'action': 'redact'}
+        return content, None
+
     def serialize(group):
         state.events.append('serialized')
         return {'uuid': group.uuid, 'content': group.message_items[0].content}
@@ -218,6 +231,8 @@ def edit_request(edit_schema):
         'check_mentions': lambda _project, _conversation, _user, ids: (ids, None),
         'newly_mentioned_user_ids': lambda old, new: [uid for uid in new if uid not in (old or [])],
         'TextMessageItem': Text,
+        'check_chat_input': check_input, 'participant_entity': lambda _participant: {},
+        'InputGuardrailBlockedError': GuardrailBlocked,
         'add_message_mentioned_participants': participant_helpers['add_message_mentioned_participants'],
         'notify_user_added_to_conversation': added, 'notify_message_mentions': notify,
         'log': SimpleNamespace(exception=lambda *_args: None),
@@ -241,6 +256,41 @@ def test_edit_commits_with_participants_before_notifications(edit_request):
     assert edit_request.session.query(edit_request.mapping).count() == 1
     assert edit_request.notifications == [12]
     assert edit_request.events == [('added', 12), 'notified', 'serialized', ('emit', result)]
+
+
+def test_guardrail_block_rejects_edit_without_side_effects(edit_request):
+    edit_request.guardrail = 'block'
+
+    result, status = edit_request.run()
+    assert status == 422 and result['error'] == 'input_guardrail_blocked'
+    assert edit_request.session.get(edit_request.text, 1).content == 'original'
+    assert edit_request.session.query(edit_request.mapping).count() == 0
+    assert not edit_request.events
+
+
+@pytest.mark.parametrize('field', ['content', 'updated_items'])
+def test_guardrail_redaction_is_saved_and_broadcast(edit_request, field):
+    edit_request.guardrail = 'redact'
+    if field == 'updated_items':
+        edit_request.raw = {'updated_items': [{'uuid': TEXT_UUID, 'content': 'edited'}]}
+
+    result, status = edit_request.run()
+    assert status == 200 and result['content'] == '[redacted]'
+    assert edit_request.session.get(edit_request.text, 1).content == '[redacted]'
+    assert edit_request.session.get(edit_request.group, 1).meta['input_guardrail'] == {'action': 'redact'}
+    assert edit_request.events[-1] == ('emit', result)
+
+
+def test_clean_edit_clears_previous_guardrail_verdict(edit_request):
+    edit_request.session.get(edit_request.group, 1).meta = {'input_guardrail': {'action': 'redact'}}
+    assert edit_request.run()[1] == 200
+    assert 'input_guardrail' not in edit_request.session.get(edit_request.group, 1).meta
+
+
+def test_missing_edit_returns_not_found(edit_request):
+    edit_request.session.delete(edit_request.session.get(edit_request.group, 1))
+    edit_request.session.commit()
+    assert edit_request.run()[1] == 404
 
 
 def test_failed_commit_rolls_back_edit_and_participants(edit_request):

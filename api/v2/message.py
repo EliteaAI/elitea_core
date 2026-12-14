@@ -17,6 +17,8 @@ from ...utils.sio_utils import SioEvents
 from ...models.message_items.attachment import AttachmentMessageItem
 from ...rpc.chat_all import process_attachment_message_items
 from ...utils.conversation_access import check_mentions, check_post_access, newly_mentioned_user_ids
+from ...utils.exceptions import InputGuardrailBlockedError
+from ...utils.input_guardrail import check_chat_input, participant_entity
 from ...utils.participant_utils import (
     add_message_mentioned_participants, notify_message_mentions, notify_user_added_to_conversation,
 )
@@ -144,7 +146,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
                 ConversationMessageGroup.uuid == message_group_uid,
             ).with_for_update(of=ConversationMessageGroup).first()
             if message_group is None:
-                return {"error": "Message group was not found"}, 400
+                return {"error": "Message group was not found"}, 404
             if message_group.is_streaming:
                 return {"error": "Streaming message can not be edited"}, 400
 
@@ -189,27 +191,43 @@ class PromptLibAPI(api_tools.APIModeHandler):
                 mentioned_user_ids,
             )
 
-            updated_text = False
+            updates = []
             if validated.updated_items:
-                updates = {
+                contents = {
                     str(item.uuid): item.content
                     for item in validated.updated_items
                 }
                 for item in message_group.message_items:
-                    if isinstance(item, TextMessageItem) and str(item.uuid) in updates:
-                        item.content = updates[str(item.uuid)]
-                        updated_text = True
+                    if isinstance(item, TextMessageItem) and str(item.uuid) in contents:
+                        updates.append((item, contents[str(item.uuid)]))
             elif validated.content is not None:
                 text_item = next(
                     (item for item in message_group.message_items if isinstance(item, TextMessageItem)),
                     None,
                 )
                 if text_item is not None:
-                    text_item.content = validated.content
-                    updated_text = True
+                    updates.append((text_item, validated.content))
 
-            if not updated_text:
+            if not updates:
                 return {"error": "Text message item was not found"}, 400
+
+            checked = []
+            try:
+                for item, content in updates:
+                    safe_content, verdict = check_chat_input(
+                        content, project_id, user_id, entity=participant_entity(message_group.sent_to),
+                    )
+                    checked.append((item, safe_content, verdict))
+            except InputGuardrailBlockedError as ex:
+                session.rollback()
+                return ex.body(), 422
+            verdict = next((verdict for _, _, verdict in checked if verdict), None)
+            for item, content, _ in checked:
+                item.content = content
+            if verdict:
+                previous_meta['input_guardrail'] = verdict
+            else:
+                previous_meta.pop('input_guardrail', None)
 
             if validated.attachments_info is not None:
                 try:
