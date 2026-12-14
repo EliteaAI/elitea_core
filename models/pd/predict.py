@@ -208,6 +208,7 @@ class SioRegenerateModel(BaseModel):
     question_id: str
     conversation_uuid: Optional[str]
     updated_items: Optional[List[dict]] = None
+    mentioned_user_ids: Optional[List[int]] = None
     # Each entry: {"uuid": "<item uuid>", "content": "<new text content>"}
     # Only TextMessageItem is supported for now;
 

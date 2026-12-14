@@ -7,7 +7,6 @@ from ...models.enums.all import ParticipantTypes
 from ...models.message_group import ConversationMessageGroup
 from ...models.pd.message import MessageGroupDetail, MessageGroupMetaPatch, MessageGroupEditPatch
 from ...models.message_items.text import TextMessageItem
-from ...models.pd.participant import ParticipantCreate, ParticipantEntityUser
 from ...utils.conversation_utils import _message_group_columns, fetch_guarded_message_groups
 from ...utils.context_analytics import update_context_analytics_after_message_delete
 from ...utils.sio_utils import get_chat_room
@@ -16,7 +15,7 @@ from ...utils.sio_utils import SioEvents
 from ...models.message_items.attachment import AttachmentMessageItem
 from ...rpc.chat_all import process_attachment_message_items
 from ...utils.conversation_access import check_mentions, check_post_access, newly_mentioned_user_ids
-from ...utils.participant_utils import add_participant_to_conversation, notify_user_mentioned_in_conversation
+from ...utils.participant_utils import add_message_mentioned_participants, notify_message_mentions
 
 
 def update_message_attachments(session, project_id, message_group, attachments_info, user_id, llm_settings):
@@ -208,44 +207,15 @@ class PromptLibAPI(api_tools.APIModeHandler):
                     log.warning("Failed to update message attachments: %s", ex)
                     return {"error": "Failed to update message attachments"}, 400
 
-            present_user_ids = {
-                str((participant.entity_meta or {}).get('id'))
-                for participant in conversation.participants
-                if participant.entity_name == ParticipantTypes.user
-            }
-            for mentioned_user_id in mentioned_user_ids:
-                if str(mentioned_user_id) in present_user_ids:
-                    continue
-                try:
-                    add_participant_to_conversation(
-                        session=session,
-                        participant=ParticipantCreate(
-                            entity_name=ParticipantTypes.user,
-                            entity_meta=ParticipantEntityUser(id=mentioned_user_id),
-                        ),
-                        conversation=conversation,
-                        project_id=project_id,
-                        initiator_id=user_id,
-                    )
-                except ValueError:
-                    pass
-
-            for mentioned_user_id in newly_mentioned_ids:
-                try:
-                    notify_user_mentioned_in_conversation(
-                        project_id=project_id,
-                        user_id=mentioned_user_id,
-                        conversation=conversation,
-                        initiator_id=user_id,
-                        message_id=str(message_group.uuid),
-                    )
-                except Exception as ex:
-                    log.warning(f'Failed to notify mentioned user {mentioned_user_id}: {ex}')
+            add_message_mentioned_participants(
+                session, conversation, project_id, user_id, mentioned_user_ids,
+            )
 
             previous_meta['mentioned_user_ids'] = mentioned_user_ids
             message_group.meta = previous_meta
             session.commit()
             session.refresh(message_group)
+            notify_message_mentions(project_id, conversation, user_id, message_group.uuid, newly_mentioned_ids)
             room = get_chat_room(conversation.uuid)
             self.module.context.sio.emit(
                 event=SioEvents.chat_message_sync,

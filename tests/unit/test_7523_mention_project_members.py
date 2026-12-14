@@ -148,6 +148,193 @@ def test_new_mentions_notify_existing_participants_but_not_unchanged_mentions(me
     assert mentions.newly_mentioned('@Ben Brown', [], [BEN], [ben]) == [BEN]
 
 
+@pytest.fixture
+def regenerate_mentions(mentions):
+    class Blocked(Exception):
+        def body(self):
+            return {'error': 'input_guardrail_blocked'}
+
+    class Text:
+        def __init__(self):
+            self.uuid = 'text'
+            self.content = 'original'
+
+    class Group:
+        uuid = id = reply_to = None
+
+    class Trace:
+        message_group_id = None
+
+    conversation = chat(author_id=SENDER, member_ids=(SENDER,))
+    conversation.uuid = 'conversation'
+    question = types.SimpleNamespace(
+        uuid='question', meta={'mentioned_user_ids': []}, conversation=conversation,
+        author_participant=types.SimpleNamespace(entity_name='user', entity_meta={'id': SENDER}),
+        message_items=[Text()],
+    )
+    answer = types.SimpleNamespace(
+        id=42, uuid='answer', reply_to_id=1, meta={}, message_items=[],
+        author_participant_id=2,
+        author_participant=types.SimpleNamespace(entity_name='application', entity_meta={}),
+    )
+    state = types.SimpleNamespace(
+        added=[], notified=[], emitted=[], rollback=False, blocked=False, dispatch_blocked=False,
+        denied=False, user_id=SENDER,
+    )
+
+    class Query:
+        def __init__(self, value=None):
+            self.value = value
+
+        def options(self, *_args, **_kwargs):
+            return self
+
+        filter = with_for_update = populate_existing = options
+
+        def first(self):
+            return self.value
+
+        def delete(self, **_kwargs):
+            return None
+
+    class Session:
+        def __init__(self):
+            self.groups = iter([answer, question, answer])
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def query(self, model):
+            return Query(next(self.groups) if model is Group else None)
+
+        def commit(self):
+            pass
+
+        def refresh(self, _item):
+            pass
+
+        def rollback(self):
+            state.rollback = True
+
+    def guardrail(content, *_args, **_kwargs):
+        if state.blocked:
+            raise Blocked()
+        return content, None
+
+    def dispatch(*_args, **_kwargs):
+        if state.dispatch_blocked:
+            raise Blocked()
+
+    parsed_model = load_cut(_top_level(PLUGIN_ROOT / 'models' / 'pd' / 'predict.py', {'SioRegenerateModel'}), {
+        'BaseModel': BaseModel, 'Optional': Optional, 'List': List,
+    }, 'regenerate_model.py')['SioRegenerateModel']
+    raw = {
+        'payload': {}, 'sid': 'socket', 'question_id': 'question', 'conversation_uuid': 'conversation',
+        'updated_items': [{'uuid': 'text', 'content': 'edited @Ben Brown'}],
+        'mentioned_user_ids': [BEN],
+    }
+    request = types.SimpleNamespace(json=raw)
+    sio = types.SimpleNamespace(emit=lambda **kwargs: state.emitted.append(kwargs))
+    module = types.SimpleNamespace(
+        context=types.SimpleNamespace(sio=sio, rpc_manager=types.SimpleNamespace(
+            call=types.SimpleNamespace(predict=dispatch),
+        )),
+        clear_chat_run_stopped=lambda *_args: None,
+    )
+    api_source = ast.parse((PLUGIN_ROOT / 'api' / 'v2' / 'regenerate.py').read_text())
+    api_class = next(node for node in api_source.body if isinstance(node, ast.ClassDef) and node.name == 'PromptLibAPI')
+    post = next(node for node in api_class.body if isinstance(node, ast.FunctionDef) and node.name == 'post')
+    post.decorator_list = []
+    ns = load_cut([post], {
+        'request': request, 'SioRegenerateModel': parsed_model, 'ValidationError': ValueError,
+        'db': types.SimpleNamespace(get_session=lambda _project_id: Session()),
+        'ConversationMessageGroup': Group, 'joinedload': lambda value: value,
+        'auth': types.SimpleNamespace(current_user=lambda: {'id': state.user_id}),
+        'ChatHistoryRole': types.SimpleNamespace(user='user'),
+        'check_post_access': lambda *_args: ({'error': 'denied'}, 403) if state.denied else None,
+        'check_mentions': mentions.check, 'newly_mentioned_user_ids': mentions.newly_mentioned,
+        'TextMessageItem': Text, 'check_chat_input': guardrail, 'participant_entity': lambda _item: None,
+        'InputGuardrailBlockedError': Blocked, 'SioValidationError': type('SioValidationError', (Exception,), {}),
+        'SioPredictModel': types.SimpleNamespace(model_validate=lambda _raw: types.SimpleNamespace(
+            attachments_info=None,
+        )),
+        'generate_payload': lambda *_args, **_kwargs: {},
+        'PayloadGenerationError': type('PayloadGenerationError', (Exception,), {}),
+        'prepare_conversation_history': lambda *_args: ([], [], True),
+        'generate_payload_chat_history': lambda *_args, **_kwargs: ([], []),
+        'AgentTypes': types.SimpleNamespace(pipeline=types.SimpleNamespace(value='pipeline')),
+        'this': types.SimpleNamespace(descriptor=types.SimpleNamespace(config={})),
+        'uuid4': lambda: 'generation', 'begin_execution_generation': lambda meta, _generation: meta,
+        'retire_all_interrupts': lambda meta: dict(meta), 'PLATFORM_RUN_ID_META_KEY': 'run_id',
+        'get_context_manager_feature_flag': lambda _project_id: False, 'MessageTraceStep': Trace,
+        'CHAT_PREDICT_MAPPER': {'application': 'predict'}, 'EXECUTION_GENERATION_KEY': 'generation',
+        'pop_skill_dispatch': lambda *_args: ({}, None), 'record_skill_run': lambda *_args: None,
+        'pop_chat_skills': lambda _payload: {}, 'pop_project_capabilities': lambda _payload: {},
+        '_chat_trigger_kwargs': lambda _rpc: {},
+        'add_message_mentioned_participants': lambda *_args: state.added.append(_args[-1]),
+        'notify_message_mentions': lambda *_args: state.notified.extend(_args[-1]),
+        'get_chat_room': lambda _uuid: 'room',
+        'SioEvents': types.SimpleNamespace(chat_predict=types.SimpleNamespace(value='predict'), chat_message_sync='sync'),
+        'serialize': lambda value: value,
+        'MessageGroupDetail': types.SimpleNamespace(model_validate=lambda value: value),
+    }, 'regenerate.py')
+    state.run = lambda: ns['post'](types.SimpleNamespace(module=module), PROJECT_ID, 'answer')
+    state.raw, state.question, state.answer = raw, question, answer
+    return state
+
+
+def test_regenerate_edit_notifies_new_mentions_and_keeps_old_mentions(regenerate_mentions):
+    state = regenerate_mentions
+    state.question.meta['mentioned_user_ids'] = [ANNA]
+    state.raw['mentioned_user_ids'] = [ANNA, BEN]
+    result, status = state.run()
+
+    assert status == 200 and result is state.answer
+    assert state.question.message_items[0].content == 'edited @Ben Brown'
+    assert state.question.meta['mentioned_user_ids'] == [ANNA, BEN]
+    assert state.added == [[ANNA, BEN]]
+    assert state.notified == [BEN]
+    assert [event['event'] for event in state.emitted] == ['sync']
+
+
+@pytest.mark.parametrize('mention_ids', [None, []])
+def test_regenerate_distinguishes_omitted_mentions_from_removed_mentions(regenerate_mentions, mention_ids):
+    state = regenerate_mentions
+    state.question.meta['mentioned_user_ids'] = [BEN]
+    if mention_ids is None:
+        state.raw.pop('mentioned_user_ids')
+    else:
+        state.raw['mentioned_user_ids'] = mention_ids
+
+    assert state.run()[1] == 200
+    assert state.question.meta['mentioned_user_ids'] == ([BEN] if mention_ids is None else [])
+    assert state.added == ([] if mention_ids is None else [[]])
+    assert not state.notified
+
+
+@pytest.mark.parametrize('failure', ['guardrail', 'dispatch_guardrail', 'access', 'owner', 'invalid_mention'])
+def test_regenerate_refusals_never_add_or_notify_mentions(regenerate_mentions, failure):
+    state = regenerate_mentions
+    if failure == 'guardrail':
+        state.blocked = True
+    elif failure == 'dispatch_guardrail':
+        state.dispatch_blocked = True
+    elif failure == 'access':
+        state.denied = True
+    elif failure == 'owner':
+        state.user_id = OWNER
+    else:
+        state.raw['mentioned_user_ids'] = [OUTSIDER]
+
+    assert state.run()[1] in (400, 422)
+    assert not state.added
+    assert not state.notified
+    assert state.question.meta['mentioned_user_ids'] == []
+
+
 def test_message_attachment_edit_adds_and_removes_items():
     class Attachment:
         def __init__(self, filepath):

@@ -240,6 +240,45 @@ def add_participant_to_conversation(
     return participant_model
 
 
+def add_message_mentioned_participants(session, conversation, project_id, initiator_id, mentioned_user_ids):
+    present_user_ids = {
+        str((participant.entity_meta or {}).get('id'))
+        for participant in conversation.participants
+        if participant.entity_name == ParticipantTypes.user
+    }
+    for user_id in mentioned_user_ids:
+        if str(user_id) in present_user_ids:
+            continue
+        try:
+            add_participant_to_conversation(
+                session=session,
+                participant=ParticipantCreate(
+                    entity_name=ParticipantTypes.user,
+                    entity_meta=ParticipantEntityUser(id=user_id),
+                ),
+                conversation=conversation,
+                project_id=project_id,
+                initiator_id=initiator_id,
+            )
+        except ParticipantAlreadyAddedException:
+            continue
+        present_user_ids.add(str(user_id))
+
+
+def notify_message_mentions(project_id, conversation, initiator_id, message_id, mentioned_user_ids):
+    for user_id in mentioned_user_ids:
+        try:
+            notify_user_mentioned_in_conversation(
+                project_id=project_id,
+                user_id=user_id,
+                conversation=conversation,
+                initiator_id=initiator_id,
+                message_id=str(message_id),
+            )
+        except Exception as ex:
+            log.warning(f'Failed to notify mentioned user {user_id}: {ex}')
+
+
 def _fire_adoption_event(entity_meta, consumer_project_id: int):
     """Fire an adoption counter increment event for a public agent added to a conversation."""
     try:
