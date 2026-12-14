@@ -1,0 +1,134 @@
+"""Server-side sign-in for every stored-login credential type (#7917): the tokens never reach the browser."""
+from typing import Callable, Optional
+from urllib.parse import urlparse
+
+from pylon.core.tools import log
+
+from .entra_host import is_entra_authority_url
+from .mcp_oauth import credential_token_endpoint_allowed, is_same_endpoint
+from .mcp_saved_login import (
+    MCP_LOGIN_TYPE, SavedLoginRefused, _account_from, forget_cached_tokens,
+)
+
+ATLASSIAN_RESOURCES_URL = "https://api.atlassian.com/oauth/token/accessible-resources"
+NO_REFRESH_TOKEN_TEXT = ("The sign-in returned no refresh token, so runs without you cannot use it. "
+                         "Check that the app grants offline access.")
+SITE_BASE_KEYS = ("base_url", "url")
+
+
+def _rpc(timeout: int = 10):
+    from tools import rpc_tools  # pylint: disable=C0415
+    return rpc_tools.RpcMixin().rpc.timeout(timeout)
+
+
+def _host(url) -> str:
+    return (urlparse(str(url or "").strip()).hostname or "").lower()
+
+
+def _atlassian_accessible_resources(access_token: str, data: dict, get: Callable) -> dict:
+    """Atlassian Cloud tokens are per account: pick the site the credential names and keep its cloud_id."""
+    site = next((data.get(k) for k in SITE_BASE_KEYS if data.get(k)), None)
+    if not _host(site):
+        raise SavedLoginRefused("invalid_request", "Set the site URL on the credential before signing in", 400)
+    response = get(ATLASSIAN_RESOURCES_URL, headers={"Authorization": f"Bearer {access_token}",
+                                                     "Accept": "application/json"}, timeout=10)
+    if not response.ok:
+        raise SavedLoginRefused("post_login_failed", "Atlassian did not list the sites of this account", 502)
+    for resource in response.json() or []:
+        if isinstance(resource, dict) and _host(resource.get("url")) == _host(site) and resource.get("id"):
+            return {"cloud_id": str(resource["id"])}
+    raise SavedLoginRefused("site_mismatch", f"This account has no access to {_host(site)}", 403)
+
+
+POST_LOGIN_HOOKS = {"atlassian_accessible_resources": _atlassian_accessible_resources}
+
+
+def run_post_login(name: Optional[str], access_token: str, data: dict, get: Callable = None) -> dict:
+    """Facts a provider needs after sign-in; an unknown hook name fails loudly (D11)."""
+    if not name:
+        return {}
+    hook = POST_LOGIN_HOOKS.get(name)
+    if hook is None:
+        raise SavedLoginRefused("post_login_unknown", f"Unknown sign-in step '{name}'", 500)
+    if get is None:
+        import requests  # pylint: disable=C0415
+        get = requests.get
+    return hook(access_token, data, get)
+
+
+def load_sign_in_target(project_id: int, configuration_uuid: Optional[str], credential_type: Optional[str],
+                        user_id) -> dict:
+    """The credential being signed in, with its client; team = editors and admins, private = only its owner."""
+    if not configuration_uuid or not credential_type:
+        raise SavedLoginRefused("invalid_request", "configuration_uuid and credential_type are required", 400)
+    rpc = _rpc()
+    if not rpc.configurations_can_manage_stored_login(project_id=project_id, user_id=user_id):
+        raise SavedLoginRefused("forbidden", "Viewers cannot log in or out on a team credential", 403)
+    target = rpc.configurations_sign_in_target(project_id=project_id, configuration_uuid=configuration_uuid,
+                                               expected_type=credential_type)
+    if not target:
+        raise SavedLoginRefused("not_found", "Credential not found in this project", 404)
+    if target.get("error"):
+        raise SavedLoginRefused("app_unavailable", target["error"], 400)
+    return target
+
+
+def sign_in_client(target: dict, browser_endpoint: Optional[str]) -> dict:
+    """Client, secret, scope and token endpoint the code is exchanged with; nothing here comes from the browser."""
+    data, app = target.get("data") or {}, target.get("app")
+    if app:
+        scopes = [s for s in app.get("scopes") or [] if s != "offline_access"]
+        if app.get("auto_refresh_token", True) and app.get("provider") == "microsoft_entra":
+            scopes = ["offline_access", *scopes]
+        endpoint = app.get("token_endpoint")
+        if not is_same_endpoint(endpoint or "", browser_endpoint):
+            raise SavedLoginRefused("access_denied", "token_endpoint is not the sign-in address of this app", 403)
+        return {"client_id": app.get("client_id"), "client_secret": app.get("client_secret"),
+                "token_endpoint": endpoint, "scope": " ".join(scopes) or None, "post_login": app.get("post_login")}
+    if not credential_token_endpoint_allowed(target["type"], data, browser_endpoint):
+        raise SavedLoginRefused("access_denied", "token_endpoint is not the sign-in address of this credential", 403)
+    scope = data.get("scopes") or data.get("scope")
+    if isinstance(scope, list):
+        scope = " ".join(scope)
+    if scope and is_entra_authority_url(browser_endpoint) and "offline_access" not in scope.split():
+        scope = f"offline_access {scope}"
+    return {"client_id": data.get("client_id"), "client_secret": data.get("client_secret"),
+            "token_endpoint": browser_endpoint, "scope": scope or None, "post_login": None}
+
+
+def save_signed_in_login(project_id: int, target: dict, token_data: dict, post_login: Optional[str]) -> dict:
+    """Run the provider's post-login step, save the login and drop cached tokens; return no token at all."""
+    refresh = token_data.get("refresh_token")
+    if not refresh:
+        raise SavedLoginRefused("no_refresh_token", NO_REFRESH_TOKEN_TEXT, 422)
+    facts = run_post_login(post_login, token_data.get("access_token") or "", target.get("data") or {})
+    account = _account_from(token_data)
+    saved = _rpc().configurations_save_stored_login(
+        project_id=target["project_id"], configuration_uuid=target["uuid"], expected_type=target["type"],
+        fields={"refresh_token": refresh}, login_meta={"account": account, **facts})
+    if not saved:
+        raise SavedLoginRefused("conflict", "The credential changed meanwhile; try the sign-in again", 409)
+    forget_cached_tokens(target["uuid"])
+    log.info("Login saved on %s credential %s", target["type"], target["uuid"])
+    return {"account": account, "saved": True}
+
+
+# Known types, used when the registry cannot be read; a failed read must not refuse every sign-in
+KNOWN_SERVER_SAVED_TYPES = frozenset({MCP_LOGIN_TYPE, "dataverse", "teams", "outlook", "sharepoint", "ms_graph",
+                                      "jira", "confluence"})
+
+
+def is_server_saved(credential_type: Optional[str], login_types: Callable = None) -> bool:
+    """Types whose login only Main holds: every registry type, the Microsoft/Dataverse types and mcp_login."""
+    if not credential_type:
+        return False
+    if credential_type in (MCP_LOGIN_TYPE, "dataverse"):
+        return True
+    if login_types is None:
+        from .stored_login_store import oauth_login_types  # pylint: disable=C0415
+        login_types = oauth_login_types
+    try:
+        return credential_type in login_types()
+    except Exception:  # pylint: disable=W0703
+        log.warning("OAuth login types not read; using the known list for %s", credential_type)
+        return credential_type in KNOWN_SERVER_SAVED_TYPES

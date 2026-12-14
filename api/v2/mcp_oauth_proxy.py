@@ -91,6 +91,12 @@ def _may_send_stored_secret(project_id: int, token_endpoint: str, credential_sou
     return "models.applications.tool.patch" in user_permissions
 
 
+def _tokens_withheld(data) -> bool:
+    # Only a refresh of a saved credential is refused: its login stays in Main; a browser-only login still works
+    from ...utils.stored_login_exchange import is_server_saved  # pylint: disable=C0415
+    return data.grant_type == 'refresh_token' and bool(data.configuration_uuid) and is_server_saved(data.credential_type)
+
+
 class ProjectAPI(api_tools.APIModeHandler):
     @register_openapi(
         name="MCP OAuth Token Proxy",
@@ -129,6 +135,12 @@ class ProjectAPI(api_tools.APIModeHandler):
         client_secret = data.client_secret
         scope = data.scope
         saved_login = None
+        named_type = data.credential_type
+        if data.save_login and named_type and named_type != 'mcp_login':
+            return self._sign_in(project_id, data)
+        if not data.save_login and named_type and _tokens_withheld(data):
+            return {"error": "access_denied",
+                    "error_description": "This credential signs in with a saved login only"}, 403
         if data.save_login:
             from ...utils.mcp_saved_login import (  # pylint: disable=C0415
                 SavedLoginRefused, check_login_target, load_login_credential,
@@ -422,6 +434,31 @@ class ProjectAPI(api_tools.APIModeHandler):
             return {"error": "internal_error", "error_description": str(e)}, 500
 
 
+    def _sign_in(self, project_id: int, data):
+        """#7917 saved sign-in of any provider credential: exchange, post-login, save; returns no token."""
+        from ...utils.mcp_saved_login import SavedLoginRefused  # pylint: disable=C0415
+        from ...utils.stored_login_exchange import (  # pylint: disable=C0415
+            is_server_saved, load_sign_in_target, save_signed_in_login, sign_in_client,
+        )
+        if (data.grant_type or 'authorization_code') != 'authorization_code' or not data.code or not data.redirect_uri:
+            return {"error": "invalid_request", "error_description": "A saved sign-in needs a code and redirect_uri"}, 400
+        if not is_server_saved(data.credential_type):
+            return {"error": "invalid_request", "error_description": "This credential type keeps no saved login"}, 400
+        try:
+            target = load_sign_in_target(project_id, data.configuration_uuid, data.credential_type,
+                                         auth.current_user().get('id'))
+            client = sign_in_client(target, data.token_endpoint)
+            token_data = exchange_token(
+                token_endpoint=client['token_endpoint'], code=data.code, redirect_uri=data.redirect_uri,
+                client_id=client['client_id'], client_secret=client['client_secret'],
+                code_verifier=data.code_verifier, scope=client['scope'], resource=data.resource)
+            return save_signed_in_login(project_id, target, token_data, client['post_login']), 200
+        except SavedLoginRefused as e:
+            return {"error": e.code, "error_description": str(e)}, e.status
+        except ValueError as e:
+            log.warning(f"Saved sign-in: token exchange failed ({type(e).__name__})")
+            return {"error": "token_exchange_failed", "error_description": str(e)}, 400
+
     @register_openapi(
         name="Log out MCP saved login",
         description="Remove the saved MCP login of an mcp_login credential and its cached access tokens.",
@@ -442,12 +479,19 @@ class ProjectAPI(api_tools.APIModeHandler):
             MCP_LOGIN_TYPE, SavedLoginRefused, forget_cached_tokens, load_login_credential,
         )
         configuration_uuid = request.args.get('configuration_uuid')
+        credential_type = request.args.get('credential_type') or MCP_LOGIN_TYPE
         try:
-            load_login_credential(project_id, configuration_uuid, auth.current_user().get('id'))
+            if credential_type == MCP_LOGIN_TYPE:
+                load_login_credential(project_id, configuration_uuid, auth.current_user().get('id'))
+            else:
+                from ...utils.stored_login_exchange import is_server_saved, load_sign_in_target  # pylint: disable=C0415
+                if not is_server_saved(credential_type):
+                    return {"error": "invalid_request", "error_description": "No saved login for this type"}, 400
+                load_sign_in_target(project_id, configuration_uuid, credential_type, auth.current_user().get('id'))
         except SavedLoginRefused as e:
             return {"error": e.code, "error_description": str(e)}, e.status
         self.module.context.rpc_manager.timeout(10).configurations_clear_stored_login(
-            project_id=project_id, configuration_uuid=configuration_uuid, expected_type=MCP_LOGIN_TYPE)
+            project_id=project_id, configuration_uuid=configuration_uuid, expected_type=credential_type)
         forget_cached_tokens(configuration_uuid)
         return {"ok": True}, 200
 
