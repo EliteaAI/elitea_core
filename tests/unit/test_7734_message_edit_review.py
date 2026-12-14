@@ -1,5 +1,5 @@
 import ast
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from enum import Enum
 from pathlib import Path
 from types import SimpleNamespace
@@ -8,7 +8,7 @@ from uuid import UUID
 
 import pytest
 from pydantic import BaseModel, Field, ValidationError, model_validator
-from sqlalchemy import Boolean, Column, ForeignKey, Integer, JSON, String, create_engine, or_
+from sqlalchemy import Boolean, Column, ForeignKey, Integer, JSON, String, UniqueConstraint, create_engine, or_
 from sqlalchemy.exc import IntegrityError, PendingRollbackError
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 
@@ -76,6 +76,7 @@ def edit_request(edit_schema):
 
     class ParticipantMapping(base):
         __tablename__ = 'participant_mapping'
+        __table_args__ = (UniqueConstraint('participant_id', 'conversation_id'),)
         id = Column(Integer, primary_key=True)
         participant_id = Column(Integer, ForeignKey('participants.id'))
         conversation_id = Column(Integer, ForeignKey('conversations.id'))
@@ -181,8 +182,9 @@ def edit_request(edit_schema):
         ],
         'get_entity_details': get_entity_details, 'get_participant_settings': lambda **_kwargs: {},
         'serialize': lambda value: value, 'IntegrityError': IntegrityError,
-        'PendingRollbackError': PendingRollbackError,
+        'PendingRollbackError': PendingRollbackError, 'nullcontext': nullcontext,
     })
+    state.helpers = participant_helpers
 
     def added(_project_id, participant, _conversation, _initiator):
         assert state.commits
@@ -266,6 +268,51 @@ def test_failed_participant_addition_rolls_back_and_retry_notifies(edit_request)
     assert edit_request.run()[1] == 200
     assert edit_request.session.query(edit_request.mapping).count() == 2
     assert edit_request.notifications == [12, 13]
+
+
+@pytest.mark.parametrize('constraint,status', [
+    ('_participant_conversation_uc', 200),
+    ('another_constraint', 500),
+])
+def test_concurrent_participant_insert_only_ignores_matching_conflict(edit_request, constraint, status):
+    session = edit_request.session
+    conversation = session.get(edit_request.group, 1).conversation
+    assert conversation.participants == []
+    participant = edit_request.participant(id=3, entity_name='user', entity_meta={'id': 12}, meta={'user_name': 'Ben'})
+    session.add(participant)
+    session.add(edit_request.mapping(participant_id=3, conversation_id=conversation.id, entity_settings={}))
+    session.commit()
+    edit_request.commits = 0
+
+    original_add = edit_request.helpers['add_participant_to_conversation']
+
+    def concurrent_add(**kwargs):
+        try:
+            return original_add(**kwargs)
+        except IntegrityError as exc:
+            origin = Exception('duplicate')
+            origin.diag = SimpleNamespace(constraint_name=constraint)
+            raise IntegrityError(exc.statement, exc.params, origin) from exc
+
+    edit_request.helpers['add_participant_to_conversation'] = concurrent_add
+
+    assert edit_request.run()[1] == status
+    assert session.query(edit_request.mapping).count() == 1
+    assert session.get(edit_request.text, 1).content == ('edited' if status == 200 else 'original')
+    assert edit_request.notifications == ([12] if status == 200 else [])
+
+
+def test_duplicate_constraint_without_existing_participant_fails(edit_request):
+    def failed_add(**_kwargs):
+        origin = Exception('duplicate')
+        origin.diag = SimpleNamespace(constraint_name='_participant_conversation_uc')
+        raise IntegrityError(None, None, origin)
+
+    edit_request.helpers['add_participant_to_conversation'] = failed_add
+
+    assert edit_request.run()[1] == 500
+    assert edit_request.session.get(edit_request.text, 1).content == 'original'
+    assert not edit_request.notifications
 
 
 @pytest.mark.parametrize('author_id', [2, None])

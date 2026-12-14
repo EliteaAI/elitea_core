@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from typing import Optional, Tuple
 
 from pylon.core.tools import log
@@ -267,19 +268,34 @@ def add_message_mentioned_participants(
     for user_id in mentioned_user_ids:
         if str(user_id) in present_user_ids:
             continue
+        savepoint = session.begin_nested() if not commit else nullcontext()
         try:
-            participant = add_participant_to_conversation(
-                session=session,
-                participant=ParticipantCreate(
-                    entity_name=ParticipantTypes.user,
-                    entity_meta=ParticipantEntityUser(id=user_id),
-                ),
-                conversation=conversation,
-                project_id=project_id,
-                initiator_id=initiator_id,
-                commit=commit,
-            )
+            with savepoint:
+                participant = add_participant_to_conversation(
+                    session=session,
+                    participant=ParticipantCreate(
+                        entity_name=ParticipantTypes.user,
+                        entity_meta=ParticipantEntityUser(id=user_id),
+                    ),
+                    conversation=conversation,
+                    project_id=project_id,
+                    initiator_id=initiator_id,
+                    commit=commit,
+                )
         except ParticipantAlreadyAddedException:
+            continue
+        except IntegrityError as exc:
+            constraint = getattr(getattr(exc.orig, 'diag', None), 'constraint_name', None)
+            if commit or constraint != '_participant_conversation_uc':
+                raise
+            session.expire(conversation, ['participants'])
+            if not any(
+                participant.entity_name == ParticipantTypes.user
+                and str((participant.entity_meta or {}).get('id')) == str(user_id)
+                for participant in conversation.participants
+            ):
+                raise
+            present_user_ids.add(str(user_id))
             continue
         present_user_ids.add(str(user_id))
         added.append(participant)

@@ -2,6 +2,7 @@ from flask import request
 from uuid import uuid4
 from sqlalchemy.orm import joinedload
 from pydantic import ValidationError
+from pylon.core.tools import log
 
 from tools import api_tools, auth, db, config as c, serialize, register_openapi, this
 
@@ -27,7 +28,9 @@ from ...utils.sio_utils import SioEvents, SioValidationError
 from ...utils.project_capabilities import pop_project_capabilities
 from ...utils.skill_participant_utils import pop_chat_skills, pop_skill_dispatch, record_skill_run
 from ...utils.conversation_access import check_mentions, check_post_access, newly_mentioned_user_ids
-from ...utils.participant_utils import add_message_mentioned_participants, notify_message_mentions
+from ...utils.participant_utils import (
+    add_message_mentioned_participants, notify_message_mentions, notify_user_added_to_conversation,
+)
 from ...utils.sio_utils import get_chat_room
 
 
@@ -127,8 +130,31 @@ class PromptLibAPI(api_tools.APIModeHandler):
                 if checked and guardrail_notice is None and (reply_msg.meta or {}).get('input_guardrail'):
                     # The edit is clean: the old notice no longer describes the stored text
                     reply_msg.meta = {k: v for k, v in reply_msg.meta.items() if k != 'input_guardrail'}
-                session.commit()
+                try:
+                    added_participants = []
+                    if mentioned_user_ids is not None:
+                        added_participants = add_message_mentioned_participants(
+                            session, conversation, project_id, user_id, mentioned_user_ids, commit=False,
+                        )
+                        reply_msg.meta = {**(reply_msg.meta or {}), 'mentioned_user_ids': mentioned_user_ids}
+                    session.commit()
+                except Exception:
+                    session.rollback()
+                    log.exception("Failed to save edited message and mentioned participants")
+                    return {'error': 'Failed to save edited message and mentioned participants'}, 500
                 session.refresh(reply_msg)
+                if mentioned_user_ids is not None:
+                    for participant in added_participants:
+                        try:
+                            notify_user_added_to_conversation(project_id, participant, conversation, user_id)
+                        except Exception:
+                            log.exception("Failed to notify added participant")
+                    notify_message_mentions(project_id, conversation, user_id, reply_msg.uuid, newly_mentioned_ids)
+                    self.module.context.sio.emit(
+                        event=SioEvents.chat_message_sync,
+                        data=serialize(MessageGroupDetail.model_validate(reply_msg)),
+                        room=get_chat_room(conversation.uuid),
+                    )
 
             raw_predict_payload = {
                 **parsed.model_dump(exclude={'mentioned_user_ids'}), **parsed.payload, 'project_id': project_id,
@@ -289,19 +315,6 @@ class PromptLibAPI(api_tools.APIModeHandler):
                     if parsed.sid:
                         return serialize(MessageGroupDetail.model_validate(msg_group)), 200
                     return {'error': str(e.error)}, 400
-                if mentioned_user_ids is not None:
-                    add_message_mentioned_participants(
-                        session, conversation, project_id, user_id, mentioned_user_ids,
-                    )
-                    reply_msg.meta = {**(reply_msg.meta or {}), 'mentioned_user_ids': mentioned_user_ids}
-                    session.commit()
-                    session.refresh(reply_msg)
-                    notify_message_mentions(project_id, conversation, user_id, reply_msg.uuid, newly_mentioned_ids)
-                    self.module.context.sio.emit(
-                        event=SioEvents.chat_message_sync,
-                        data=serialize(MessageGroupDetail.model_validate(reply_msg)),
-                        room=get_chat_room(conversation.uuid),
-                    )
                 # load new regenerated message items
                 session.refresh(msg_group)
                 return serialize(MessageGroupDetail.model_validate(msg_group)), 200

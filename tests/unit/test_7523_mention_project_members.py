@@ -179,8 +179,12 @@ def regenerate_mentions(mentions):
     )
     state = types.SimpleNamespace(
         added=[], notified=[], emitted=[], rollback=False, blocked=False, dispatch_blocked=False,
-        denied=False, user_id=SENDER, cleared=[],
+        dispatch_sio_error=False, denied=False, user_id=SENDER, cleared=[], commits=0,
+        fail_add=False, fail_commit=False,
     )
+
+    class DispatchError(Exception):
+        error = 'dispatch failed'
 
     class Query:
         def __init__(self, value=None):
@@ -200,6 +204,8 @@ def regenerate_mentions(mentions):
     class Session:
         def __init__(self):
             self.groups = iter([answer, question, answer])
+            self.saved_text = question.message_items[0].content
+            self.saved_meta = dict(question.meta)
 
         def __enter__(self):
             return self
@@ -211,13 +217,19 @@ def regenerate_mentions(mentions):
             return Query(next(self.groups) if model is Group else None)
 
         def commit(self):
-            pass
+            if state.fail_commit:
+                raise RuntimeError('commit failed')
+            self.saved_text = question.message_items[0].content
+            self.saved_meta = dict(question.meta)
+            state.commits += 1
 
         def refresh(self, _item):
             pass
 
         def rollback(self):
             state.rollback = True
+            question.message_items[0].content = self.saved_text
+            question.meta = self.saved_meta
 
     def guardrail(content, *_args, **_kwargs):
         if state.blocked:
@@ -227,6 +239,19 @@ def regenerate_mentions(mentions):
     def dispatch(*_args, **_kwargs):
         if state.dispatch_blocked:
             raise Blocked()
+        if state.dispatch_sio_error:
+            raise DispatchError()
+
+    def add_participants(*args, **kwargs):
+        assert kwargs['commit'] is False
+        if state.fail_add:
+            raise RuntimeError('participant lookup failed')
+        state.added.append(args[-1])
+        return []
+
+    def notify_mentions(*args):
+        assert state.commits
+        state.notified.extend(args[-1])
 
     parsed_model = edit_models()['SioRegenerateModel']
     raw = {
@@ -255,7 +280,7 @@ def regenerate_mentions(mentions):
         'check_post_access': lambda *_args: ({'error': 'denied'}, 403) if state.denied else None,
         'check_mentions': mentions.check, 'newly_mentioned_user_ids': mentions.newly_mentioned,
         'TextMessageItem': Text, 'check_chat_input': guardrail, 'participant_entity': lambda _item: None,
-        'InputGuardrailBlockedError': Blocked, 'SioValidationError': type('SioValidationError', (Exception,), {}),
+        'InputGuardrailBlockedError': Blocked, 'SioValidationError': DispatchError,
         'SioPredictModel': types.SimpleNamespace(model_validate=lambda _raw: types.SimpleNamespace(
             attachments_info=None,
         )),
@@ -272,8 +297,10 @@ def regenerate_mentions(mentions):
         'pop_skill_dispatch': lambda *_args: ({}, None), 'record_skill_run': lambda *_args: None,
         'pop_chat_skills': lambda _payload: {}, 'pop_project_capabilities': lambda _payload: {},
         '_chat_trigger_kwargs': lambda _rpc: {},
-        'add_message_mentioned_participants': lambda *_args: state.added.append(_args[-1]),
-        'notify_message_mentions': lambda *_args: state.notified.extend(_args[-1]),
+        'add_message_mentioned_participants': add_participants,
+        'notify_user_added_to_conversation': lambda *_args: None,
+        'log': types.SimpleNamespace(exception=lambda *_args: None),
+        'notify_message_mentions': notify_mentions,
         'get_chat_room': lambda _uuid: 'room',
         'SioEvents': types.SimpleNamespace(chat_predict=types.SimpleNamespace(value='predict'), chat_message_sync='sync'),
         'serialize': lambda value: value,
@@ -322,13 +349,48 @@ def test_regenerate_distinguishes_omitted_mentions_from_removed_mentions(regener
     assert not state.notified
 
 
-@pytest.mark.parametrize('failure', ['guardrail', 'dispatch_guardrail', 'access', 'owner', 'invalid_mention'])
+def test_regenerate_dispatch_refusal_keeps_saved_edit_and_mentions_in_sync(regenerate_mentions):
+    state = regenerate_mentions
+    state.dispatch_blocked = True
+
+    assert state.run()[1] == 422
+    assert state.question.message_items[0].content == 'edited @Ben Brown'
+    assert state.question.meta['mentioned_user_ids'] == [BEN]
+    assert state.added == [[BEN]]
+    assert state.notified == [BEN]
+    assert [event['event'] for event in state.emitted] == ['sync']
+
+
+@pytest.mark.parametrize('sid,status', [('', 400), ('socket', 200)])
+def test_regenerate_dispatch_validation_error_keeps_saved_mentions(regenerate_mentions, sid, status):
+    state = regenerate_mentions
+    state.raw['sid'] = sid
+    state.dispatch_sio_error = True
+
+    assert state.run()[1] == status
+    assert state.question.message_items[0].content == 'edited @Ben Brown'
+    assert state.question.meta['mentioned_user_ids'] == [BEN]
+    assert state.notified == [BEN]
+
+
+@pytest.mark.parametrize('failure', ['fail_add', 'fail_commit'])
+def test_regenerate_save_failure_rolls_back_edit_and_never_notifies(regenerate_mentions, failure):
+    state = regenerate_mentions
+    setattr(state, failure, True)
+
+    assert state.run()[1] == 500
+    assert state.rollback
+    assert state.question.message_items[0].content == 'original'
+    assert state.question.meta['mentioned_user_ids'] == []
+    assert not state.notified
+    assert not state.emitted
+
+
+@pytest.mark.parametrize('failure', ['guardrail', 'access', 'owner', 'invalid_mention'])
 def test_regenerate_refusals_never_add_or_notify_mentions(regenerate_mentions, failure):
     state = regenerate_mentions
     if failure == 'guardrail':
         state.blocked = True
-    elif failure == 'dispatch_guardrail':
-        state.dispatch_blocked = True
     elif failure == 'access':
         state.denied = True
     elif failure == 'owner':
