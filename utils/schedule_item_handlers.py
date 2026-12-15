@@ -178,7 +178,7 @@ def _governance_notice(module, session, project_id: int, row, saver_id: int):
 def _start_run(session, project_id: int, schedule_id: int, entity_type: str, target: dict, trigger: str,
                user_id: int, owner_request):
     """Insert the running run, start it and answer 202; 409 `run_active` when the schedule has an active run."""
-    run_id = insert_run(session, schedule_id, trigger, user_id, entity_type=entity_type)
+    run_id = insert_run(session, schedule_id, trigger, user_id)
     if run_id is None:
         session.rollback()  # a draft written for this call must not stay half-saved
         active_id = session.scalar(select(EntityScheduleRun.id).where(

@@ -150,3 +150,58 @@ def test_index_schedules_get_no_platform_run_id(monkeypatch):
     metadata, table = _runs_table(with_column=True)
     claim = _claim_module(monkeypatch, table)
     assert claim.PLATFORM_RUN_ENTITIES == ("agent", "pipeline")
+
+
+class _Orig(Exception):
+    def __init__(self, pgcode):
+        super().__init__(pgcode)
+        self.pgcode = pgcode
+
+
+class _BrokenSession:
+    """A session whose query raises a real DBAPIError with the given SQLSTATE."""
+
+    def __init__(self, pgcode):
+        self.pgcode = pgcode
+
+    def begin_nested(self):
+        return types.SimpleNamespace(__enter__=lambda *_: None, __exit__=lambda *_: False)
+
+    def _fail(self, *_a, **_k):
+        from sqlalchemy.exc import OperationalError
+        raise OperationalError("select", {}, _Orig(self.pgcode))
+
+    scalar = scalars = execute = _fail
+
+
+class _Nested:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+@pytest.fixture
+def helpers(monkeypatch):
+    _, table = _runs_table(with_column=True)
+    _claim_module(monkeypatch, table)
+    models = sys.modules["plugins.elitea_core.models.entity_schedule"]
+    models.RUN_PLATFORM_ID = table.c.platform_run_id
+    models.EntityScheduleRun = table  # a Table is selectable and exposes `.__table__`-free columns for the query
+    models.EntityScheduleRun.__table__ = table
+    monkeypatch.setitem(sys.modules, "plugins.elitea_core.utils.schedule_run_platform_id", None)
+    return load("utils/schedule_run_platform_id.py", fresh=True)
+
+
+@pytest.mark.parametrize("name, args", [("platform_run_id_of", (7,)), ("run_of_platform_id", ("x",)),
+                                        ("platform_run_ids", ([7],))])
+def test_a_missing_column_reads_as_no_id_but_other_database_errors_propagate(helpers, name, args):
+    from sqlalchemy.exc import DBAPIError
+    session = _BrokenSession("42703")
+    session.begin_nested = lambda: _Nested()
+    assert getattr(helpers, name)(session, *args) in (None, {})
+    session = _BrokenSession("08006")  # connection failure: must not read as "no id"
+    session.begin_nested = lambda: _Nested()
+    with pytest.raises(DBAPIError):
+        getattr(helpers, name)(session, *args)

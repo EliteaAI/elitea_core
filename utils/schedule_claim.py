@@ -135,8 +135,7 @@ def running_webhook_runs(session, row_ids=None) -> dict[int, int]:
     return dict(session.execute(query).all())
 
 
-def insert_run(session, schedule_id: int | None, trigger: str, requested_by: int | None = None,
-               entity_type: str | None = None) -> int | None:
+def insert_run(session, schedule_id: int | None, trigger: str, requested_by: int | None = None) -> int | None:
     """Insert a running run and copy `running` to its schedule; None when the active-run unique index already holds one.
 
     The copy is in the same transaction, so the list never shows the previous status for a running run (R1.5).
@@ -149,7 +148,7 @@ def insert_run(session, schedule_id: int | None, trigger: str, requested_by: int
             session.add(run)
     except IntegrityError:
         return None
-    if entity_type is None or entity_type in PLATFORM_RUN_ENTITIES:  # before the 202, so the caller can poll (#7989)
+    if _gets_platform_run_id(session, schedule_id):  # before the 202, so the caller can poll (#7989)
         mint_platform_run_id(session, run.id)
     if schedule_id is not None:
         values = {'last_run_status': 'running'}
@@ -159,9 +158,17 @@ def insert_run(session, schedule_id: int | None, trigger: str, requested_by: int
     return run.id
 
 
-def insert_cron_run(session, schedule_id: int, entity_type: str | None = None) -> int | None:
+def _gets_platform_run_id(session, schedule_id: int | None) -> bool:
+    """A Test Run (no schedule) is an agent or pipeline run; an index schedule's task never runs under the id."""
+    if schedule_id is None:
+        return True
+    entity_type = session.scalar(select(EntitySchedule.entity_type).where(EntitySchedule.id == schedule_id))
+    return entity_type is None or entity_type in PLATFORM_RUN_ENTITIES
+
+
+def insert_cron_run(session, schedule_id: int) -> int | None:
     """Insert a running cron run; None when the active-run unique index already holds one."""
-    return insert_run(session, schedule_id, 'cron', entity_type=entity_type)
+    return insert_run(session, schedule_id, 'cron')
 
 
 def fail_run(session, run_id: int, reason: str) -> int | None:
