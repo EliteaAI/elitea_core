@@ -1,5 +1,6 @@
 """Helpers for toolkit ``meta``."""
 
+import json
 import re
 
 
@@ -84,7 +85,35 @@ def mcp_runs_unattended(toolkit_type, settings) -> bool:
     if is_internal_mcp(settings):
         return True
     # A prebuilt server can get OAuth from the admin config or a 401 at run time, so only a plain MCP is judged here
-    return (toolkit_type or '') == 'mcp' and not mcp_needs_sign_in(settings)
+    if (toolkit_type or '') != 'mcp':
+        return False
+    # The runtime sends a configured Authorization header and never starts OAuth, whatever OAuth fields are set (#7988)
+    headers = settings.get('headers') if isinstance(settings, dict) else None
+    return has_configured_authorization(headers) or not mcp_needs_sign_in(settings)
+
+
+# Twin of elitea_sdk.runtime.utils.mcp_oauth (has_configured_authorization); tests share its cases (#7988)
+_AUTHORIZATION_SCHEMES = frozenset({'bearer', 'basic', 'token'})
+_MCP_PARAM_PLACEHOLDER_RE = re.compile(r'(?<!\{)\{(\w+)\}(?!\})')
+
+
+def has_configured_authorization(headers) -> bool:
+    """Whether MCP headers carry an ``Authorization`` credential the runtime sends instead of starting OAuth."""
+    if isinstance(headers, str) and headers.strip():
+        try:
+            headers = json.loads(headers)
+        except ValueError:
+            return False
+    if not isinstance(headers, dict):
+        return False
+    key = next((k for k in headers if isinstance(k, str) and k.lower() == 'authorization'), None)
+    if key is None:
+        return False
+    value = headers[key]
+    if isinstance(value, str) and _MCP_PARAM_PLACEHOLDER_RE.search(value):
+        return False
+    parts = str(value or '').split()
+    return bool(parts) and not (len(parts) == 1 and parts[0].lower() in _AUTHORIZATION_SCHEMES)
 
 
 def is_internal_mcp(settings) -> bool:
