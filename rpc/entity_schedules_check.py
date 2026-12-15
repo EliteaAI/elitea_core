@@ -143,7 +143,7 @@ def _dispatch_project(project_id: int, entity_types: list[str], room: int) -> in
                 if not claim_schedule(session, schedule_id, seen_next_run, next_run):
                     session.rollback()
                     continue  # another replica took this due time
-                run_id = insert_cron_run(session, schedule_id)
+                run_id = insert_cron_run(session, schedule_id, entity_type)
                 session.commit()  # the claim stays even when an active run blocks this one
                 if run_id is None:  # the overlap is recorded, not dropped
                     try:

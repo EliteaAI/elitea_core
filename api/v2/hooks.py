@@ -9,6 +9,7 @@ from ...utils.constants import PROMPT_LIB_MODE  # pylint: disable=E0402
 from ...utils.error_text import NOT_FOUND_TEXT
 from ...utils.schedule_claim import fail_run
 from ...utils.schedule_dispatch import START_FAILED, start_schedule_run
+from ...utils.schedule_run_platform_id import platform_run_id_of
 from ...utils.schedule_prerun import (
     ACCESS_CHECK_UNAVAILABLE, OWNER_LOST_ACCESS, PRINCIPAL_MISMATCH, check_owner_access, check_principal,
 )
@@ -101,6 +102,7 @@ class HooksAPI(api_tools.APIModeHandler):  # pylint: disable=R0903
             if run_id is None:
                 session.rollback()
                 return _busy('run_in_progress'), 'busy'
+            platform_run_id = platform_run_id_of(session, run_id)
             session.commit()
         if not start_schedule_run(row.entity_type, project_id, row.id, run_id, payload=body, delivery=delivery):
             with db.get_session(project_id) as session:
@@ -109,7 +111,7 @@ class HooksAPI(api_tools.APIModeHandler):  # pylint: disable=R0903
                 session.commit()
             return _busy('no_free_slot'), 'busy'
         _record(project_id, row.id, 'accepted', now)
-        return ({'run_id': run_id}, 202), 'accepted'
+        return ({'run_id': run_id, 'platform_run_id': platform_run_id}, 202), 'accepted'
 
 
 class API(api_tools.APIBase):  # pylint: disable=R0903

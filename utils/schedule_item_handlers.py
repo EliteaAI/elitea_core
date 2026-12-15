@@ -28,6 +28,7 @@ from ..models.pd.entity_schedule import (
 )
 from ..models.pd.schedule_list import MAX_DB_ID, DbId, RunFilters
 from ..models.pd.schedule_run import ScheduleRunDecision, ScheduleRunRequest
+from .schedule_run_platform_id import platform_run_id_of, platform_run_ids
 from .error_text import public_event, public_reason
 from .schedule_access import (
     SCHEDULE_PERMISSIONS,
@@ -177,7 +178,7 @@ def _governance_notice(module, session, project_id: int, row, saver_id: int):
 def _start_run(session, project_id: int, schedule_id: int, entity_type: str, target: dict, trigger: str,
                user_id: int, owner_request):
     """Insert the running run, start it and answer 202; 409 `run_active` when the schedule has an active run."""
-    run_id = insert_run(session, schedule_id, trigger, user_id)
+    run_id = insert_run(session, schedule_id, trigger, user_id, entity_type=entity_type)
     if run_id is None:
         session.rollback()  # a draft written for this call must not stay half-saved
         active_id = session.scalar(select(EntityScheduleRun.id).where(
@@ -185,12 +186,13 @@ def _start_run(session, project_id: int, schedule_id: int, entity_type: str, tar
             EntityScheduleRun.status.in_(ACTIVE_STATUSES),
         ))
         return refusal("run_active", "A run of this schedule is active", 409, active_run_id=active_id)
+    platform_run_id = platform_run_id_of(session, run_id)
     session.commit()
     if not start_schedule_run(entity_type, project_id, schedule_id, run_id, owner_request):
         fail_run(session, run_id, START_FAILED)
         session.commit()
         return refusal("run_start_failed", "The run could not start", 500)
-    return {"run_id": run_id, **target}, 202
+    return {"run_id": run_id, "platform_run_id": platform_run_id, **target}, 202
 
 
 def _sample_body_error(row, body):
@@ -224,12 +226,13 @@ def _start_sample_run(session, project_id: int, row, payload: str, requested_by:
             EntityScheduleRun.schedule_id == schedule_id, EntityScheduleRun.trigger == "test",
             EntityScheduleRun.status.in_(ACTIVE_STATUSES)))
         return refusal("run_active", "A sample run of this webhook is active", 409, active_run_id=active_id)
+    platform_run_id = platform_run_id_of(session, run_id)
     session.commit()
     if not start_schedule_run(row.entity_type, project_id, schedule_id, run_id, payload=payload.encode("utf-8")):
         fail_run(session, run_id, START_FAILED)
         session.commit()
         return refusal("run_start_failed", "The run could not start", 500)
-    return {"run_id": run_id, "application_id": row.application_id}, 202
+    return {"run_id": run_id, "platform_run_id": platform_run_id, "application_id": row.application_id}, 202
 
 
 def _runs_page(session, where: list, query: RunsQuery) -> tuple[dict, list]:
@@ -250,11 +253,13 @@ def _runs_page(session, where: list, query: RunsQuery) -> tuple[dict, list]:
     # One lookup for the whole page: a call per row would cost a query per run
     labels = version_labels(session, [row["version_id"] for row in rows])
     uuids = conversation_uuids(session, [row["conversation_id"] for row in rows])
+    platform_ids = platform_run_ids(session, [row["id"] for row in rows])
     usage_runs = [SimpleNamespace(id=row["id"], conversation_uuid=uuids.get(row["conversation_id"]),
                                   conversation_id=row["conversation_id"], started_at=row["started_at"],
                                   finished_at=row["finished_at"]) for row in rows]
     return {"total": total, "rows": [
-        {**_run_row(row), "version_label": labels.get(row["version_id"])} for row in rows
+        {**_run_row(row), "platform_run_id": platform_ids.get(row["id"]), "version_label": labels.get(row["version_id"])}
+        for row in rows
     ]}, usage_runs
 
 
@@ -319,6 +324,7 @@ def _run_detail_body(session, project_id: int, run, approval_rule: str | None, v
     events = [public_event(e) for e in merge_events(run.events, tool_events)]
     return {
         **row,
+        "platform_run_id": platform_run_id_of(session, run.id),
         "version_label": version_label(session, run.version_id),
         "principal_label": run.principal_label,
         "risk_outcome": run.risk_outcome,
@@ -1143,6 +1149,7 @@ class ScheduleItemHandlers:
                 log.exception('Test run of %s: cannot build the owner run request', _body_target(body))
                 return refusal("run_start_failed", "The run could not start", 500)
             trimmed = trim_test_runs(session, scope.user_id, **_body_target(body))
+            platform_run_id = platform_run_id_of(session, run_id)
             session.commit()
             started = start_schedule_run(body.entity_type, project_id, None, run_id, owner_request)
             if not started:
@@ -1151,7 +1158,7 @@ class ScheduleItemHandlers:
         remove_trimmed_chats(project_id, trimmed)  # after the commit: a bucket cannot be rolled back
         if not started:
             return refusal("run_start_failed", "The run could not start", 500)
-        return {"run_id": run_id, **_body_target(body)}, 202
+        return {"run_id": run_id, "platform_run_id": platform_run_id, **_body_target(body)}, 202
 
     @auth.decorators.check_api(schedule_check_spec("run"))
     def _decide_run(self, project_id: int, schedule_id: int, run_id: int):

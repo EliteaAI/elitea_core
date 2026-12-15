@@ -5,6 +5,16 @@ from pylon.core.tools import log, web  # pylint: disable=E0611,E0401
 from ..utils import run_progress as rp
 
 
+def rp_schedule_run(project_id, run_id):
+    """(actor id, phase) of the schedule run holding this platform run id; None when there is none."""
+    from tools import db  # pylint: disable=C0415,E0401
+    from ..utils.schedule_run_platform_id import row_phase, run_of_platform_id  # pylint: disable=C0415
+    from ..utils.schedule_runs import run_actor_id  # pylint: disable=C0415
+    with db.get_session(project_id) as session:
+        run = run_of_platform_id(session, run_id)
+        return (run_actor_id(session, run), row_phase(run.status)) if run is not None else None
+
+
 class Method:  # pylint: disable=E1101,R0903
     """Lazily built Redis client (event-node config) and the in-memory leases."""
 
@@ -59,6 +69,18 @@ class Method:  # pylint: disable=E1101,R0903
             self.run_progress_state()["leases"].release(str(meta[rp.RUN_ID_META_KEY]))
 
     @web.method()
+    def _run_progress_from_row(self, project_id, run_id, caller_id, is_admin):
+        """A schedule run TaskNode does not know (not started yet, or ended early) answers from its row (#7989)."""
+        try:
+            found = rp_schedule_run(int(project_id), run_id)
+        except Exception:  # pylint: disable=W0703
+            log.warning("run_progress: schedule run lookup failed for %s", run_id)
+            return {"error": "progress_unavailable"}, 503
+        if found is None or (found[0] != caller_id and not is_admin(found[0])):
+            return {"error": "not_found"}, 404
+        return {"run_id": str(run_id), "phase": found[1], "updated_at": None, "progress": None}, 200
+
+    @web.method()
     def run_progress_get(self, project_id, run_id, caller_id, is_admin):
         """(body, http_status); every unknown or foreign id answers 404 with no side effects."""
         cfg = self.run_progress_settings()
@@ -69,7 +91,9 @@ class Method:  # pylint: disable=E1101,R0903
         snapshot = rp.read_snapshot(redis, run_id)
         view = rp.resolve(run_id, self._run_progress_task_states(), snapshot.get("run"),
                           result_of=self._run_progress_task_result)
-        if not view.known or view.project_id != int(project_id):
+        if not view.known:
+            return self._run_progress_from_row(project_id, run_id, caller_id, is_admin)
+        if view.project_id != int(project_id):
             return {"error": "not_found"}, 404
         if view.user_id != caller_id and not is_admin(view.user_id):
             return {"error": "not_found"}, 404

@@ -1,8 +1,10 @@
 """Due query, claim and cron run insert of the schedule tick, and the event list of a run (EL-7011)."""
+import logging
 from datetime import UTC, datetime
+from uuid import uuid4
 
 from sqlalchemy import and_, func, or_, select, text, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from ..models.entity_schedule import EntitySchedule, EntityScheduleRun
 
@@ -14,7 +16,10 @@ TEXT_LIMIT = 300
 FINISH_LEVELS = {'success': 'success', 'failed': 'error'}  # blocked and skipped are warnings
 # One lock per project: the project cap sums over all its webhooks, so a row lock would let two rows pass together
 WEBHOOK_RUNS_LOCK = "SELECT pg_advisory_xact_lock(hashtext('webhook-runs'), :project_id)"
-RUN_TRIGGERS = ('webhook', 'test')  # a sample run holds a worker as a delivery does
+RUN_TRIGGERS = ('webhook', 'test')
+UNDEFINED_COLUMN = '42703'
+# Only predict runs carry a platform run id; an index task never runs under one (#7989)
+PLATFORM_RUN_ENTITIES = ('agent', 'pipeline')  # a sample run holds a worker as a delivery does
 
 
 def run_event(kind: str, text: str, level: str = 'info', **data) -> dict:
@@ -53,6 +58,30 @@ def append_run_events(session, run_id: int, *events: dict, **columns) -> None:
     run.events = merged if len(merged) <= EVENT_LIMIT else [*merged[:EVENT_LIMIT - 1], merged[-1]]
     for name, value in columns.items():
         setattr(run, name, value)
+
+
+def mint_platform_run_id(session, run_id: int | None) -> str | None:
+    """Write a new platform run id on the run (#7989); None on a schema without the column, the run still starts."""
+    if run_id is None:
+        return None
+    table = EntityScheduleRun.__table__
+    platform_run_id = str(uuid4())
+    try:
+        with session.begin_nested():  # a missing column rolls back this update only
+            session.execute(update(table).where(table.c.id == run_id).values(platform_run_id=platform_run_id))
+    except DBAPIError as error:
+        if _sql_state(error) != UNDEFINED_COLUMN:
+            raise
+        logging.getLogger(__name__).warning(
+            'Schedule run %s: no platform_run_id column; run add_schedule_run_platform_run_id', run_id)
+        return None
+    return platform_run_id
+
+
+def _sql_state(error: DBAPIError) -> str | None:
+    orig = getattr(error, 'orig', None)  # psycopg2 has `pgcode`, psycopg3 `sqlstate`
+    return getattr(orig, 'pgcode', None) or getattr(orig, 'sqlstate', None) or (
+        UNDEFINED_COLUMN if 'no such column' in str(orig) or 'has no column' in str(orig) else None)
 
 
 def due_condition(entity_types):
@@ -106,7 +135,8 @@ def running_webhook_runs(session, row_ids=None) -> dict[int, int]:
     return dict(session.execute(query).all())
 
 
-def insert_run(session, schedule_id: int | None, trigger: str, requested_by: int | None = None) -> int | None:
+def insert_run(session, schedule_id: int | None, trigger: str, requested_by: int | None = None,
+               entity_type: str | None = None) -> int | None:
     """Insert a running run and copy `running` to its schedule; None when the active-run unique index already holds one.
 
     The copy is in the same transaction, so the list never shows the previous status for a running run (R1.5).
@@ -119,6 +149,8 @@ def insert_run(session, schedule_id: int | None, trigger: str, requested_by: int
             session.add(run)
     except IntegrityError:
         return None
+    if entity_type is None or entity_type in PLATFORM_RUN_ENTITIES:  # before the 202, so the caller can poll (#7989)
+        mint_platform_run_id(session, run.id)
     if schedule_id is not None:
         values = {'last_run_status': 'running'}
         if trigger == 'manual':
@@ -127,9 +159,9 @@ def insert_run(session, schedule_id: int | None, trigger: str, requested_by: int
     return run.id
 
 
-def insert_cron_run(session, schedule_id: int) -> int | None:
+def insert_cron_run(session, schedule_id: int, entity_type: str | None = None) -> int | None:
     """Insert a running cron run; None when the active-run unique index already holds one."""
-    return insert_run(session, schedule_id, 'cron')
+    return insert_run(session, schedule_id, 'cron', entity_type=entity_type)
 
 
 def fail_run(session, run_id: int, reason: str) -> int | None:

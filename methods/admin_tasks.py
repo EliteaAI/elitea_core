@@ -677,6 +677,28 @@ class Method:  # pylint: disable=E1101,R0903,W0201
         return run_schedule_test_run_migration(project_ids, dry_run_flag(param))
 
     @web.method()
+    def add_schedule_run_platform_run_id(self, *args, **kwargs):
+        """Admin task: add `platform_run_id` and its index to entity_schedule_runs per project (#7989). Idempotent.
+
+        Param format (optional): "project_id=<all|N>[;dry_run=false]" (dry run by default).
+        """
+        from ..utils.schedule_run_platform_id import PLATFORM_RUN_ID_STATEMENTS  # pylint: disable=C0415
+        from ..utils.schedule_test_run_schema import dry_run_flag  # pylint: disable=C0415
+        from ..utils.skill_publish_schema import apply_project_statements  # pylint: disable=C0415
+
+        param = kwargs.get("param")
+        try:
+            project_ids = _target_project_ids(self.context.rpc_manager, param)
+        except Exception:  # pylint: disable=W0703
+            log.exception("add_schedule_run_platform_run_id: failed to list projects")
+            return {"migrated": 0, "error": "failed to list projects"}
+        if dry_run_flag(param):  # nothing written: say so, so a dry run is not read as done
+            return {"would_migrate": len(project_ids), "migrated": 0, "failed": 0, "failed_projects": [],
+                    "dry_run": True}
+        migrated, failed = apply_project_statements(project_ids, PLATFORM_RUN_ID_STATEMENTS)
+        return {"migrated": len(migrated), "failed": len(failed), "failed_projects": failed, "dry_run": False}
+
+    @web.method()
     def clear_paused_schedule_next_run(self, *args, **kwargs):
         """Admin task: clear next_run of the schedules that were paused before a pause cleared it. Idempotent.
 
