@@ -11,11 +11,13 @@ import json
 import re
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from enum import StrEnum
 from random import shuffle
-from threading import Thread
+from threading import Event, Thread
 
+from arbiter.tasknode.tools import InterruptTaskThread
 from pylon.core.tools import log
 from sqlalchemy import func, or_, select
 from sqlalchemy.dialects.postgresql import insert
@@ -340,11 +342,16 @@ def renew_claim(client, key: str, token: str) -> bool:
     ))
 
 
+def read_slot_count(module) -> int:
+    """How many judgements the platform runs at once."""
+    return module.descriptor.config.get('discovery_check_task_limit', 4)
+
+
 def acquire_slot(module, token: str):
     """One of the platform's judgement slots, waited for briefly; None when the platform stays busy. A fill that
     waits says so, for the fills that hold the slots."""
     client = module.get_redis_client()
-    slots = module.descriptor.config.get('discovery_check_task_limit', 4)
+    slots = read_slot_count(module)
     # Some judgement ends within its 60-second timeout, so a fill that waits that long is handed a slot unless
     # others wait too
     deadline = time.monotonic() + 60
@@ -392,7 +399,7 @@ def fill_project(module, project_id: int, trigger: str, still_claimed, token: st
             untried = True
             continue
         if not still_claimed():
-            log.warning('[Capabilities] The description check of project %s lost its claim and stopped', project_id)
+            log.warning('[Capabilities] The description check of project %s stopped before its end', project_id)
             return
         if settings is None:
             store_result(project_id, entity, hashed, True)
@@ -429,14 +436,14 @@ def fill_project(module, project_id: int, trigger: str, still_claimed, token: st
         raise FillPaused('model_unavailable')
 
 
-def run_fill(module, project_id: int, trigger: str, token: str) -> None:
+def run_fill(module, project_id: int, trigger: str, token: str, is_stopped=lambda: False) -> None:
     """A project's fill, under the claim its starter took; a fill that fails pauses its project. A fill asked for
-    while this one ran is started when it ends."""
+    while this one ran is started when it ends. ``is_stopped`` ends the fill before its next judgement."""
     client, key = module.get_redis_client(), FillKey.CLAIM + str(int(project_id))
     try:
         # A pause tells how the last fill ended; one left by an earlier fill would call this one stalled
         client.delete(FillKey.PAUSE + str(int(project_id)))
-        fill_project(module, project_id, trigger, lambda: renew_claim(client, key, token), token)
+        fill_project(module, project_id, trigger, lambda: not is_stopped() and renew_claim(client, key, token), token)
     except Exception as exc:  # pylint: disable=W0718
         reason = str(exc) if isinstance(exc, FillPaused) else type(exc).__name__
         log.warning('[Capabilities] The description check of project %s is paused (%s)', project_id, reason)
@@ -528,7 +535,7 @@ def describe_project(module, project_id: int) -> dict:
     }
 
 
-def run_admin_fill(module, project_id: int, dry_run: bool = False) -> dict:
+def run_admin_fill(module, project_id: int, dry_run: bool = False, is_stopped=lambda: False) -> dict:
     """The release backfill of one project, run to its end in the caller's thread. It ignores the platform switch,
     so results exist before discovery is turned on, but leaves alone a project that turned discovery off itself.
     A project another fill is checking is left to that fill."""
@@ -541,7 +548,7 @@ def run_admin_fill(module, project_id: int, dry_run: bool = False) -> dict:
     token = claim_fill(module, project_id, 'admin')
     if token is None:
         return {'status': 'running', **describe_project(module, project_id)}
-    run_fill(module, project_id, 'admin', token)
+    run_fill(module, project_id, 'admin', token, is_stopped)
     status = 'paused' if is_paused(module, project_id) else 'filled' if read_project_checks(project_id)['filled'] else 'stopped'
     try:
         return {'status': status, **describe_project(module, project_id)}
@@ -549,3 +556,34 @@ def run_admin_fill(module, project_id: int, dry_run: bool = False) -> dict:
         # The fill is over and its results are stored: a report that cannot be read must not make it look failed
         log.warning('[Capabilities] No report of the checked project %s could be read (%s)', project_id, type(exc).__name__)
         return {'status': status}
+
+
+def run_admin_backfill(module, project_ids: list, dry_run: bool, on_report) -> dict:
+    """The release backfill of many projects, as many at once as the platform has judgement slots, so every slot
+    stays busy. ``on_report`` is called with each project's report in the caller's thread, which holds the task's
+    log.
+
+    Stopping the admin task interrupts the caller's thread only, as it waits here: the projects not started are
+    dropped and the running ones end before their next judgement; the results already stored stay."""
+    stop = Event()
+    pool = ThreadPoolExecutor(max_workers=read_slot_count(module), thread_name_prefix='discovery-check-backfill')
+    started = {pool.submit(run_admin_fill, module, project_id, dry_run, stop.is_set): project_id
+               for project_id in project_ids}
+    projects_by_status, to_judge = {}, 0
+    try:
+        for done in as_completed(started):
+            project_id = started[done]
+            try:
+                report = done.result()
+            except Exception:  # pylint: disable=W0718
+                log.exception('[Capabilities] The backfill of project %s failed', project_id)
+                report = {'status': 'failed'}
+            projects_by_status.setdefault(report['status'], []).append(project_id)
+            to_judge += report.get('to_judge', 0)
+            on_report(project_id, report)
+    except InterruptTaskThread:
+        stop.set()
+        return {'dry_run': dry_run, 'stopped': True, 'projects': projects_by_status, 'to_judge': to_judge}
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    return {'dry_run': dry_run, 'projects': projects_by_status, 'to_judge': to_judge}

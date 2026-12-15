@@ -4,6 +4,7 @@ by recording fakes."""
 import importlib.util
 import json
 import sys
+import threading
 import types
 from pathlib import Path
 
@@ -287,8 +288,15 @@ def entity(entity_id, description='Sorts new Jira bugs.', entity_type='applicati
             'routing_hash': f'routing-{entity_id}'}
 
 
+class InterruptTaskThread(Exception):
+    """What the admin task node raises in a task's thread when the task is stopped."""
+
+
 @pytest.fixture
 def fill(cap, world, monkeypatch):
+    for name in ('arbiter', 'arbiter.tasknode'):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    monkeypatch.setitem(sys.modules, 'arbiter.tasknode.tools', types.SimpleNamespace(InterruptTaskThread=InterruptTaskThread))
     for name, attrs in {
         'llm_judge': {'run_llm_judge': None},
         'service_prompt_utils': {'get_service_prompt': lambda key: world.service_prompt},
@@ -1193,3 +1201,76 @@ class TestDiscoverabilityPage:
             ('application', 10): stored(True, 'older'), ('application', 11): stored(True, 'routing-11')}}
 
         assert [row['checked_at'] for row in self.page(views)['rows']] == [None, CHECKED_AT]
+
+
+class TestBackfill:
+    def backfill(self, fill, world, project_ids, on_report=lambda project_id, report: None, **config):
+        return fill.run_admin_backfill(plugin(world, **config), project_ids, False, on_report)
+
+    def test_the_backfill_checks_as_many_projects_at_once_as_the_platform_runs_judgements(self, fill, world, monkeypatch):
+        side_by_side = threading.Barrier(2, timeout=5)
+
+        def fill_together(module, project_id, dry_run, is_stopped):
+            side_by_side.wait()
+            return {'status': 'filled', 'to_judge': 0}
+
+        monkeypatch.setattr(fill, 'run_admin_fill', fill_together)
+
+        result = self.backfill(fill, world, [1, 2], discovery_check_task_limit=2)
+
+        assert sorted(result['projects']['filled']) == [1, 2]
+
+    def test_each_report_is_handed_over_in_the_caller_thread_which_holds_the_task_log(self, fill, world, monkeypatch):
+        monkeypatch.setattr(fill, 'run_admin_fill', lambda module, project_id, dry_run, is_stopped: {'status': 'filled'})
+        reported = []
+
+        self.backfill(fill, world, [1, 2], lambda project_id, report: reported.append((project_id, threading.get_ident())))
+
+        assert sorted(reported) == [(1, threading.get_ident()), (2, threading.get_ident())]
+
+    def test_a_project_whose_backfill_failed_does_not_end_the_others(self, fill, world, monkeypatch):
+        def fail_one(module, project_id, dry_run, is_stopped):
+            if project_id == 1:
+                raise RuntimeError('no table')
+            return {'status': 'filled', 'to_judge': 2}
+
+        monkeypatch.setattr(fill, 'run_admin_fill', fail_one)
+
+        assert self.backfill(fill, world, [1, 2]) == {
+            'dry_run': False, 'projects': {'failed': [1], 'filled': [2]}, 'to_judge': 2}
+
+    def test_stopping_the_task_drops_the_projects_not_started_and_stops_the_running_one(self, fill, world, monkeypatch):
+        running, let_it_finish, finished, seen = threading.Event(), threading.Event(), threading.Event(), []
+
+        def fill_until_told(module, project_id, dry_run, is_stopped):
+            seen.append(project_id)
+            running.set()
+            let_it_finish.wait(5)
+            seen.append(is_stopped())
+            finished.set()
+            return {'status': 'stopped'}
+
+        def interrupted(futures):
+            running.wait(5)
+            raise InterruptTaskThread()
+
+        monkeypatch.setattr(fill, 'run_admin_fill', fill_until_told)
+        monkeypatch.setattr(fill, 'as_completed', interrupted)
+
+        result = self.backfill(fill, world, [1, 2, 3], discovery_check_task_limit=1)
+        let_it_finish.set()
+        finished.wait(5)
+
+        assert result == {'dry_run': False, 'stopped': True, 'projects': {}, 'to_judge': 0}
+        assert seen == [1, True]
+
+    def test_a_stopped_project_ends_before_its_next_judgement_and_is_not_marked(self, fill, world, monkeypatch):
+        world.entities = [entity(10), entity(11)]
+        monkeypatch.setattr(fill, 'is_checked_project', lambda project_id: True)
+        monkeypatch.setattr(fill, 'read_project_choice', lambda project_id: None)
+
+        report = fill.run_admin_fill(plugin(world), CHAT_PROJECT_ID, False, lambda: len(world.judgements) > 0)
+
+        assert (report['status'], len(world.judgements), list(world.stored), world.marks) == (
+            'stopped', 1, [('application', 10)], [])
+        assert world.redis.values == {}
