@@ -645,6 +645,10 @@ class Module(module.ModuleModel):
                 group="R-2.0.9",
             )
             this.for_module("admin").module.register_admin_task(
+                "add_schedule_run_platform_run_id", self.add_schedule_run_platform_run_id,
+                group="R-2.1.0",
+            )
+            this.for_module("admin").module.register_admin_task(
                 "index_message_groups_by_conversation", self.index_message_groups_by_conversation,
                 group="R-2.0.9",
             )
@@ -1718,6 +1722,9 @@ class Module(module.ModuleModel):
             )
             this.for_module("admin").module.unregister_admin_task(
                 "clear_paused_schedule_next_run", self.clear_paused_schedule_next_run
+            )
+            this.for_module("admin").module.unregister_admin_task(
+                "add_schedule_run_platform_run_id", self.add_schedule_run_platform_run_id
             )
             this.for_module("admin").module.unregister_admin_task(
                 "index_message_groups_by_conversation", self.index_message_groups_by_conversation

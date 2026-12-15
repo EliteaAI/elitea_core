@@ -453,7 +453,7 @@ OPERATIONS = {
             "500 the run could not start"),
         "parameters": ITEM_PARAMS,
         "request_body": ScheduleRunRequest,
-        "responses": _responses(202, "The run started", {"run_id": 77, "application_id": 12}, {
+        "responses": _responses(202, "The run started", {"run_id": 77, "platform_run_id": "4e8bf494-57fe-4e97-9bfe-640448ef7a4d", "application_id": 12}, {
             400: None, 403: "No permission", 404: None,
             409: ("The version is deleted, or a run is active. `active_run_id` is null when the active run "
                   "belongs to another user or is an index run", {
@@ -478,7 +478,7 @@ OPERATIONS = {
             "did not run)"),
         "parameters": PROJECT_PARAMS,
         "request_body": ScheduleCreate,
-        "responses": _responses(202, "The test run started", {"run_id": 77, "application_id": 12}, {
+        "responses": _responses(202, "The test run started", {"run_id": 77, "platform_run_id": "4e8bf494-57fe-4e97-9bfe-640448ef7a4d", "application_id": 12}, {
             400: None, 403: None, 404: None,
             409: ("A test run of this agent or pipeline is active. `active_run_id` is null when the active run "
                   "belongs to another user or is an index run", {

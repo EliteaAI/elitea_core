@@ -119,6 +119,18 @@ def _load_test_run(session, run_row) -> SimpleNamespace | None:
         trigger=run_row.trigger, resumed=run_row.resumed_at is not None)
 
 
+def _platform_run_id(project_id: int, run_id: int) -> str | None:
+    """The id minted at admission (#7989); a failed read lets start_task mint one, never fails the run."""
+    for _attempt in range(2):  # one retry: a lost id makes the id the caller holds unpollable
+        try:
+            from .schedule_claim import platform_run_id_of  # pylint: disable=C0415
+            with db.get_session(project_id) as session:
+                return platform_run_id_of(session, run_id)
+        except Exception:  # noqa: BLE001  # pylint: disable=W0703
+            log.warning('Schedule run %s: cannot read its platform_run_id', run_id)
+    return None
+
+
 def _link_conversation(project_id: int, run_id: int, conversation_uuid: str) -> bool:
     """Write the conversation id on the run row; False when the run row is gone."""
     with db.get_session(project_id) as session:
@@ -412,7 +424,7 @@ def run_owner_schedule(project_id: int, schedule_id: int, run_id: int, owner_req
             project_id=project_id, version=loaded.version, user_id=check.owner_id,
             conversation_uuid=conversation_uuid, response_message_id=response_id, user_input=user_input,
             trigger_source=trigger_type, is_system_user=False,
-            auto_approve_sensitive_actions=approved, **governance,
+            auto_approve_sensitive_actions=approved, platform_run_id=_platform_run_id(project_id, run_id), **governance,
         )
     except queue.Empty:  # the 5 s predict RPC timeout: the agent may still run, so the stale-run sweep ends it
         log.warning('Schedule %s run %s: no answer from the predict call within its timeout', schedule_id, run_id)

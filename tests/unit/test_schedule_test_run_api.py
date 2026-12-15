@@ -3,6 +3,7 @@
 The harness of the schedule resource tests is shared: handlers, service, the Test Run helper and SQLite tables are
 real. The thread that starts the run is replaced.
 """
+from uuid import UUID
 import pathlib
 import sys
 import types
@@ -116,7 +117,8 @@ def add_test_run(harness, requested_by=OWNER_ID, status='success', application_i
 def test_a_test_run_stores_a_run_with_no_schedule_and_writes_no_schedule_row(harness, started):
     body, status = post_test_run(harness)
 
-    assert (status, body) == (202, {'run_id': 1, 'application_id': 1})
+    assert (status, body) == (202, {'run_id': 1, 'platform_run_id': body['platform_run_id'], 'application_id': 1})
+    assert str(UUID(body['platform_run_id'])) == body['platform_run_id']  # minted before the 202 (#7989)
     assert schedules(harness) == []
     assert runs(harness) == [(None, 'test', 'running', OWNER_ID)]
     form, application_id = stored_form(harness, 1)
@@ -508,7 +510,8 @@ def test_run_now_answers_with_the_same_shape(harness, started):
 
     body, status = harness.call('post', {'trigger': 'manual'}, schedule_id, suffix='/run')
 
-    assert (status, body) == (202, {'run_id': 1, 'application_id': 1})
+    assert (status, body) == (202, {'run_id': 1, 'platform_run_id': body['platform_run_id'], 'application_id': 1})
+    assert str(UUID(body['platform_run_id'])) == body['platform_run_id']  # minted before the 202 (#7989)
 
 
 def test_a_saved_run_is_not_reachable_through_the_test_run_scope(harness):

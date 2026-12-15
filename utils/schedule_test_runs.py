@@ -97,11 +97,15 @@ def insert_test_run(session, user_id: int, body: ScheduleCreate) -> int | None:
         with old_schema_guard():
             # A savepoint, so the conflict rolls back the insert only
             with session.begin_nested():
-                return session.execute(statement).inserted_primary_key[0]
+                run_id = session.execute(statement).inserted_primary_key[0]
     except DBAPIError as e:
         if error_code(e) == UNIQUE_VIOLATION:
             return None
         raise
+    from .schedule_claim import PLATFORM_RUN_ENTITIES, mint_platform_run_id  # pylint: disable=C0415
+    if body.entity_type in PLATFORM_RUN_ENTITIES:
+        mint_platform_run_id(session, run_id)
+    return run_id
 
 
 def active_test_run_id(session, user_id: int, application_id: int | None = None, toolkit_id: int | None = None,

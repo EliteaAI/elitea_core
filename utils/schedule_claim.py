@@ -1,8 +1,10 @@
 """Due query, claim and cron run insert of the schedule tick, and the event list of a run (EL-7011)."""
+import logging
 from datetime import UTC, datetime
+from uuid import uuid4
 
 from sqlalchemy import and_, func, or_, select, text, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from ..models.entity_schedule import EntitySchedule, EntityScheduleRun
 
@@ -14,7 +16,11 @@ TEXT_LIMIT = 300
 FINISH_LEVELS = {'success': 'success', 'failed': 'error'}  # blocked and skipped are warnings
 # One lock per project: the project cap sums over all its webhooks, so a row lock would let two rows pass together
 WEBHOOK_RUNS_LOCK = "SELECT pg_advisory_xact_lock(hashtext('webhook-runs'), :project_id)"
-RUN_TRIGGERS = ('webhook', 'test')  # a sample run holds a worker as a delivery does
+RUN_TRIGGERS = ('webhook', 'test')
+UNDEFINED_COLUMN = '42703'
+_RUNS = EntityScheduleRun.__table__
+# Only predict runs carry a platform run id; an index task never runs under one (#7989)
+PLATFORM_RUN_ENTITIES = ('agent', 'pipeline')  # a sample run holds a worker as a delivery does
 
 
 def run_event(kind: str, text: str, level: str = 'info', **data) -> dict:
@@ -53,6 +59,30 @@ def append_run_events(session, run_id: int, *events: dict, **columns) -> None:
     run.events = merged if len(merged) <= EVENT_LIMIT else [*merged[:EVENT_LIMIT - 1], merged[-1]]
     for name, value in columns.items():
         setattr(run, name, value)
+
+
+def mint_platform_run_id(session, run_id: int | None) -> str | None:
+    """Write a new platform run id on the run (#7989); None on a schema without the column, the run still starts."""
+    if run_id is None:
+        return None
+    table = _RUNS
+    platform_run_id = str(uuid4())
+    try:
+        with session.begin_nested():  # a missing column rolls back this update only
+            session.execute(update(table).where(table.c.id == run_id).values(platform_run_id=platform_run_id))
+    except DBAPIError as error:
+        if _sql_state(error) != UNDEFINED_COLUMN:
+            raise
+        logging.getLogger(__name__).warning(
+            'Schedule run %s: no platform_run_id column; run add_schedule_run_platform_run_id', run_id)
+        return None
+    return platform_run_id
+
+
+def _sql_state(error: DBAPIError) -> str | None:
+    orig = getattr(error, 'orig', None)  # psycopg2 has `pgcode`, psycopg3 `sqlstate`
+    return getattr(orig, 'pgcode', None) or getattr(orig, 'sqlstate', None) or (
+        UNDEFINED_COLUMN if 'no such column' in str(orig) or 'has no column' in str(orig) else None)
 
 
 def due_condition(entity_types):
@@ -119,12 +149,22 @@ def insert_run(session, schedule_id: int | None, trigger: str, requested_by: int
             session.add(run)
     except IntegrityError:
         return None
+    if _gets_platform_run_id(session, schedule_id):  # before the 202, so the caller can poll (#7989)
+        mint_platform_run_id(session, run.id)
     if schedule_id is not None:
         values = {'last_run_status': 'running'}
         if trigger == 'manual':
             values['last_run'] = func.now()
         session.execute(update(EntitySchedule).where(EntitySchedule.id == schedule_id).values(**values))
     return run.id
+
+
+def _gets_platform_run_id(session, schedule_id: int | None) -> bool:
+    """A Test Run (no schedule) is an agent or pipeline run; an index schedule's task never runs under the id."""
+    if schedule_id is None:
+        return True
+    entity_type = session.scalar(select(EntitySchedule.entity_type).where(EntitySchedule.id == schedule_id))
+    return entity_type is None or entity_type in PLATFORM_RUN_ENTITIES
 
 
 def insert_cron_run(session, schedule_id: int) -> int | None:
@@ -156,3 +196,50 @@ def fail_run(session, run_id: int, reason: str) -> int | None:
 def legacy_lock_key(project_id: int) -> int:
     """The advisory lock key of one project, shared by the legacy step and the migration."""
     return LEGACY_LOCK_BASE + project_id
+
+
+def _no_column(error: DBAPIError, fallback):
+    """`fallback` when the migration has not run (undefined column); any other database error propagates."""
+    if _sql_state(error) != UNDEFINED_COLUMN:
+        raise error
+    return fallback
+
+
+def platform_run_id_of(session, run_id: int) -> str | None:
+    """The stored platform run id of a run; None when it has none or the column is missing."""
+    try:
+        with session.begin_nested():
+            return session.scalar(select(_RUNS.c.platform_run_id).where(_RUNS.c.id == run_id))
+    except DBAPIError as error:
+        return _no_column(error, None)
+
+
+# Run row status -> run_progress phase, for a run TaskNode does not know (not started yet, or ended)
+ROW_PHASES = {'running': 'queued', 'waiting_for_approval': 'waiting_input', 'success': 'finished'}
+
+
+def row_phase(status: str) -> str:
+    return ROW_PHASES.get(status, 'failed')  # failed, blocked and skipped runs ended without an answer
+
+
+def run_of_platform_id(session, platform_run_id: str):
+    """The schedule run that holds this platform run id; None when none does or the column is missing."""
+    try:
+        with session.begin_nested():
+            return session.scalars(select(EntityScheduleRun).where(
+                _RUNS.c.platform_run_id == str(platform_run_id))).first()
+    except DBAPIError as error:
+        return _no_column(error, None)
+
+
+def platform_run_ids(session, run_ids) -> dict[int, str | None]:
+    """Platform run ids of a page of runs, one query; empty on a schema without the column."""
+    ids = [run_id for run_id in run_ids if run_id is not None]
+    if not ids:
+        return {}
+    try:
+        with session.begin_nested():
+            return dict(session.execute(
+                select(_RUNS.c.id, _RUNS.c.platform_run_id).where(_RUNS.c.id.in_(ids))).all())
+    except DBAPIError as error:
+        return _no_column(error, {})

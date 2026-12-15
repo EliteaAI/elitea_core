@@ -195,6 +195,9 @@ class EntityScheduleRun(db_tools.AbstractBaseMixin, db.Base):
             'ix_entity_schedule_runs_test_owner', 'requested_by', 'application_id', desc('started_at'), desc('id'),
             postgresql_where=text('schedule_id IS NULL'), sqlite_where=text('schedule_id IS NULL'),
         ),
+        # Serves the early run_progress poll (#7989)
+        Index('uq_entity_schedule_runs_platform_run_id', 'platform_run_id', unique=True,
+              postgresql_where=text('platform_run_id IS NOT NULL'), sqlite_where=text('platform_run_id IS NOT NULL')),
         {'schema': c.POSTGRES_TENANT_SCHEMA},
     )
 
@@ -228,16 +231,19 @@ class EntityScheduleRun(db_tools.AbstractBaseMixin, db.Base):
     application_id = mapped_column(
         ForeignKey(f'{c.POSTGRES_TENANT_SCHEMA}.applications.id', ondelete='CASCADE'), nullable=True
     )
-    __mapper_args__ = {'exclude_properties': ['form', 'application_id']}  # noqa: RUF012 -- SQLAlchemy reads it
+    # The platform run id (UUID) minted at admission (#7989); unmapped, added by `add_schedule_run_platform_run_id`
+    platform_run_id = mapped_column(String(64), nullable=True)
+    __mapper_args__ = {'exclude_properties': ['form', 'application_id', 'platform_run_id']}  # noqa: RUF012
 
     def to_json(self, exclude_fields: tuple = ()) -> dict:
-        """The mixin's row dict without the unmapped Test Run columns, which the row does not hold."""
-        return super().to_json((*exclude_fields, 'form', 'application_id'))
+        """The mixin's row dict without the unmapped columns, which the row does not hold."""
+        return super().to_json((*exclude_fields, 'form', 'application_id', 'platform_run_id'))
 
 
 # The unmapped Test Run columns, for Core statements
 RUN_FORM = EntityScheduleRun.__table__.c.form
 RUN_APPLICATION_ID = EntityScheduleRun.__table__.c.application_id
+RUN_PLATFORM_ID = EntityScheduleRun.__table__.c.platform_run_id
 
 
 class EntitySchedulePreference(db_tools.AbstractBaseMixin, db.Base):
