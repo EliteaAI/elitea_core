@@ -108,9 +108,26 @@ def test_a_public_chat_is_open_to_the_project(access):
     assert access.check_continue_access(PROJECT, chat, _group(), OTHER) is None
 
 
-def test_a_schedule_run_is_left_to_its_own_owner_rule(access):
+def test_a_schedule_run_made_public_is_still_continued_only_by_its_starter(access):
+    # The author can make a schedule or webhook run chat public; a plain continue skips the schedule owner rule
     chat = _chat(private=False, schedule=True)
-    assert access.check_continue_access(PROJECT, chat, _group(), OTHER) is None
+    assert access.check_continue_access(PROJECT, chat, _group(), OTHER) == (
+        {'error': 'Only the user who started this run can continue, approve or reject it'}, 403)
+    assert access.check_continue_access(PROJECT, chat, _group(), AUTHOR) is None
+
+
+def test_a_private_schedule_run_is_not_found_for_another_member(access, monkeypatch):
+    monkeypatch.setattr(access, '_admin_checker', lambda project_id, user_id: lambda: False)
+    assert access.check_continue_access(PROJECT, _chat(schedule=True), _group(), OTHER) == NOT_FOUND
+
+
+def test_the_access_check_runs_after_its_session_is_closed():
+    source = (PLUGIN_ROOT / 'rpc' / 'chat_all.py').read_text()
+    tree = ast.parse(source)
+    helper = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == '_continue_access_refusal')
+    session_block = next(n for n in helper.body if isinstance(n, ast.With))
+    assert 'check_continue_access' not in ast.get_source_segment(source, session_block)
+    assert 'check_continue_access' in ast.get_source_segment(source, helper)
 
 
 def test_a_plain_continue_of_someone_elses_run_is_refused_too(access):

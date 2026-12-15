@@ -142,16 +142,16 @@ def check_continue_access(project_id: int, conversation, paused_group, user_id: 
     - the paused answer must belong to the conversation the request names;
     - the caller must be able to post to the conversation (author, participant, or a public chat), as for a new
       message (``check_post_access``); a chat the caller cannot see answers "not found";
-    - a run without a schedule record (an API, MCP or skill run: one participant, no ``schedule_run_id``) is
-      continued only by the user who started it, whatever the request carries (an approval, a sign-in, or a
-      plain or token-limit continue): it is that user's run, and a resume as anyone else would run it under
-      their identity. A project admin reads every run (#6927) but must not continue it. A schedule run keeps its
-      own owner rule (``_check_schedule_decision``), checked before this.
+    - a run (one participant: an API, MCP, skill, schedule or webhook run) is continued only by the user who
+      started it, whatever the request carries (an approval, a sign-in, or a plain or token-limit continue): it is
+      that user's run, and a resume as anyone else would run it under their identity. This holds when its author
+      made the chat public too. A project admin reads every run (#6927) but must not continue it. A decided
+      schedule run takes its own owner rule (``_check_schedule_decision``) and does not reach this check.
     """
     if conversation is None or paused_group is None or paused_group.conversation_id != conversation.id:
         return NOT_FOUND
     meta = conversation.meta or {}
-    owned_run = is_run_conversation(meta) and meta.get('schedule_run_id') is None
+    owned_run = is_run_conversation(meta)
     denied = check_post_access(project_id, conversation, user_id)
     if denied:
         # A project admin can read the run (#6927), so they are told why, not that it is missing

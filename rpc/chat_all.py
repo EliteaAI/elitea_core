@@ -3084,7 +3084,8 @@ class RPC:
             ).where(Conversation.uuid == parsed.conversation_uuid).first()
             paused = session.query(ConversationMessageGroup.id, ConversationMessageGroup.conversation_id).where(
                 ConversationMessageGroup.uuid == parsed.message_id).first()
-            denied = check_continue_access(parsed.project_id, conversation, paused, caller_id)
+        # Outside the session: a refusal can wait on the admin RPC, which must not hold a pooled connection
+        denied = check_continue_access(parsed.project_id, conversation, paused, caller_id)
         if denied is None:
             return None
         body, status = denied
