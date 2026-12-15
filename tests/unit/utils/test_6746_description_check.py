@@ -281,6 +281,21 @@ class FakeRedis:
 
 
 
+def numbers_in(payload) -> list:
+    """The entity numbers of a judge call's payload, as the routing texts name them."""
+    return [entity['text'].split('agent ')[1][:2] for entity in json.loads(payload)['entities']]
+
+
+def answer(payload, reply_for) -> dict:
+    """A judge reply for every entity of a call: the first reply that is not a verdict stands for the call."""
+    replies = [reply_for(number) for number in numbers_in(payload)]
+    for reply in replies:
+        if reply.get('status') != 'ok' or 'verdict' not in (reply.get('data') or {}):
+            return reply
+    return {'status': 'ok', 'data': {'verdicts': [
+        {'id': position, 'verdict': reply['data']['verdict']} for position, reply in enumerate(replies, 1)]}}
+
+
 def entity(entity_id, description='Sorts new Jira bugs.', entity_type='application', kind='agent', name=None):
     name = name or f'agent {entity_id}'
     return {'entity_type': entity_type, 'entity_id': entity_id, 'kind': kind, 'rule_kind': kind, 'name': name,
@@ -314,7 +329,7 @@ def fill(cap, world, monkeypatch):
 
     def judge(project_id, settings, prompt, payload, timeout, **options):
         world.judgements.append((payload, settings, options))
-        return world.replies.get(payload.split('agent ')[1][:2], {'status': 'ok', 'data': {'verdict': 'pass'}})
+        return answer(payload, lambda number: world.replies.get(number, {'status': 'ok', 'data': {'verdict': 'pass'}}))
 
     def store(project_id, checked, hashed, discoverable):
         world.stored[(checked['entity_type'], checked['entity_id'])] = (hashed, discoverable)
@@ -332,8 +347,9 @@ def fill(cap, world, monkeypatch):
 
 
 def plugin(world, **config):
-    """One judgement at a time unless a test asks for more: the stopping rules read outcomes in the order they end."""
-    config = {'discovery_check_task_limit': 1, **config}
+    """One entity per judgement and one judgement at a time unless a test asks for more: the stopping rules read
+    outcomes in the order they end."""
+    config = {'discovery_check_task_limit': 1, 'discovery_check_batch_size': 1, **config}
     return types.SimpleNamespace(get_redis_client=lambda: world.redis, descriptor=types.SimpleNamespace(config=config))
 
 
@@ -359,8 +375,8 @@ class TestFill:
 
         payload, settings, options = world.judgements[0]
         assert settings == {'model_name': 'fast', 'model_project_id': CHAT_PROJECT_ID}
-        assert (options['is_system_user'], options['max_tokens']) == (True, 1000)
-        assert json.loads(payload) == {'entity': 'agent\nagent 10\nSorts new Jira bugs.'}
+        assert (options['is_system_user'], options['max_tokens']) == (True, 1050)
+        assert json.loads(payload) == {'entities': [{'id': 1, 'text': 'agent\nagent 10\nSorts new Jira bugs.'}]}
 
     def test_an_entity_that_fails_a_rule_is_never_sent_to_the_model(self, fill, world):
         world.entities = [entity(10, description='')]
@@ -467,7 +483,7 @@ class TestFill:
                 run(fill, world)
 
         assert list(world.stored) == [('application', 11), ('application', 12)]
-        assert [payload.split('agent ')[1][:2] for payload, _, _ in world.judgements] == ['10', '11', '12', '10', '10', '10']
+        assert [number for payload, _, _ in world.judgements for number in numbers_in(payload)] == ['10', '11', '12', '10', '10', '10']
         assert len(world.marks) == 1
 
     def test_three_judgements_in_a_row_that_could_not_run_stop_the_fill_and_leave_the_project_unmarked(self, fill, world):
@@ -547,7 +563,7 @@ class TestFill:
         with pytest.raises(fill.FillPaused, match='model_unavailable'):
             run(fill, world)
 
-        assert [payload.split('agent ')[1][:2] for payload, _, _ in world.judgements] == ['10', '11', '12', '14']
+        assert [number for payload, _, _ in world.judgements for number in numbers_in(payload)] == ['10', '11', '12', '14']
         assert (world.stored, world.marks) == ({}, [])
 
     def test_three_failing_re_checks_in_a_row_stop_the_fill(self, fill, world):
@@ -1300,7 +1316,7 @@ class TestParallelFill:
     def judged_by(self, fill, world, monkeypatch, reply):
         def judge(project_id, settings, prompt, payload, timeout, **options):
             world.judgements.append(payload)
-            return reply(payload.split('agent ')[1][:2])
+            return answer(payload, reply)
 
         monkeypatch.setattr(fill, 'run_llm_judge', judge)
 
@@ -1336,7 +1352,7 @@ class TestParallelFill:
             fill.fill_project(plugin(world, discovery_check_task_limit=2), CHAT_PROJECT_ID, 'turn', lambda: True, 'token',
                               threading.BoundedSemaphore(2))
 
-        assert sorted(payload.split('agent ')[1][:2] for payload in world.judgements) == ['10', '11']
+        assert sorted(number for payload in world.judgements for number in numbers_in(payload)) == ['10', '11']
         assert {key: discoverable for key, (_, discoverable) in world.stored.items()} == {('application', 11): False}
         assert world.marks == []
 
@@ -1406,10 +1422,11 @@ class TestParallelFill:
         assert sleeps == []
 
     def test_a_judgement_whose_fill_ended_while_it_waited_for_its_slot_does_not_run(self, fill, world):
-        verdict = fill.judge_and_store(plugin(world), CHAT_PROJECT_ID, world.llm_settings, 'prompt', entity(10), 'hash',
-                                       'token', lambda: True)
+        outcomes = fill.judge_and_store(plugin(world), CHAT_PROJECT_ID, world.llm_settings, 'prompt',
+                                        [(entity(10), 'hash'), (entity(11), 'hash')], 'token', lambda: True)
 
-        assert (verdict, world.judgements, world.stored, world.redis.values) == (fill.JudgeOutcome.NO_SLOT, [], {}, {})
+        assert (outcomes, world.judgements, world.stored, world.redis.values) == (
+            [fill.JudgeOutcome.NO_SLOT] * 2, [], {}, {})
 
     def test_a_fill_tells_its_judgements_when_it_has_ended(self, fill, world, monkeypatch):
         world.entities = [entity(10)]
@@ -1429,3 +1446,132 @@ class TestParallelFill:
         report = fill.run_admin_fill(plugin(world), CHAT_PROJECT_ID)
 
         assert (report['status'], report['reason']) == ('paused', 'model_unavailable')
+
+
+GUARDRAIL_BLOCK = {
+    'status': 'predict_exception', 'error_type': 'InputGuardrailBlockedError',
+    'error': 'Your message appears to contain credentials. It was not sent to the model.',
+}
+
+
+class TestBatchedJudgements:
+    def run_batched(self, fill, world, size):
+        return fill.fill_project(plugin(world, discovery_check_batch_size=size), CHAT_PROJECT_ID, 'turn', lambda: True, 'token')
+
+    def calls(self, world):
+        return [numbers_in(payload) for payload, _, _ in world.judgements]
+
+    def verdicts(self, world):
+        return {entity_id: discoverable for (_, entity_id), (_, discoverable) in world.stored.items()}
+
+    def test_entities_are_judged_in_batches_of_the_configured_size_and_each_verdict_is_stored(self, fill, world):
+        world.entities = [entity(number) for number in range(10, 15)]
+        world.replies = {'11': {'status': 'ok', 'data': {'verdict': 'fail'}}}
+
+        self.run_batched(fill, world, 3)
+
+        assert self.calls(world) == [['10', '11', '12'], ['13', '14']]
+        assert self.verdicts(world) == {10: True, 11: False, 12: True, 13: True, 14: True}
+        assert len(world.marks) == 1
+
+    def test_a_batch_asks_for_room_to_answer_for_each_of_its_entities(self, fill, world):
+        world.entities = [entity(number) for number in range(10, 14)]
+
+        self.run_batched(fill, world, 4)
+
+        assert world.judgements[0][2]['max_tokens'] == 1200
+
+    def test_verdicts_are_matched_to_entities_by_id_whatever_their_order(self, fill, world, monkeypatch):
+        world.entities = [entity(10), entity(11, description='Helps.')]
+        monkeypatch.setattr(fill, 'run_llm_judge', lambda *args, **options: world.judgements.append((args[3], None, options)) or {
+            'status': 'ok', 'data': {'verdicts': [{'id': 2, 'verdict': 'fail'}, {'id': '1', 'verdict': 'pass'}]}})
+
+        self.run_batched(fill, world, 2)
+
+        assert self.verdicts(world) == {10: True, 11: False}
+
+    def test_an_entity_a_batch_does_not_answer_for_exactly_once_is_judged_alone(self, fill, world, monkeypatch):
+        world.entities = [entity(10), entity(11), entity(12)]
+
+        def judge(project_id, settings, prompt, payload, timeout, **options):
+            world.judgements.append((payload, settings, options))
+            if len(numbers_in(payload)) > 1:
+                return {'status': 'ok', 'data': {'verdicts': [
+                    {'id': 1, 'verdict': 'pass'}, {'id': 3, 'verdict': 'pass'}, {'id': 3, 'verdict': 'fail'}]}}
+            return answer(payload, lambda number: {'status': 'ok', 'data': {'verdict': 'fail'}})
+
+        monkeypatch.setattr(fill, 'run_llm_judge', judge)
+
+        self.run_batched(fill, world, 3)
+
+        assert self.calls(world) == [['10', '11', '12'], ['11'], ['12']]
+        assert self.verdicts(world) == {10: True, 11: False, 12: False}
+
+    def test_a_guardrail_block_on_a_batch_has_its_entities_judged_alone_and_fails_only_the_blocked_text(self, fill, world):
+        world.entities = [entity(10), entity(11), entity(12)]
+        world.replies = {'12': GUARDRAIL_BLOCK}
+
+        self.run_batched(fill, world, 3)
+
+        assert self.calls(world) == [['10', '11', '12'], ['10'], ['11'], ['12']]
+        assert self.verdicts(world) == {10: True, 11: True, 12: False}
+
+    def test_an_unreadable_batch_reply_has_its_entities_judged_alone(self, fill, world):
+        world.entities = [entity(10), entity(11), entity(12)]
+        world.replies = {'11': {'status': 'unparseable'}}
+
+        with pytest.raises(fill.FillPaused, match='model_unavailable'):
+            self.run_batched(fill, world, 3)
+
+        assert self.calls(world) == [['10', '11', '12'], ['10'], ['11'], ['12']]
+        assert self.verdicts(world) == {10: True, 12: True}
+
+    def test_new_entities_and_re_checks_never_share_a_batch(self, fill, world):
+        world.entities = [entity(number) for number in range(10, 14)]
+        for number in (12, 13):
+            world.checks['rows'][('application', number)] = stored(True, f'routing-{number}', 'another prompt')
+
+        self.run_batched(fill, world, 10)
+
+        assert self.calls(world) == [['10', '11'], ['12', '13']]
+
+    def test_entities_judged_alone_take_their_own_turns_under_the_stopping_rules(self, fill, world):
+        world.entities = [entity(number) for number in range(10, 15)]
+        world.replies = {'10': {'status': 'unparseable'}, **{str(number): {'status': 'timeout'} for number in range(11, 15)}}
+
+        with pytest.raises(fill.FillPaused, match='model_unavailable'):
+            self.run_batched(fill, world, 5)
+
+        assert self.calls(world) == [['10', '11', '12', '13', '14'], ['10'], ['11'], ['12']]
+        assert (world.stored, world.marks) == ({}, [])
+        assert not [key for key in world.redis.values if key.startswith(fill.FillKey.SLOT)]
+
+    def test_a_text_whose_call_always_fails_hides_none_of_its_batch_neighbours(self, fill, world):
+        world.entities = [entity(number) for number in range(10, 15)]
+        world.replies = {'12': {'status': 'predict_error', 'error': "Invalid prompt: we've limited access to this content"}}
+
+        with pytest.raises(fill.FillPaused, match='model_unavailable'):
+            self.run_batched(fill, world, 5)
+
+        assert self.calls(world) == [['10', '11', '12', '13', '14'], ['10'], ['11'], ['12'], ['13'], ['14']]
+        assert sorted(self.verdicts(world)) == [10, 11, 13, 14]
+
+    def test_a_model_that_is_down_stops_the_fill_after_three_calls_alone_that_judged_nothing(self, fill, world):
+        world.entities = [entity(number) for number in range(10, 22)]
+        world.replies = {str(number): {'status': 'timeout'} for number in range(10, 22)}
+
+        with pytest.raises(fill.FillPaused, match='model_unavailable'):
+            self.run_batched(fill, world, 3)
+
+        assert self.calls(world) == [['10', '11', '12'], ['10'], ['11'], ['12']]
+        assert (world.stored, world.marks) == ({}, [])
+
+    def test_a_batch_left_to_judge_alone_does_not_restart_the_count_of_failures(self, fill, world):
+        world.entities = [entity(number) for number in range(10, 14)]
+        world.replies = {'10': {'status': 'timeout'}, '11': {'status': 'timeout'}, '12': {'status': 'unparseable'}}
+
+        with pytest.raises(fill.FillPaused, match='model_unavailable'):
+            self.run_batched(fill, world, 2)
+
+        assert self.calls(world) == [['10', '11'], ['10'], ['11'], ['12', '13'], ['12']]
+        assert world.stored == {}

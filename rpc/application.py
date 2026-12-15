@@ -479,6 +479,7 @@ class RPC:
                     authoring: bool = False,
                     unattended: bool = False,
                     owner_absent: bool = False,
+                    artifact_files: bool = True,
                     ) -> dict:
         if start_event_content is None:
             start_event_content = {}
@@ -637,6 +638,7 @@ class RPC:
                 project_skills=project_skills,
                 skill_argument=skill_argument,
                 auto_approve_sensitive_actions=auto_approve_sensitive_actions,
+                artifact_files=artifact_files,
             )
             if routing_projection is not None:
                 payload['routing_projection'] = routing_projection
