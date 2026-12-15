@@ -8,7 +8,7 @@ from ..utils import run_progress as rp
 def rp_schedule_run(project_id, run_id):
     """(actor id, phase) of the schedule run holding this platform run id; None when there is none."""
     from tools import db  # pylint: disable=C0415,E0401
-    from ..utils.schedule_run_platform_id import row_phase, run_of_platform_id  # pylint: disable=C0415
+    from ..utils.schedule_claim import row_phase, run_of_platform_id  # pylint: disable=C0415
     from ..utils.schedule_runs import run_actor_id  # pylint: disable=C0415
     with db.get_session(project_id) as session:
         run = run_of_platform_id(session, run_id)

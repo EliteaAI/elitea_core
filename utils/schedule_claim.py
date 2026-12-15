@@ -18,6 +18,7 @@ FINISH_LEVELS = {'success': 'success', 'failed': 'error'}  # blocked and skipped
 WEBHOOK_RUNS_LOCK = "SELECT pg_advisory_xact_lock(hashtext('webhook-runs'), :project_id)"
 RUN_TRIGGERS = ('webhook', 'test')
 UNDEFINED_COLUMN = '42703'
+_RUNS = EntityScheduleRun.__table__
 # Only predict runs carry a platform run id; an index task never runs under one (#7989)
 PLATFORM_RUN_ENTITIES = ('agent', 'pipeline')  # a sample run holds a worker as a delivery does
 
@@ -64,7 +65,7 @@ def mint_platform_run_id(session, run_id: int | None) -> str | None:
     """Write a new platform run id on the run (#7989); None on a schema without the column, the run still starts."""
     if run_id is None:
         return None
-    table = EntityScheduleRun.__table__
+    table = _RUNS
     platform_run_id = str(uuid4())
     try:
         with session.begin_nested():  # a missing column rolls back this update only
@@ -195,3 +196,50 @@ def fail_run(session, run_id: int, reason: str) -> int | None:
 def legacy_lock_key(project_id: int) -> int:
     """The advisory lock key of one project, shared by the legacy step and the migration."""
     return LEGACY_LOCK_BASE + project_id
+
+
+def _no_column(error: DBAPIError, fallback):
+    """`fallback` when the migration has not run (undefined column); any other database error propagates."""
+    if _sql_state(error) != UNDEFINED_COLUMN:
+        raise error
+    return fallback
+
+
+def platform_run_id_of(session, run_id: int) -> str | None:
+    """The stored platform run id of a run; None when it has none or the column is missing."""
+    try:
+        with session.begin_nested():
+            return session.scalar(select(_RUNS.c.platform_run_id).where(_RUNS.c.id == run_id))
+    except DBAPIError as error:
+        return _no_column(error, None)
+
+
+# Run row status -> run_progress phase, for a run TaskNode does not know (not started yet, or ended)
+ROW_PHASES = {'running': 'queued', 'waiting_for_approval': 'waiting_input', 'success': 'finished'}
+
+
+def row_phase(status: str) -> str:
+    return ROW_PHASES.get(status, 'failed')  # failed, blocked and skipped runs ended without an answer
+
+
+def run_of_platform_id(session, platform_run_id: str):
+    """The schedule run that holds this platform run id; None when none does or the column is missing."""
+    try:
+        with session.begin_nested():
+            return session.scalars(select(EntityScheduleRun).where(
+                _RUNS.c.platform_run_id == str(platform_run_id))).first()
+    except DBAPIError as error:
+        return _no_column(error, None)
+
+
+def platform_run_ids(session, run_ids) -> dict[int, str | None]:
+    """Platform run ids of a page of runs, one query; empty on a schema without the column."""
+    ids = [run_id for run_id in run_ids if run_id is not None]
+    if not ids:
+        return {}
+    try:
+        with session.begin_nested():
+            return dict(session.execute(
+                select(_RUNS.c.id, _RUNS.c.platform_run_id).where(_RUNS.c.id.in_(ids))).all())
+    except DBAPIError as error:
+        return _no_column(error, {})

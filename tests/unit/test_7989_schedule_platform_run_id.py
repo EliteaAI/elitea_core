@@ -139,7 +139,7 @@ def test_a_failed_row_lookup_is_retryable_503_not_404(progress, monkeypatch):
                                            ("success", "finished"), ("failed", "failed"), ("blocked", "failed"),
                                            ("skipped", "failed")])
 def test_row_status_maps_to_a_progress_phase(status, phase):
-    source = (pathlib.Path(__file__).resolve().parents[2] / "utils" / "schedule_run_platform_id.py").read_text()
+    source = (pathlib.Path(__file__).resolve().parents[2] / "utils" / "schedule_claim.py").read_text()
     namespace = {}
     exec(source[source.index("ROW_PHASES"):source.index("def run_of_platform_id")], namespace)  # pure part only
     assert namespace["row_phase"](status) == phase
@@ -185,13 +185,15 @@ class _Nested:
 @pytest.fixture
 def helpers(monkeypatch):
     _, table = _runs_table(with_column=True)
-    _claim_module(monkeypatch, table)
-    models = sys.modules["plugins.elitea_core.models.entity_schedule"]
-    models.RUN_PLATFORM_ID = table.c.platform_run_id
-    models.EntityScheduleRun = table  # a Table is selectable and exposes `.__table__`-free columns for the query
-    models.EntityScheduleRun.__table__ = table
-    monkeypatch.setitem(sys.modules, "plugins.elitea_core.utils.schedule_run_platform_id", None)
-    return load("utils/schedule_run_platform_id.py", fresh=True)
+    models = types.ModuleType("plugins.elitea_core.models.entity_schedule")
+    models.EntityScheduleRun = table
+    table.__table__ = table  # the module reads `EntityScheduleRun.__table__`
+    table.c.platform_run_id  # noqa: B018 -- the column the helpers name
+    models.EntitySchedule = types.SimpleNamespace()
+    monkeypatch.setitem(sys.modules, "plugins.elitea_core.models", types.ModuleType("plugins.elitea_core.models"))
+    monkeypatch.setitem(sys.modules, "plugins.elitea_core.models.entity_schedule", models)
+    monkeypatch.setitem(sys.modules, "plugins.elitea_core.utils.schedule_claim", None)
+    return load("utils/schedule_claim.py", fresh=True)
 
 
 @pytest.mark.parametrize("name, args", [("platform_run_id_of", (7,)), ("run_of_platform_id", ("x",)),

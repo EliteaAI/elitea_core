@@ -176,7 +176,8 @@ def chats(harness):
 def test_a_test_run_of_an_index_stores_a_run_with_no_schedule_and_names_the_pair(harness, index):
     body, status = index.test_run()
 
-    assert (status, body) == (202, {'run_id': 1, 'toolkit_id': TOOLKIT_ID, 'index_name': INDEX})
+    # An index task never runs under a platform run id, so the field is null (#7989)
+    assert (status, body) == (202, {'run_id': 1, 'platform_run_id': None, 'toolkit_id': TOOLKIT_ID, 'index_name': INDEX})
     schedule_id, trigger, requested_by, run_status, form, application_id = index.stored(1)
     assert (schedule_id, trigger, requested_by, run_status, application_id) == (None, 'test', OWNER_ID, 'running', None)
     assert (form['toolkit_id'], form['index_name'], form['entity_type']) == (TOOLKIT_ID, INDEX, 'toolkit_index')
@@ -252,7 +253,7 @@ def test_a_live_index_row_refuses_the_test_run_without_an_active_run_id(harness,
 def test_an_active_test_run_of_an_index_does_not_refuse_an_agent_test_run(harness, index):
     index.add_run(status='running')
     body, status = harness.call('post', agent_body(), suffix='/test_run')
-    assert (status, body) == (202, {'run_id': 2, 'application_id': 1})
+    assert (status, body) == (202, {'run_id': 2, 'platform_run_id': body['platform_run_id'], 'application_id': 1})
 
 
 def test_the_busy_guard_locks_the_toolkit_row_before_it_reads_the_active_run(harness, index):

@@ -28,7 +28,6 @@ from ..models.pd.entity_schedule import (
 )
 from ..models.pd.schedule_list import MAX_DB_ID, DbId, RunFilters
 from ..models.pd.schedule_run import ScheduleRunDecision, ScheduleRunRequest
-from .schedule_run_platform_id import platform_run_id_of, platform_run_ids
 from .error_text import public_event, public_reason
 from .schedule_access import (
     SCHEDULE_PERMISSIONS,
@@ -39,7 +38,7 @@ from .schedule_access import (
     webhook_signing,
     schedule_scope,
 )
-from .schedule_claim import fail_run, insert_run, merge_events
+from .schedule_claim import fail_run, insert_run, merge_events, platform_run_id_of, platform_run_ids
 from .schedule_dispatch import START_FAILED, start_schedule_run
 from .schedule_notifications import notify_schedule_event
 from .schedule_rights import may_run

@@ -123,7 +123,7 @@ def _platform_run_id(project_id: int, run_id: int) -> str | None:
     """The id minted at admission (#7989); a failed read lets start_task mint one, never fails the run."""
     for _attempt in range(2):  # one retry: a lost id makes the id the caller holds unpollable
         try:
-            from .schedule_run_platform_id import platform_run_id_of  # pylint: disable=C0415
+            from .schedule_claim import platform_run_id_of  # pylint: disable=C0415
             with db.get_session(project_id) as session:
                 return platform_run_id_of(session, run_id)
         except Exception:  # noqa: BLE001  # pylint: disable=W0703

@@ -9,7 +9,7 @@ from ...utils.constants import PROMPT_LIB_MODE  # pylint: disable=E0402
 from ...utils.error_text import NOT_FOUND_TEXT
 from ...utils.schedule_claim import fail_run
 from ...utils.schedule_dispatch import START_FAILED, start_schedule_run
-from ...utils.schedule_run_platform_id import platform_run_id_of
+from ...utils.schedule_claim import platform_run_id_of
 from ...utils.schedule_prerun import (
     ACCESS_CHECK_UNAVAILABLE, OWNER_LOST_ACCESS, PRINCIPAL_MISMATCH, check_owner_access, check_principal,
 )

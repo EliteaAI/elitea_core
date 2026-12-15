@@ -190,7 +190,8 @@ def test_7453_signed_github_delivery_starts_a_webhook_run_with_the_body_in_memor
     status, data, _ = _post(door, row_uuid, headers)
     assert status == 202
     (run,) = _runs(door)
-    assert data == {'run_id': run.id} and run.trigger == 'webhook' and run.status == 'running'
+    assert data['run_id'] == run.id and set(data) == {'run_id', 'platform_run_id'}  # #7989
+    assert run.trigger == 'webhook' and run.status == 'running'
     assert door.started == [(schedule_id, run.id, BODY)]
     assert door.deliveries == [headers['X-GitHub-Delivery']]   # the run log names it (#7454)
     row = door.row(schedule_id)
