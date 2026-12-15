@@ -173,6 +173,7 @@ def run_llm_judge(
             user_id=user_id,
             is_system_user=is_system_user,
             skip_expansion=True,
+            artifact_files=False,
             return_chat_history=True,
             platform_run_id=platform_run_id,
             usage_entity=usage_entity,

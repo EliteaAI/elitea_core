@@ -364,8 +364,10 @@ def generate_predict_payload(
     auto_approve_sensitive_actions: bool | list[tuple[str, str]] = False,
     mandate_run: bool = False,
     prefetch_participants: bool = False,
+    artifact_files: bool = True,
 ) -> dict:
     """
+    :param artifact_files: the run may offer the model the built-in Artifact Files tool, if the platform allows it
     :param prefetch_participants: (#7228 follow-up) a plain chat under enforce: its participants are prefetched as an
         agent's sub-agents are, so admission decides each with the run and leaves out one that cannot run
     :param mandate_run: the run is admitted under an autonomous mandate (its ticket was taken): under enforce no token
@@ -727,7 +729,7 @@ def generate_predict_payload(
         )}
 
     # elitea_issues#7590: the platform's Artifact Files settings (admin configuration) travel with the run
-    apply_artifact_files_settings(payload)
+    apply_artifact_files_settings(payload, artifact_files)
 
     if isinstance(parsed, ApplicationChatRequest):
         attach_subagent_prefetch(payload, parsed.project_id, expansion_user_id)

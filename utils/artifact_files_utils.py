@@ -51,9 +51,10 @@ def with_artifact_files_marker(internal_tools, enabled: bool, max_files: int) ->
     return kept
 
 
-def apply_artifact_files_settings(payload: dict) -> None:
-    """Put the platform's Artifact Files settings on a run payload: the root list and both metas the runtime reads."""
+def apply_artifact_files_settings(payload: dict, allowed: bool = True) -> None:
+    """Put the platform's Artifact Files settings on every list the runtime reads; off for a run not ``allowed`` it."""
     enabled, max_files = get_artifact_files_settings()
+    enabled = enabled and allowed
 
     def mark(tools):
         return with_artifact_files_marker(tools, enabled, max_files)
