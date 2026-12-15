@@ -168,7 +168,7 @@ def test_atlassian_without_a_matching_site_saves_nothing(sign_in):
     sign_in.rpc = Rpc(jira_cloud_target())
     sign_in.resources = [{'id': 'other', 'url': 'https://partner.atlassian.net'}]
     result = _post(sign_in, token_endpoint=ATLASSIAN, credential_type='jira', configuration_uuid='u-jira')
-    assert result[1] == 403 and 'acme.atlassian.net' in result[0]['error_description']
+    assert result == ({'error': 'site_mismatch', 'error_description': 'This account has no access to acme.atlassian.net'}, 403)
     assert sign_in.rpc.saved == []
 
 
