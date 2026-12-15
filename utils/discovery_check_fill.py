@@ -11,7 +11,8 @@ import json
 import re
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from collections import deque
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
 from datetime import datetime, timezone
 from enum import StrEnum
 from random import shuffle
@@ -64,6 +65,7 @@ class JudgeOutcome(StrEnum):
     REFUSED = 'refused'
     RETRY = 'retry'
     BUSY = 'busy'
+    NO_SLOT = 'no_slot'
 
 
 class FillPaused(Exception):
@@ -364,11 +366,12 @@ def acquire_slot(module, token: str):
         if time.monotonic() >= deadline:
             return None
         client.set(FillKey.SLOT_WANTED, token, ex=2)
-        time.sleep(1)
+        # A judgement takes about two seconds, so a slot left free for a whole second would cost a third of it
+        time.sleep(0.2)
 
 
 def yield_slot_to_waiting_fill(client) -> None:
-    """A fill takes a slot again milliseconds after it gave one back, so a fill that looks for one once a second
+    """A fill takes a slot again milliseconds after it gave one back, so a fill that looks for one now and then
     would never find it free: while one waits, this fill holds off until that fill has a slot, or long enough for
     it to look."""
     deadline = time.monotonic() + 1.5
@@ -376,8 +379,28 @@ def yield_slot_to_waiting_fill(client) -> None:
         time.sleep(0.1)
 
 
-def fill_project(module, project_id: int, trigger: str, still_claimed, token: str) -> None:  # pylint: disable=R0912,R0914
+def judge_and_store(module, project_id: int, settings: dict, prompt: str, entity: dict, hashed: str, token: str) -> str:
+    """One judgement in one of the platform's slots, its pass or fail stored; no_slot when none came free."""
+    client = module.get_redis_client()
+    slot = acquire_slot(module, token)
+    if slot is None:
+        return JudgeOutcome.NO_SLOT
+    try:
+        verdict = judge(project_id, settings, prompt, entity)
+    finally:
+        release_if_held(client, slot, token)
+    yield_slot_to_waiting_fill(client)
+    if verdict in (JudgeOutcome.PASS, JudgeOutcome.FAIL):
+        store_result(project_id, entity, hashed, verdict == JudgeOutcome.PASS)
+    return verdict
+
+
+def fill_project(module, project_id: int, trigger: str, still_claimed, token: str) -> None:  # pylint: disable=R0912,R0914,R0915
     """Judge what waits in the project and store it, and mark the project filled once every entity had its turn.
+
+    As many judgements run at once as the platform has slots; this thread alone starts them and reads their
+    outcomes, in the order they end. A fill that stops or pauses starts no more and does not wait for the running
+    ones.
 
     A judgement that could not run is skipped, so no text can stop the checks of its project whatever error it
     draws: its entity keeps waiting, the fill goes on and the project is paused at the end. Three in a row, or none
@@ -390,41 +413,49 @@ def fill_project(module, project_id: int, trigger: str, still_claimed, token: st
     delete_missing(project_id, entities)
     prompt = read_judge_prompt()
     version = hash_prompt_version(prompt) if settings else RULES_ONLY_VERSION
-    client = module.get_redis_client()
     new, rechecks = list_entities_to_judge(entities, read_project_checks(project_id), version)
+    waiting = deque((entity, hashed, position < len(new)) for position, (entity, hashed) in enumerate(new + rechecks))
     judged, skipped, failures_in_a_row, left_the_new, untried = 0, 0, 0, False, False
-    for position, (entity, hashed) in enumerate(new + rechecks):
-        is_new = position < len(new)
-        if left_the_new and is_new:
-            untried = True
-            continue
-        if not still_claimed():
-            log.warning('[Capabilities] The description check of project %s stopped before its end', project_id)
-            return
-        if settings is None:
-            store_result(project_id, entity, hashed, True)
-            continue
-        slot = acquire_slot(module, token)
-        if slot is None:
-            raise FillPaused('platform_busy')
-        try:
-            verdict = judge(project_id, settings, prompt, entity)
-        finally:
-            release_if_held(client, slot, token)
-        yield_slot_to_waiting_fill(client)
-        if verdict == JudgeOutcome.REFUSED:
-            raise FillPaused('run_refused')
-        if verdict == JudgeOutcome.BUSY:
-            raise FillPaused('model_busy')
-        if verdict == JudgeOutcome.RETRY:
-            skipped, failures_in_a_row = skipped + 1, failures_in_a_row + 1
-            if failures_in_a_row >= 3:
-                if not (is_new and rechecks):
-                    raise FillPaused('model_unavailable')
-                left_the_new = True
-            continue
-        judged, failures_in_a_row = judged + 1, 0
-        store_result(project_id, entity, hashed, verdict == JudgeOutcome.PASS)
+    workers = read_slot_count(module)
+    running = {}
+    pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix='discovery-check')
+    try:
+        while waiting or running:
+            while waiting and len(running) < workers:
+                entity, hashed, is_new = waiting.popleft()
+                if left_the_new and is_new:
+                    untried = True
+                    continue
+                if not still_claimed():
+                    log.warning('[Capabilities] The description check of project %s stopped before its end', project_id)
+                    return
+                if settings is None:
+                    store_result(project_id, entity, hashed, True)
+                    continue
+                running[pool.submit(judge_and_store, module, project_id, settings, prompt, entity, hashed, token)] = is_new
+            if not running:
+                continue
+            ended, _ = wait(running, return_when=FIRST_COMPLETED)
+            for future in ended:
+                is_new, verdict = running.pop(future), future.result()
+                if verdict == JudgeOutcome.NO_SLOT:
+                    raise FillPaused('platform_busy')
+                if verdict == JudgeOutcome.REFUSED:
+                    raise FillPaused('run_refused')
+                if verdict == JudgeOutcome.BUSY:
+                    raise FillPaused('model_busy')
+                if verdict == JudgeOutcome.RETRY:
+                    skipped, failures_in_a_row = skipped + 1, failures_in_a_row + 1
+                    if failures_in_a_row >= 3:
+                        if not (is_new and rechecks):
+                            raise FillPaused('model_unavailable')
+                        left_the_new = True
+                    continue
+                judged, failures_in_a_row = judged + 1, 0
+    finally:
+        # A judgement can hang until its timeout: a fill that stops or pauses frees its project at once, and the
+        # judgements still running store their own verdicts
+        pool.shutdown(wait=False, cancel_futures=True)
     if skipped and not judged:
         raise FillPaused('model_unavailable')
     if not untried:

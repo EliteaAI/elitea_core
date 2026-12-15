@@ -332,6 +332,8 @@ def fill(cap, world, monkeypatch):
 
 
 def plugin(world, **config):
+    """One judgement at a time unless a test asks for more: the stopping rules read outcomes in the order they end."""
+    config = {'discovery_check_task_limit': 1, **config}
     return types.SimpleNamespace(get_redis_client=lambda: world.redis, descriptor=types.SimpleNamespace(config=config))
 
 
@@ -613,7 +615,7 @@ class TestFill:
         with pytest.raises(fill.FillPaused, match='platform_busy'):
             run(fill, world)
 
-        assert (world.judgements, world.marks, sum(sleeps)) == ([], [], 60)
+        assert (world.judgements, world.marks, sum(sleeps)) == ([], [], pytest.approx(60, abs=0.21))
 
     def test_a_fill_that_waits_for_a_slot_says_so_until_it_takes_the_one_that_is_given_back(self, fill, world, monkeypatch):
         for number in range(4):
@@ -626,9 +628,16 @@ class TestFill:
 
         self.clock(fill, monkeypatch, another_fill_gives_a_slot_back)
 
-        assert fill.acquire_slot(plugin(world), 'token') == f'{fill.FillKey.SLOT}2'
+        assert fill.acquire_slot(plugin(world, discovery_check_task_limit=4), 'token') == f'{fill.FillKey.SLOT}2'
         assert seen_while_waiting == [('token', 2)]
         assert fill.FillKey.SLOT_WANTED not in world.redis.values
+
+    def test_a_slot_given_back_is_taken_well_within_a_judgements_two_seconds(self, fill, world, monkeypatch):
+        world.redis.set(f'{fill.FillKey.SLOT}0', 'another fill')
+        sleeps = self.clock(fill, monkeypatch, lambda now: now >= 0.25 and world.redis.delete(f'{fill.FillKey.SLOT}0'))
+
+        assert fill.acquire_slot(plugin(world), 'token') == f'{fill.FillKey.SLOT}0'
+        assert sum(sleeps) <= 0.4
 
     def test_the_platform_runs_as_many_judgements_at_once_as_the_plugin_is_configured_for(self, fill, world, monkeypatch):
         self.clock(fill, monkeypatch)
@@ -1274,3 +1283,53 @@ class TestBackfill:
         assert (report['status'], len(world.judgements), list(world.stored), world.marks) == (
             'stopped', 1, [('application', 10)], [])
         assert world.redis.values == {}
+
+
+class TestParallelFill:
+    def judged_by(self, fill, world, monkeypatch, reply):
+        def judge(project_id, settings, prompt, payload, timeout, **options):
+            world.judgements.append(payload)
+            return reply(payload.split('agent ')[1][:2])
+
+        monkeypatch.setattr(fill, 'run_llm_judge', judge)
+
+    def test_a_fill_runs_as_many_judgements_at_once_as_the_platform_has_slots(self, fill, world, monkeypatch):
+        world.entities = [entity(10), entity(11)]
+        side_by_side = threading.Barrier(2, timeout=5)
+        self.judged_by(fill, world, monkeypatch, lambda number: side_by_side.wait() and None or {
+            'status': 'ok', 'data': {'verdict': 'pass'}})
+
+        fill.fill_project(plugin(world, discovery_check_task_limit=2), CHAT_PROJECT_ID, 'turn', lambda: True, 'token')
+
+        assert sorted(world.stored) == [('application', 10), ('application', 11)]
+        assert len(world.marks) == 1
+        assert not [key for key in world.redis.values if key.startswith(fill.FillKey.SLOT)]
+
+    def test_a_pause_starts_no_more_judgements_nor_waits_for_the_running_one_which_still_stores_its_verdict(
+            self, fill, world, monkeypatch):
+        world.entities = [entity(10), entity(11), entity(12)]
+        eleven_started, let_eleven_end = threading.Event(), threading.Event()
+
+        def reply(number):
+            if number == '10':
+                eleven_started.wait(5)
+                return {'status': 'predict_error', 'error': 'refused', 'raw': {'code': 'admission'}}
+            eleven_started.set()
+            let_eleven_end.wait(5)
+            return {'status': 'ok', 'data': {'verdict': 'fail'}}
+
+        self.judged_by(fill, world, monkeypatch, reply)
+
+        with pytest.raises(fill.FillPaused, match='run_refused'):
+            fill.fill_project(plugin(world, discovery_check_task_limit=2), CHAT_PROJECT_ID, 'turn', lambda: True, 'token')
+        stored_when_paused = dict(world.stored)
+        let_eleven_end.set()
+        for _ in range(50):
+            if world.stored:
+                break
+            threading.Event().wait(0.1)
+
+        assert stored_when_paused == {}
+        assert sorted(payload.split('agent ')[1][:2] for payload in world.judgements) == ['10', '11']
+        assert {key: discoverable for key, (_, discoverable) in world.stored.items()} == {('application', 11): False}
+        assert world.marks == []
