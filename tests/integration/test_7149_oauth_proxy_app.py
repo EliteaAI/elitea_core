@@ -22,6 +22,9 @@ class Unavailable(LookupError):
 def entra(monkeypatch, proxy):  # noqa: F811
     calls = []
     state = types.SimpleNamespace(proxy=proxy, calls=calls, auto_refresh=True)
+    # #7917 closed this browser exchange for saved-login types (covered there); the client resolution is what's tested
+    _module(monkeypatch, f'{ROOT}.elitea_core.utils.stored_login_exchange', BROWSER_TOKEN_TYPES=frozenset(),
+            is_server_saved=lambda _type: False)
 
     def resolve_app_client(app_id, project_id, credential_type):
         calls.append((app_id, project_id, credential_type))

@@ -64,15 +64,15 @@ def test_7643_missing_or_unknown_credential(env, uuid_, status):
     assert e.value.status == status
 
 
-def test_7643_save_keeps_the_refresh_token_server_side(env):
+def test_7643_save_keeps_every_token_server_side(env):
     token_data = {"access_token": "at", "refresh_token": "rt", "expires_in": 60, "token_type": "Bearer",
                   "id_token": id_token({"preferred_username": "bot@example.com"})}
 
     result = env.mod.save_exchanged_login(3, env.credential, token_data, env.request,
                                           client_id="dcr-client", client_secret=None, scope="read")
 
-    assert result == {"access_token": "at", "token_type": "Bearer", "expires_in": 60,
-                      "account": "bot@example.com", "saved": True}
+    # #7917: not even the access token goes back to the browser
+    assert result == {"account": "bot@example.com", "saved": True}
     [save] = env.saves
     assert save["configuration_uuid"] == "uuid-m" and save["expected_type"] == "mcp_login"
     assert save["fields"] == {"refresh_token": "rt", "token_endpoint": "https://auth.example.com/token",
