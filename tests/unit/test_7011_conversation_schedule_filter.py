@@ -172,7 +172,7 @@ def rpc_module(isolated_sys_modules):
                  'utils.participant_utils', 'utils.chat_feature_flags', 'utils.context_analytics',
                  'utils.exceptions', 'utils.model_defaults', 'utils.chat_usage',
                  'utils.context_window', 'utils.skill_run_history', 'utils.skill_scratch', 'utils.internal_tools',
-                 'utils.running_conversations', 'utils.run_outcome', 'utils.schedule_runs'):
+                 'utils.running_conversations', 'utils.run_outcome', 'utils.run_tool_names', 'utils.schedule_runs'):
         _fuzzy(f'{PACKAGE}.{name}')
     _package(f'{PACKAGE}.models.enums')
     _package(f'{PACKAGE}.models.message_items')
@@ -599,6 +599,53 @@ def test_the_execution_type_combines_with_the_run_options(rpc_module):
     assert "entity_schedule_runs.status = 'failed'" in sql
 
 
+RUN_OF_TRIGGER = "chat_conversations.id IN (SELECT entity_schedule_runs.conversation_id FROM entity_schedule_runs WHERE {})"
+
+
+def test_7852_event_options_of_different_kinds_are_or_ed(rpc_module):
+    """Chat (an execution type) together with Manual (a run trigger) lists both kinds, not their intersection."""
+    sql = _run_filter_sql(rpc_module, run_trigger='manual', execution_type='chat')
+    assert RUN_OF_TRIGGER.format("entity_schedule_runs.trigger = 'manual'") in sql
+    assert f"({STORED_TYPE}) = 'chat'" in sql
+    run_at = sql.index("entity_schedule_runs.trigger = 'manual'")
+    chat_at = sql.index(f"({STORED_TYPE}) = 'chat'")
+    between = sql[run_at:chat_at]
+    assert ') OR (' in between or ' OR ' in between
+
+
+def test_7852_webhook_option_also_keeps_the_rows_listed_as_webhook(rpc_module):
+    """A sample run (stored trigger test) and an old webhook run (no run record) both list as Webhook."""
+    sql = _run_filter_sql(rpc_module, run_trigger='webhook')
+    assert RUN_OF_TRIGGER.format("entity_schedule_runs.trigger = 'webhook'") in sql
+    assert f"({STORED_TYPE}) = 'webhook'" in sql
+    assert ' OR ' in sql
+
+
+@pytest.mark.parametrize('trigger', ['cron', 'manual', 'test'])
+def test_7852_the_other_trigger_options_keep_matching_the_run_record_only(rpc_module, trigger):
+    sql = _run_filter_sql(rpc_module, run_trigger=trigger)
+    assert f"entity_schedule_runs.trigger = '{trigger}'" in sql
+    assert "'webhook'" not in sql
+
+
+def test_7852_webhook_with_another_trigger_adds_the_webhook_rows_once(rpc_module):
+    sql = _run_filter_sql(rpc_module, run_trigger=['cron', 'webhook'])
+    assert "entity_schedule_runs.trigger IN ('cron', 'webhook')" in sql
+    assert sql.count(f"({STORED_TYPE}) = 'webhook'") == 1
+
+
+def test_7852_status_still_holds_for_every_event_option(rpc_module):
+    sql = _run_filter_sql(rpc_module, run_trigger='webhook', execution_type='chat', run_status='failed')
+    # The run record branch, the webhook rows and the typed rows each read the status
+    assert sql.count("entity_schedule_runs.status = 'failed'") == 3
+
+
+def test_7852_schedule_and_version_hold_for_the_webhook_rows_too(rpc_module):
+    sql = _run_filter_sql(rpc_module, run_trigger='webhook', schedule_id=5, run_version_id=9)
+    assert sql.count('entity_schedule_runs.schedule_id = 5') == 2
+    assert sql.count('entity_schedule_runs.version_id = 9') == 2
+
+
 @pytest.mark.parametrize('value', ['chat', 'api', 'mcp'])
 def test_a_valid_execution_type_reaches_the_rpc(api, value):
     _, status = _get(api, execution_type=value)
@@ -642,3 +689,84 @@ def test_the_filter_keeps_exactly_the_rows_the_column_shows_as_that_type(rpc_mod
     finally:
         engine.dispose()
     assert kept == {row_id for row_id, (_, shown) in enumerate(META_SHAPES) if shown == execution_type}
+
+
+# --- EliteaAI/elitea_issues#7854 (AC-47a): a tool_name that is not a tool of the MCP is a 400 ------------------
+
+def test_7854_the_api_answers_400_when_the_rpc_reports_unknown_tool_names(api):
+    rpc = api.module.rpc_tools.RpcMixin().rpc
+    rpc.chat_list_conversations_rpc = lambda **kwargs: {'total': 0, 'rows': [], 'unknown_tool_names': ['nope']}
+
+    body, status = _get(api, tool_name='nope')
+
+    assert status == 400
+    assert body == {'code': 'invalid_input', 'error': 'tool_name is not a valid value', 'field': 'tool_name'}
+
+
+def test_7854_the_api_passes_the_tool_name_and_the_toolkit_entity_to_the_rpc(api):
+    _, status = _get(api, tool_name='getUser', entity_name='toolkit', entity_meta_id='7',
+                     entity_meta_project_id='2')
+
+    assert status == 200
+    assert api.calls[0]['tool_name'] == 'getUser'
+    assert api.calls[0]['entity_name'] == 'toolkit'
+    assert api.calls[0]['participant_id'] == 7
+
+
+def _toolkit_list(rpc_module, known, entity_project_id=PROJECT_ID, **kwargs):
+    """Lists a toolkit history whose helper answers which of the asked names are unknown (the real one reads the DB)."""
+    seen = []
+    # A real subquery, as the list builds it: the check selects the conversation ids from it
+    rpc_module._visible_conversation_ids = lambda session, user_id, is_admin: select(Conversation.id).subquery()
+    # The enum module is a stub in this file: give it the real participant values the check compares with
+    rpc_module.ParticipantTypes = types.SimpleNamespace(
+        toolkit=types.SimpleNamespace(value='toolkit'), skill=types.SimpleNamespace(value='skill'),
+        user=types.SimpleNamespace(value='user'))
+    rpc_module.unknown_tool_names = lambda session, toolkit_id, wanted, visible: (
+        seen.append((toolkit_id, visible)) or [name for name in wanted if name not in known])
+    kwargs.setdefault('is_admin', False)
+    result = rpc_module.RPC().list_conversations_rpc(
+        PROJECT_ID, CALLER_ID, participant_id=7, entity_name='toolkit', entity_project_id=entity_project_id, **kwargs)
+    return result, seen
+
+
+@pytest.mark.parametrize('tool_name', ['nope', ['getUser', 'nope']])
+def test_7854_a_name_that_is_not_a_tool_of_the_mcp_is_reported_not_listed(rpc_module, tool_name):
+    result, seen = _toolkit_list(rpc_module, {'getUser', 'getPost'}, tool_name=tool_name)
+
+    assert result == {'total': 0, 'rows': [], 'unknown_tool_names': ['nope']}
+    assert seen[0][0] == 7  # the toolkit id, from the participant
+
+
+def test_7854_the_names_are_checked_against_the_runs_the_caller_may_list(rpc_module):
+    # The list's own visibility subquery goes to the check, so the answer never reveals a private run of someone else
+    _, seen = _toolkit_list(rpc_module, {'getUser'}, tool_name='getUser')
+
+    visible_sql = ' '.join(str(seen[0][1].compile(dialect=postgresql.dialect())).split())
+    assert visible_sql.startswith('SELECT anon_1.id FROM (SELECT chat_conversations.id')
+
+
+def test_7854_a_tool_of_the_mcp_is_filtered_as_before(rpc_module):
+    result, _ = _toolkit_list(rpc_module, {'getUser', 'getPost'}, tool_name=['getUser', 'getPost'])
+
+    assert 'unknown_tool_names' not in result
+    rpc_module.tool_name_condition.assert_called_once_with(['getUser', 'getPost'])
+
+
+def test_7854_a_toolkit_of_another_project_is_not_checked(rpc_module):
+    # Its tool list lives in that project: reading it here would be wrong, and a 400 would reveal it
+    result, seen = _toolkit_list(rpc_module, set(), entity_project_id=PROJECT_ID + 1, tool_name='anything')
+
+    assert seen == []
+    assert 'unknown_tool_names' not in result
+
+
+def test_7854_a_history_of_something_else_than_a_toolkit_keeps_the_filter_unchecked(rpc_module):
+    rpc_module.ParticipantTypes = types.SimpleNamespace(
+        toolkit=types.SimpleNamespace(value='toolkit'), skill=types.SimpleNamespace(value='skill'),
+        user=types.SimpleNamespace(value='user'))
+    rpc_module.unknown_tool_names = lambda *args: pytest.fail('only an MCP toolkit history checks the names')
+    result = rpc_module.RPC().list_conversations_rpc(
+        PROJECT_ID, CALLER_ID, participant_id=7, entity_name='application', tool_name='anything', is_admin=False)
+
+    assert 'unknown_tool_names' not in result

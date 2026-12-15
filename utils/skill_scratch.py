@@ -52,7 +52,7 @@ def scratch_prefix(conversation_uuid: str) -> str:
 def list_objects_under(mc, bucket: str, prefix: str) -> List[str]:
     """The object names under a key prefix: paged by prefix on S3, filtered from the bucket listing on the other
     engines, which have no prefix filter; empty when the project has no attachment bucket yet."""
-    if bucket not in mc.list_bucket():
+    if not mc.bucket_exists(bucket):
         return []
     s3_client = getattr(mc, 's3_client', None)
     if not callable(getattr(s3_client, 'list_objects_v2', None)):

@@ -14,7 +14,8 @@ from ..models.all import ApplicationVersion
 from ..models.pd.mcp_oauth import VAULT_SECRET_PATTERN
 from .application_tools import ConfigurationExpandError, expand_toolkit_settings
 from .pipeline_utils import validate_yaml_from_str
-from .stored_oauth_tokens import LOGIN_RESOLVERS, MCP_LOGIN_KEY, mcp_login_fits_tool
+from .stored_oauth_tokens import LOGIN_RESOLVERS, MCP_LOGIN_KEY, STATIC_LOGIN_RESOLVERS, mcp_login_fits_tool
+from .toolkit_meta import is_local_mcp, mcp_runs_unattended
 
 CREDENTIAL_ERRORS = {'private_credential_not_found', 'credential_not_found', 'credential_type_mismatch'}
 HUMAN_NODE_TYPES = {'hitl', 'printer'}
@@ -90,6 +91,9 @@ def _uses_personal_token(tool, expanded: dict) -> bool:
     # A saved login lets the run sign in without a browser (inject_stored_logins), so only a delegated
     # credential without one needs the owner. The referenced credential is authoritative.
     if tool.type == 'mcp' or (tool.meta or {}).get('mcp') or tool.type.startswith('mcp_'):
+        # The platform's own MCP, or a plain MCP without OAuth, needs nobody; others need a saved login (#7986)
+        if mcp_runs_unattended(tool.type, tool.settings):
+            return False
         # A saved MCP login (#7643) runs as its bot account, so no person needs to be signed in
         login = expanded.get(MCP_LOGIN_KEY) or {}
         usable = (MCP_LOGIN_KEY in (tool.settings or {}) and login.get('saved_login') is True
@@ -103,7 +107,9 @@ def _uses_personal_token(tool, expanded: dict) -> bool:
         credential = expanded.get(settings_key) or {}
         if tool.type == 'openapi':
             return bool(credential.get('oauth_discovery_endpoint'))
-        delegated = bool(credential.get('oauth_discovery_endpoint')) or bool(LOGIN_RESOLVERS[settings_key](credential))
+        # An app-backed credential of a provider type is delegated by its app reference; the PAT form is not
+        delegated = (bool(credential.get('oauth_discovery_endpoint')) or bool(LOGIN_RESOLVERS[settings_key](credential))
+                     or (settings_key not in STATIC_LOGIN_RESOLVERS and bool(credential.get('oauth_app_id'))))
         return delegated and not _has_saved_login(credential)
     return tool.type == 'openapi' and bool(expanded.get('oauth_discovery_endpoint'))
 
@@ -128,7 +134,7 @@ def _sensitive_text(name, tool_name, may_apply: bool) -> str:
     return f'Tool "{tool_name}" of toolkit "{name}" needs approval'
 
 
-def _sensitive_warnings(tool, name) -> list:
+def _sensitive_warnings(tool, name, toolkit_type: str) -> list:
     from .toolkit_security import (  # late: the policy reads the plugin descriptor
         is_tool_sensitive,
         listed_sensitive_tools,
@@ -140,19 +146,21 @@ def _sensitive_warnings(tool, name) -> list:
     # (toolkit, '*'). A tool listed for any toolkit ('*') may not exist in this one, so it is only
     # `may_apply`: the run pauses for it if it is really called, and it leaves the fingerprint alone.
     explicit = (tool.settings or {}).get('selected_tools')
-    selected = explicit or listed_sensitive_tools(tool.type, name)
-    specific = set(listed_sensitive_tools(tool.type, name, wildcard=False))
+    selected = explicit or listed_sensitive_tools(toolkit_type, name)
+    specific = set(listed_sensitive_tools(toolkit_type, name, wildcard=False))
     return [
         _warning(SENSITIVE_CODE, _sensitive_text(name, tool_name, not explicit and tool_name not in specific),
-                 toolkit=name, toolkit_type=tool.type, tool=tool_name, risk_level='needs_approval',
+                 toolkit=name, toolkit_type=toolkit_type, tool=tool_name, risk_level='needs_approval',
                  **({} if explicit else {'from_list': True, 'may_apply': tool_name not in specific}),
-                 **sensitive_tool_info(tool.type, tool_name, name))
-        for tool_name in dict.fromkeys(selected) if is_tool_sensitive(tool.type, tool_name, name)
+                 **sensitive_tool_info(toolkit_type, tool_name, name))
+        for tool_name in dict.fromkeys(selected) if is_tool_sensitive(toolkit_type, tool_name, name)
     ]
 
 
 def _toolkit_warnings(tool, project_id, owner_id) -> list:
     name = tool.name or tool.type
+    if is_local_mcp(tool.meta):
+        return _sensitive_warnings(tool, name, 'mcp')
     try:
         expanded = expand_toolkit_settings(tool.type, tool.settings or {}, project_id, owner_id)
     except ConfigurationExpandError as ex:
@@ -167,7 +175,7 @@ def _toolkit_warnings(tool, project_id, owner_id) -> list:
                                  toolkit=name, toolkit_type=tool.type, reason='needs a personal sign-in'))
     elif _uses_private_credential(tool):
         warnings.append(_personal_credential(tool, name))
-    return warnings + _sensitive_warnings(tool, name)
+    return warnings + _sensitive_warnings(tool, name, tool.type)
 
 
 def _content_digest(version) -> str:

@@ -122,7 +122,7 @@ def _account_from(token_data: dict) -> Optional[str]:
 
 def save_exchanged_login(project_id: int, credential: dict, token_data: dict, request_data, client_id: Optional[str],
                          client_secret: Optional[str], scope: Optional[str]) -> dict:
-    """Persist the exchanged login; returns only what the browser may keep (no refresh/id token)."""
+    """Persist the exchanged login; returns only the account (no token of any kind)."""
     refresh = token_data.get("refresh_token")
     if not refresh:
         raise SavedLoginRefused("no_refresh_token", NO_REFRESH_TOKEN_TEXT, 422)
@@ -144,8 +144,8 @@ def save_exchanged_login(project_id: int, credential: dict, token_data: dict, re
         raise SavedLoginRefused("conflict", "The credential changed meanwhile; try the login again", 409)
     forget_cached_tokens(credential["uuid"])
     log.info("MCP login saved on credential %s", credential["uuid"])
-    return {"access_token": token_data.get("access_token"), "token_type": token_data.get("token_type"),
-            "expires_in": token_data.get("expires_in"), "account": account, "saved": True}
+    # #7917: no token at all goes back to the browser; runs get it injected server-side
+    return {"account": account, "saved": True}
 
 
 def forget_cached_tokens(configuration_uuid: str) -> None:

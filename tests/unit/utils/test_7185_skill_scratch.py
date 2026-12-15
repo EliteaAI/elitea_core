@@ -38,6 +38,9 @@ class FakeStorage:
     def list_bucket(self):
         return list(self.buckets)
 
+    def bucket_exists(self, bucket):
+        return bucket in self.list_bucket()
+
     def format_bucket_name(self, bucket):
         return f'p--7.{bucket}'
 
@@ -72,6 +75,9 @@ class FakeLibcloudStorage:
 
     def list_bucket(self):
         return list(self.buckets)
+
+    def bucket_exists(self, bucket):
+        return bucket in self.list_bucket()
 
     def list_files(self, bucket, next_continuation_token=None):
         assert bucket == BUCKET
@@ -307,6 +313,9 @@ class RecordingStorage:
 
     def list_bucket(self):
         return list(self.objects)
+
+    def bucket_exists(self, bucket):
+        return bucket in self.list_bucket()
 
     def list_files(self, bucket, next_continuation_token=None):
         return [{'name': name} for name in self.objects[bucket]]

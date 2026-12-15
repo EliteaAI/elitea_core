@@ -38,7 +38,12 @@ def load_turns(session, project_id: int, application_id: int, version_id: Option
         return []
     mappings = session.query(ParticipantMapping.conversation_id, ParticipantMapping.entity_settings).filter(
         ParticipantMapping.participant_id.in_(participant_ids))
-    if settings.get('history_version') != HISTORY_VERSION_ANY and version_id is not None:
+    version_ids = settings.get('history_version_ids')
+    if version_ids:
+        # An agent monitored by tag pools the chats of every tagged version.
+        mappings = mappings.filter(ParticipantMapping.entity_settings['version_id'].astext.in_(
+            [str(v) for v in version_ids]))
+    elif settings.get('history_version') != HISTORY_VERSION_ANY and version_id is not None:
         mappings = mappings.filter(ParticipantMapping.entity_settings['version_id'].astext == str(version_id))
     version_by_conversation = {row.conversation_id: (row.entity_settings or {}).get('version_id') for row in mappings}
     if not version_by_conversation:

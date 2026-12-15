@@ -7,11 +7,12 @@ from tools import api_tools, config as c, db, auth, serialize, store_secrets, re
 from pylon.core.tools import log
 
 from ...models.all import EliteATool
+from ...models.enums.events import ApplicationEvents
 from ...models.pd.tool import ToolDetails, ToolCreateModel
-from ...utils.toolkits_utils import get_mcp_schemas
+from ...utils.toolkits_utils import get_mcp_schemas, takes_mcp_flag
 from ...utils.constants import PROMPT_LIB_MODE
 from ...utils.application_tools import toolkits_listing, wrap_provider_hub_secret_fields
-from ...utils.toolkit_meta import drop_index_schedules
+from ...utils.toolkit_meta import drop_index_schedules, is_local_mcp, with_local_mcp
 from ...utils.toolkit_security import is_toolkit_blocked
 
 
@@ -157,6 +158,12 @@ class PromptLibAPI(api_tools.APIModeHandler):
         data['user_id'] = data['author_id'] = auth.current_user()['id']
         data['project_id'] = project_id
         data['meta'] = drop_index_schedules(data.get('meta'))
+        data.pop('id', None)
+        user_id = data['user_id']
+        data['meta'] = with_local_mcp(
+            data['meta'],
+            is_local_mcp(data['meta']) and data.get('type') in get_mcp_schemas(project_id, user_id),
+        )
 
         try:
             tool_data = ToolCreateModel.model_validate(data)
@@ -192,12 +199,11 @@ class PromptLibAPI(api_tools.APIModeHandler):
 
         tool_data.fix_name(project_id)
 
-        user_id = auth.current_user()['id']
         from ...utils.web_search import shared_toolkit_error
         if share_error := shared_toolkit_error(
                 project_id, user_id, tool_data.type, tool_data.settings, tool_data.meta):
             return {"ok": False, "error": share_error}, 403
-        if tool_data.type in get_mcp_schemas(project_id, user_id):
+        if takes_mcp_flag(tool_data.type, tool_data.meta, tool_data.settings, project_id, user_id):
             tool_data.meta['mcp'] = True
 
         try:
@@ -210,6 +216,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
                 )
                 session.add(application_tool)
                 session.commit()
+                toolkit_id = application_tool.id
                 if tool_data.meta.get('shared'):
                     from ...utils.web_search import invalidate_web_search_cache
                     invalidate_web_search_cache()
@@ -218,9 +225,14 @@ class PromptLibAPI(api_tools.APIModeHandler):
                 result.set_online(project_id)
                 result.set_agent_type(project_id)
                 result.set_agent_meta_and_fields(project_id)
-                return serialize(result), 201
+                created = serialize(result)
         except Exception as e:
             return {"ok": False, "error": str(e)}, 400
+        # Outside the handler above: a notification that fails must not answer a saved toolkit with an error
+        self.module.context.event_manager.fire_event(
+            ApplicationEvents.toolkit_created.value, {'id': toolkit_id, 'owner_id': project_id},
+        )
+        return created, 201
 
 
 class API(api_tools.APIBase):

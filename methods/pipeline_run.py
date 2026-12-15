@@ -5,6 +5,7 @@ from tools import VaultClient, serialize, this
 from ..models.pd.chat import ApplicationChatRequest
 from ..models.pd.llm import llm_settings_family_conflict
 from ..utils.pipeline_utils import validate_yaml_from_str
+from ..utils.run_id import task_run_id
 from ..utils.predict_utils import generate_predict_payload, PredictPayloadError, user_input_preview
 from ..utils.application_utils import validate_and_resolve_llm_settings
 from ..utils.input_guardrail import inspect_and_unsecret
@@ -130,6 +131,7 @@ class Method:
             return {
                 "message": "Task started",
                 "task_id": task_id,
+                "run_id": task_run_id(self.task_node, task_id),
             }
 
         result = self.task_node.join_task(task_id, timeout=predict_timeout)

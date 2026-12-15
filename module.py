@@ -21,6 +21,7 @@ from .utils.binding_api import (
 )
 from .models.skill import SKILL_FILE_TABLES
 from .models.builder_changeset import BUILDER_TABLES
+from .models.entity_discovery_check import DISCOVERY_CHECK_TABLES
 from .utils.agent_identity_schema import apply_tables, project_ids_missing_tables
 from .utils.governance import init_governance
 from .utils.governance_settings import has_live_contexts, record_boot_preflight
@@ -30,6 +31,12 @@ from .utils.conversation_access import register_manage_shared_permission
 from .utils.schedule_access import register_schedule_permissions
 from .utils.schedule_settings import register_schedule_settings_type
 from .utils.eval_history_consent import register_eval_history_settings_type
+from .utils.project_capabilities import register_capability_discovery_settings_type
+from .utils.capability_fetch import CAPABILITY_FETCH_HANDLER
+from .utils.capability_rank import CAPABILITY_RANK_HANDLER
+from .utils.capability_ticket import (
+    drop_capability_offer, mint_capability_ticket, store_capability_offer, track_capability_ticket,
+)
 from .utils.worker_capabilities import (
     CAPABILITIES_EVENT,
     CAPABILITIES_REQUEST_EVENT,
@@ -44,7 +51,7 @@ from .utils.scheduler_bindings import (
 )
 from pydantic import ValidationError
 
-from .models.pd.sio import NextInputSuggestionPayload
+from .models.pd.sio import NextInputSuggestionPayload, ChatRecapPayload
 from .utils.sio_utils import SioEvents
 from .scripts.tool_icons import download_github_repo_zip, unzip_file
 from .utils.prompt_eliminate_utils import prompt_2_agent_migration
@@ -654,6 +661,18 @@ class Module(module.ModuleModel):
                 group="R-2.0.9",
             )
             this.for_module("admin").module.register_admin_task(
+                "sweep_api_runs", self.sweep_api_runs,
+                group="R-2.0.9",
+            )
+            this.for_module("admin").module.register_admin_task(
+                "index_api_run_retention", self.index_api_run_retention,
+                group="R-2.0.9",
+            )
+            this.for_module("admin").module.register_admin_task(
+                "discovery_check_fill", self.discovery_check_fill,
+                group="R-2.1.0",
+            )
+            this.for_module("admin").module.register_admin_task(
                 "migrate_elitea_builder_keys", self.migrate_elitea_builder_keys,
                 group="R-2.0.9",
             )
@@ -676,12 +695,15 @@ class Module(module.ModuleModel):
         self._ensure_share_token_schema()
         self._ensure_skill_file_schema()
         self._ensure_builder_schema()
+        self._ensure_discovery_check_schema()
         self._ensure_schedule_streak_column()
         self._ensure_agent_identity_schema()
         self._start_governance()
+        self._register_stored_login_refresh()
         self._start_internal_obo()
         self._start_token_scope()
         self._check_entra_obo()
+        self._register_capability_fetch()
 
         self.handle_pylon_modules_initialized()
 
@@ -741,6 +763,26 @@ class Module(module.ModuleModel):
             log.warning('Failed to register provider RPC method: %s', e)
 
 
+    def _register_capability_fetch(self):
+        """The worker-bus fetch of discovered entities (#6748). Registered whatever the governance mode: each call
+        is answered only for a live admitted model-chat run, or outside enforce for the run a live ticket was minted for."""
+        for method, handler_name in self._capability_handlers():
+            try:
+                this.for_module("worker_client").module.rpc_node.register(method, name=handler_name)
+            except Exception as exc:  # pylint: disable=W0703
+                log.error("Failed to register %s (%s)", handler_name, type(exc).__name__)
+
+    def _capability_handlers(self):
+        return ((self.fetch_discovered_capability, CAPABILITY_FETCH_HANDLER),
+                (self.rank_discovered_capabilities, CAPABILITY_RANK_HANDLER))
+
+    def _unregister_capability_fetch(self):
+        for method, handler_name in self._capability_handlers():
+            try:
+                this.for_module("worker_client").module.rpc_node.unregister(method, name=handler_name)
+            except Exception as exc:  # pylint: disable=W0703
+                log.warning("Failed to unregister %s (%s)", handler_name, type(exc).__name__)
+
     # --- credential governance switch (#7120, C-1009) ---------------------------------------------------------------
 
     @property
@@ -799,6 +841,11 @@ class Module(module.ModuleModel):
                         log.exception("Failed to register %s", name)
             self.governed_handlers_registered = any(self._governed_handlers.values())
             return self._governed_handlers["validate"] and self._governed_handlers["release"]
+
+    def _register_stored_login_refresh(self):
+        """Worker bus `stored_login_access_token` (#7916): registered in every mode, the grant is the proof."""
+        from .utils.stored_login_refresh import register_handler  # pylint: disable=C0415
+        register_handler(this.for_module("worker_client").module, self.stored_login_access_token)
 
     def _unregister_governed_handlers(self):
         with self._governed_handlers_lock:
@@ -982,6 +1029,22 @@ class Module(module.ModuleModel):
 
         Thread(target=_run, daemon=True).start()
 
+    def _ensure_discovery_check_schema(self):
+        """Startup safety net: create the description check's result tables in project schemas that predate them
+        (#6746). Off-thread; a catalog check keeps steady-state boots DDL-free. New projects are covered by
+        create_all."""
+        def _run():
+            try:
+                pending = project_ids_missing_tables(DISCOVERY_CHECK_TABLES)
+                if not pending:
+                    return
+                migrated, failed = apply_tables(pending, DISCOVERY_CHECK_TABLES)
+                log.info("discovery check schema: migrated=%s failed=%s", len(migrated), len(failed))
+            except Exception:  # pylint: disable=W0703
+                log.exception("discovery check schema: auto-migration failed")
+
+        Thread(target=_run, daemon=True).start()
+
     def _ensure_agent_identity_schema(self):
         """Startup safety net: create the agent identity and mandate tables in any project schema that predates
         them (#6756, #6947), and let ``execution_security_context.agent_binding_ref`` (development runs, #7213) and
@@ -1058,6 +1121,7 @@ class Module(module.ModuleModel):
         register_manage_shared_permission()
         register_schedule_settings_type()
         register_eval_history_settings_type()
+        register_capability_discovery_settings_type()
         # Autonomous mandates (#6947, C-1009), in the governance.* family of the operator UI. Registered whatever
         # the governance flag says, so roles can be assigned before it is switched on; nothing evaluates them yet
         # (the operator tasks are the only writers).
@@ -1151,17 +1215,30 @@ class Module(module.ModuleModel):
             # payload on redact; inert while input_guardrail.enabled is false
             apply_input_guardrail(kwargs)
             stamp_predict_run_id(kwargs)
+            getattr(self, 'run_progress_stamp_start_task', lambda _kwargs: None)(kwargs)
             after_dispatch = []   # audit only: its evaluation waits for nothing, so it runs once the task is started
+            capability_ticket, task_id, context_ref = None, None, None
             try:
                 name = args[0] if args else kwargs.get("name")
                 context_ref = admit_dispatch(self, name, kwargs, admission, effective, after_dispatch)
+                capability_ticket = mint_capability_ticket(self, name, kwargs)
+                store_capability_offer(self, kwargs, capability_ticket or context_ref)
                 # a mandate run carries its time limit here (admit_dispatch); it is for Main only, the worker never sees it
                 deadline = (kwargs.get("meta") or {}).pop("context_deadline", None) if context_ref else None
+                # a fresh injection, a forged grant, or Main's own child dispatch of a run (#7916)
+                grant_view = kwargs.get("kwargs") if isinstance(kwargs.get("kwargs"), dict) else {}
+                if {"_stored_login_grantable", "stored_login_grant", "mcp_tokens"} & set(grant_view):
+                    from .utils.stored_login_refresh import issue_dispatch_grant  # pylint: disable=C0415
+                    issue_dispatch_grant(self, kwargs)   # #7916: after admission, before the worker sees it
                 task_id = _original_start_task(*args, **kwargs)
                 if context_ref:
                     track_context(self, task_id, admission.project_id, context_ref, deadline=deadline)
                 return task_id
             finally:
+                track_capability_ticket(self, task_id, capability_ticket)
+                if task_id is None:
+                    drop_capability_offer(self, capability_ticket or context_ref)
+                    getattr(self, 'run_progress_dispatch_failed', lambda _kwargs: None)(kwargs)
                 for evaluate in after_dispatch:
                     try:
                         evaluate()
@@ -1224,6 +1301,7 @@ class Module(module.ModuleModel):
         self.event_node.subscribe("voice_asr_vad_flush", self.voice_asr_vad_flush)
         # Next-input suggestion (indexer → pylon_main → browser)
         self.event_node.subscribe("next_input_suggestion_ready", self.next_input_suggestion_ready)
+        self.event_node.subscribe("chat_recap_ready", self.chat_recap_ready)
         # self.event_node.subscribe("log_data", self.log_data)
         # configurations
         self.event_node.subscribe("application_toolkit_configurations_collected", self.toolkit_configurations_collected)
@@ -1427,6 +1505,22 @@ class Module(module.ModuleModel):
         if sid:
             self.context.sio.emit(SioEvents.asr_vad_flush, {}, to=sid)
 
+    def chat_recap_ready(self, event: str, payload: dict, *args):
+        from .utils.chat_recap_utils import store_chat_recap
+        from .utils.sio_utils import get_chat_room
+        try:
+            p = ChatRecapPayload.model_validate(payload)
+        except ValidationError:
+            log.warning("chat_recap_ready: invalid payload")
+            return
+        recap = store_chat_recap(p.project_id, p.conversation_id, p.recap, p.turn, p.message_id, p.max_chars)
+        if recap:
+            self.context.sio.emit(
+                SioEvents.chat_recap_ready,
+                {"conversation_id": p.conversation_id, "recap": recap},
+                room=get_chat_room(p.conversation_id),
+            )
+
     def next_input_suggestion_ready(self, event: str, payload: dict, *args):
         try:
             p = NextInputSuggestionPayload.model_validate(payload)
@@ -1489,6 +1583,7 @@ class Module(module.ModuleModel):
         self.event_node.unsubscribe("voice_tts_done", self.voice_tts_done)
         self.event_node.unsubscribe("voice_tts_error", self.voice_tts_error)
         self.event_node.unsubscribe("next_input_suggestion_ready", self.next_input_suggestion_ready)
+        self.event_node.unsubscribe("chat_recap_ready", self.chat_recap_ready)
         self.event_node.unsubscribe("voice_asr_transcript_delta", self.voice_asr_transcript_delta)
         self.event_node.unsubscribe("voice_asr_transcript_done", self.voice_asr_transcript_done)
         self.event_node.unsubscribe("voice_asr_error", self.voice_asr_error)
@@ -1503,6 +1598,7 @@ class Module(module.ModuleModel):
         try:
             from tools import this
             self._unregister_governed_handlers()
+            self._unregister_capability_fetch()
             this.for_module("admin").module.unregister_admin_task(
                 "eliminate_prompts", prompt_2_agent_migration
             )
@@ -1632,6 +1728,15 @@ class Module(module.ModuleModel):
             this.for_module("admin").module.unregister_admin_task(
                 "close_stuck_chat_runs", self.close_stuck_chat_runs
             )
+            this.for_module("admin").module.unregister_admin_task(
+                "sweep_api_runs", self.sweep_api_runs
+            )
+            this.for_module("admin").module.unregister_admin_task(
+                "index_api_run_retention", self.index_api_run_retention
+            )
+            this.for_module("admin").module.unregister_admin_task(
+                "discovery_check_fill", self.discovery_check_fill
+            )
         except Exception as e:
             log.exception("Failed to unregister admin tasks: %s", e)
 
@@ -1715,6 +1820,14 @@ class Module(module.ModuleModel):
                     'active': True,
                 },
                 {
+                    # Deletes REST and MCP runs past Admin -> Features -> Run History retention (#7812)
+                    'rpc_func': 'elitea_core_sweep_api_runs',
+                    'rpc_kwargs': {},
+                    'name': 'api_run_retention',
+                    'cron': '23 3 * * *',
+                    'active': True,
+                },
+                {
                     'rpc_func': 'elitea_core_check_pat_expiration',
                     'rpc_kwargs': {},
                     'name': 'pat_expiration_check',
@@ -1735,6 +1848,14 @@ class Module(module.ModuleModel):
                     'name': 'eval_auto_run',
                     'cron': managed['eval_auto_run']['cron'],
                     'active': managed['eval_auto_run']['active'],
+                    'match_handler': True,
+                },
+                {
+                    'rpc_func': managed['eval_monitoring_run']['rpc_func'],
+                    'rpc_kwargs': {},
+                    'name': 'eval_monitoring_run',
+                    'cron': managed['eval_monitoring_run']['cron'],
+                    'active': managed['eval_monitoring_run']['active'],
                     'match_handler': True,
                 },
                 {

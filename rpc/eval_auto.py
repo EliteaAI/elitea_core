@@ -18,6 +18,14 @@ class RPC:
             log.exception('Error during scheduled evaluation tick')
             return None
 
+    @web.rpc("elitea_core_eval_monitoring_tick", "eval_monitoring_tick")
+    def eval_monitoring_tick_rpc(self, **kwargs) -> dict | None:
+        try:
+            return service.tick(scope=service.SCOPE_MONITORING)
+        except Exception:  # pylint: disable=broad-except
+            log.exception('Error during scheduled monitoring tick')
+            return None
+
     @web.rpc("elitea_core_eval_auto_drain", "eval_auto_drain")
     def eval_auto_drain_rpc(self, **kwargs) -> dict | None:
         try:
@@ -44,9 +52,9 @@ class RPC:
     @web.rpc("elitea_core_eval_auto_list", "eval_auto_list")
     def eval_auto_list_rpc(self, project_id: int = None, status: str = None, limit: int = 500,
                            offset: int = 0, search: str = None, reason: str = None, mode: str = None,
-                           **kwargs) -> dict:
+                           source: str = None, **kwargs) -> dict:
         return service.list_latest(project_id=project_id, status=status, limit=limit, offset=offset,
-                                   search=search, reason=reason, mode=mode)
+                                   search=search, reason=reason, mode=mode, source=source)
 
     @web.rpc("elitea_core_eval_auto_history", "eval_auto_history")
     def eval_auto_history_rpc(self, project_id: int, application_id: int, limit: int = 20, **kwargs) -> dict:

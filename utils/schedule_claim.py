@@ -1,7 +1,7 @@
 """Due query, claim and cron run insert of the schedule tick, and the event list of a run (EL-7011)."""
 from datetime import UTC, datetime
 
-from sqlalchemy import func, or_, select, text, update
+from sqlalchemy import and_, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 
 from ..models.entity_schedule import EntitySchedule, EntityScheduleRun
@@ -55,6 +55,16 @@ def append_run_events(session, run_id: int, *events: dict, **columns) -> None:
         setattr(run, name, value)
 
 
+def due_condition(entity_types):
+    """The one filter of a due row, shared by the dispatcher and the tick's per-project probe so they cannot drift."""
+    return and_(
+        EntitySchedule.enabled.is_(True),
+        EntitySchedule.trigger_kind == 'cron',
+        EntitySchedule.entity_type.in_(entity_types),
+        or_(EntitySchedule.next_run <= func.now(), EntitySchedule.expires_at <= func.now()),
+    )
+
+
 def select_due_schedules(session, entity_types, limit: int) -> list[EntitySchedule]:
     """Enabled schedules of `entity_types` due by now or past their stop date, oldest `next_run` first, at most `limit`.
 
@@ -62,12 +72,7 @@ def select_due_schedules(session, entity_types, limit: int) -> list[EntitySchedu
     """
     return list(session.scalars(
         select(EntitySchedule)
-        .where(
-            EntitySchedule.enabled.is_(True),
-            EntitySchedule.trigger_kind == 'cron',
-            EntitySchedule.entity_type.in_(entity_types),
-            or_(EntitySchedule.next_run <= func.now(), EntitySchedule.expires_at <= func.now()),
-        )
+        .where(due_condition(entity_types))
         .order_by(EntitySchedule.next_run, EntitySchedule.id)
         .limit(limit)
     ))

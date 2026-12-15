@@ -1,0 +1,17 @@
+name: Cherry-pick hotfix to main
+
+on:
+  pull_request:
+    types: [closed]
+    branches:
+      - 'release/**'
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  cherry_pick:
+    uses: EliteaAI/actions/.github/workflows/cherry-pick-to-main.yml@main
+    secrets: inherit

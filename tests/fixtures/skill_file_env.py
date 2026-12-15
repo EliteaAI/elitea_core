@@ -357,6 +357,9 @@ class FakeMinioClient:
         self.storage.bucket_listings += 1
         return [name[len(self.bucket_prefix):] for name in self.storage.buckets if name.startswith(self.bucket_prefix)]
 
+    def bucket_exists(self, bucket):
+        return bucket in self.list_bucket()
+
     def get_bucket_lifecycle(self, bucket):
         self.storage.lifecycle_reads += 1
         days = self.storage.buckets[self.format_bucket_name(bucket)]['retention_days']

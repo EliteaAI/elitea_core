@@ -3,6 +3,7 @@ import json
 import pathlib
 
 import pytest
+import yaml
 
 PLUGIN_ROOT = pathlib.Path(__file__).resolve().parents[2]
 
@@ -20,16 +21,15 @@ CARDS = {
     'Pipeline Schedules': [
         'pipeline_scheduling_enabled',
         'pipeline_scheduling_cron',
-        'schedules_legacy_step_enabled',
     ],
     'Index Schedules': [
         'toolkit_index_scheduling_enabled',
         'toolkit_index_min_interval_minutes',
-        'legacy_index_step_enabled',
         'index_scheduling_enabled',
         'index_scheduling_cron',
     ],
-    'Agent Evaluation': ['eval_auto_run_enabled', 'eval_auto_run_cron'],
+    'Agent Evaluation': ['eval_auto_run_enabled', 'eval_auto_run_cron',
+                         'eval_monitoring_run_enabled', 'eval_monitoring_run_cron'],
 }
 
 # the Webhooks section has one card with the same title
@@ -51,24 +51,25 @@ MOVED = {
     'agent_scheduling_enabled': ('scheduler.schedules.agent_scheduling_enabled', 'boolean', True, None, None, None),
     'pipeline_scheduling_enabled': ('scheduler.pipeline_scheduling.enabled', 'boolean', True, None, None, None),
     'pipeline_scheduling_cron': ('scheduler.pipeline_scheduling.cron', 'string', '* * * * *', None, None, None),
-    'schedules_legacy_step_enabled': ('scheduler.schedules.legacy_step_enabled', 'boolean', True, None, None, None),
     'index_scheduling_enabled': ('scheduler.index_scheduling.enabled', 'boolean', True, None, None, None),
     'index_scheduling_cron': ('scheduler.index_scheduling.cron', 'string', '* * * * *', None, None, None),
     'eval_auto_run_enabled': ('scheduler.eval_auto_run.enabled', 'boolean', False, None, None, None),
     'eval_auto_run_cron': ('scheduler.eval_auto_run.cron', 'string', '17 2 * * 0', None, None, None),
+    'eval_monitoring_run_enabled': ('scheduler.eval_monitoring_run.enabled', 'boolean', True, None, None, None),
+    'eval_monitoring_run_cron': ('scheduler.eval_monitoring_run.cron', 'string', '47 2 * * 0', None, None, None),
     'schedules_webhook_max_concurrent_runs': ('scheduler.schedules.webhook_max_concurrent_runs', 'integer', 3, 1, 1000, False),
     'schedules_webhook_max_concurrent_runs_limit': ('scheduler.schedules.webhook_max_concurrent_runs_limit', 'integer', 20, 1, 1000, False),
     'schedules_webhook_project_max_concurrent_runs': ('scheduler.schedules.webhook_project_max_concurrent_runs', 'integer', 10, 1, 1000, False),
     'schedules_webhook_max_waiting_runs': ('scheduler.schedules.webhook_max_waiting_runs', 'integer', 10, 1, 1000, False),
     'toolkit_index_scheduling_enabled': ('scheduler.schedules.toolkit_index_scheduling_enabled', 'boolean', True, None, None, None),
     'toolkit_index_min_interval_minutes': ('scheduler.schedules.toolkit_index_min_interval_minutes', 'integer', 1440, 1, 1440, False),
-    'legacy_index_step_enabled': ('scheduler.schedules.legacy_index_step_enabled', 'boolean', False, None, None, None),
 }
 
 CRON_SWITCHES = {
     'pipeline_scheduling_cron': 'pipeline_scheduling_enabled',
     'index_scheduling_cron': 'index_scheduling_enabled',
     'eval_auto_run_cron': 'eval_auto_run_enabled',
+    'eval_monitoring_run_cron': 'eval_monitoring_run_enabled',
 }
 
 
@@ -89,6 +90,14 @@ def test_the_schedules_and_webhooks_sections_hold_the_twenty_one_scheduler_setti
     assert len(schedule_keys) == 17
     assert len(webhook_keys) == 4
     assert len(MOVED) == 21
+
+
+def test_no_legacy_step_flag_is_left_in_the_config_or_the_schema(properties):
+    flags = {'legacy_step_enabled', 'legacy_index_step_enabled'}
+    config = yaml.safe_load((PLUGIN_ROOT / 'config.yml').read_text())
+
+    assert flags & set(config['scheduler']['schedules']) == set()
+    assert {field.get('path', '').rsplit('.', 1)[-1] for field in properties.values()} & flags == set()
 
 
 def test_the_webhooks_section_lists_its_four_settings_in_order(properties):
@@ -112,8 +121,8 @@ def test_each_card_lists_its_keys_in_schema_order(properties):
         positions = [schema_order.index(key) for key in keys]
         assert positions == sorted(positions), title
     assert {title: len(keys) for title, keys in CARDS.items()} == {
-        'Schedule Settings': 6, 'Agent Schedules': 1, 'Pipeline Schedules': 3,
-        'Index Schedules': 5, 'Agent Evaluation': 2,
+        'Schedule Settings': 6, 'Agent Schedules': 1, 'Pipeline Schedules': 2,
+        'Index Schedules': 4, 'Agent Evaluation': 4,
     }
 
 

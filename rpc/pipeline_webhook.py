@@ -119,6 +119,7 @@ def execute_pipeline_webhook(
     return {
         "status": "started",
         "task_id": result.get("task_id"),
+        "run_id": result.get("run_id"),
         "conversation_id": conversation_uuid,
     }
 

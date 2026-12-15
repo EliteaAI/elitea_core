@@ -1097,6 +1097,7 @@ def update_skill(
 
     if chip_after != chip_before:
         fire_skill_updated(project_id, skill_id, chip_after)
+    context.event_manager.fire_event(ApplicationEvents.skill_saved.value, {'id': skill_id, 'owner_id': project_id})
     return result
 
 
@@ -2214,6 +2215,7 @@ def resolve_runtime_skills(version_details: dict) -> List[dict]:
             'skill_id': s.get('skill_id'),
             'skill_version_id': s.get('skill_version_id'),
             'name': s.get('name'),
+            'version_name': s.get('version_name'),
             'description': s.get('description'),
             'instruction_referenced': s.get('skill_id') in referenced_ids,
             'icon_meta': s.get('icon_meta'),

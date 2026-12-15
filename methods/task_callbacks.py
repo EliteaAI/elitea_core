@@ -24,18 +24,24 @@ from pylon.core.tools import web, log  # pylint: disable=E0401,E0611,W0611
 from sqlalchemy.orm.attributes import flag_modified
 from tools import db
 
+from ..models.enums.all import IndexDataStatus
 from ..models.message_group import ConversationMessageGroup
 from ..utils.admission import complete_context
 from ..utils.application_tools import cancel_toolkit_index_meta, resolve_toolkit_index_connection
+from ..utils.capability_ticket import drop_capability_ticket
 from ..utils.parallel_hitl import (
     INTERNAL_CONTINUE_TOKEN, merge_interrupts, pending_supervisor_decisions,
     update_supervisor_decision_phase,
 )
+from ..utils.schedule_index_starter import close_index_schedule_run
 from ..utils.sio_utils import SioEvents
 from ..utils.toolkit_authorization import merge_authorization_request
 
 
 # Deliberately non-technical: the traceback goes to the pylon log, never to the user.
+# Same ceiling as a blocking REST predict
+PARKED_CALLBACK_WAIT_S = float(60 * 60)
+
 TASK_FAILURE_USER_MESSAGE = "Temporary server error, please try again"
 
 # Supervised HITL phases that _maybe_recover_supervised_hitl can still replay.
@@ -84,6 +90,8 @@ class Method:
             self._maybe_recover_supervised_hitl(task_id)
         except Exception:  # pylint: disable=W0702,W0703
             log.exception("Parallel HITL recovery failed (task_id=%s)", task_id)
+        # After the parallel dispatch, which hands a parked parent's offer to its reconcile
+        drop_capability_ticket(self, task_id)
         #
         # Reconcile any index_data run that was hard-killed by this Stop: an inline
         # index_data run in the agent worker never writes its terminal state when the
@@ -109,6 +117,12 @@ class Method:
         #
         try:
             task_result = self.task_node.get_task_result(task_id)  # pylint: disable=E1101
+            from ..utils.parked_result import parked_inner  # pylint: disable=C0415
+            if parked_inner(task_result) is not None:
+                # Parked fan-out (#7960): POST the reconciled answer, never the parked spec
+                import gevent  # pylint: disable=C0415,E0401
+                gevent.spawn(self._send_parked_callback, task_id, task_result, callback_data)
+                return
             #
             callback_payload = {
                 "task_id": task_id,
@@ -120,6 +134,24 @@ class Method:
                 "task_error": "Exception",
             }
         #
+        self._post_callback(task_id, callback_data, callback_payload)
+
+    @web.method()
+    def _send_parked_callback(self, task_id, task_result, callback_data):
+        from ..utils.parked_result import FINAL, follow_parked, platform_park_io  # pylint: disable=C0415
+        try:
+            io = platform_park_io(self)
+            # Observation only: the wait limit ends the delivery, never the run
+            outcome = follow_parked(task_result, task_id=task_id, deadline=io.clock() + PARKED_CALLBACK_WAIT_S, io=io)
+            final = outcome.result if outcome.state == FINAL else outcome.error_body()
+            callback_payload = {"task_id": task_id, "task_result": final}
+        except:  # pylint: disable=W0702
+            log.exception("Parked callback follow failed (task_id=%s)", task_id)
+            callback_payload = {"task_id": task_id, "task_error": "Exception"}
+        self._post_callback(task_id, callback_data, callback_payload)
+
+    @web.method()
+    def _post_callback(self, task_id, callback_data, callback_payload):
         try:
             requests_result = requests.post(
                 callback_data.get("callback_url"),
@@ -368,7 +400,7 @@ class Method:
                     task_id, project_id, toolkit_id, index_name,
                 )
                 return
-            cancel_toolkit_index_meta(
+            cancelled = cancel_toolkit_index_meta(
                 connection_string,
                 toolkit_name_id,
                 index_name,
@@ -379,6 +411,16 @@ class Method:
         except Exception:  # pylint: disable=W0702,W0703
             log.exception(
                 "Failed to cancel stopped index_meta (task_id=%s, index_name=%s)",
+                task_id, index_name,
+            )
+            return
+        if not cancelled:
+            return
+        try:
+            close_index_schedule_run(project_id, toolkit_id, index_name, task_id, IndexDataStatus.cancelled)
+        except Exception:  # pylint: disable=W0702,W0703
+            log.exception(
+                "Failed to close the schedule run of stopped index (task_id=%s, index_name=%s)",
                 task_id, index_name,
             )
 

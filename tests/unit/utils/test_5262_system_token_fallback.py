@@ -184,6 +184,9 @@ def predict_utils(package_graph, internal_tools):
         f"{PACKAGE}.utils.next_input_suggestion_utils": {
             "next_input_suggestion_config": lambda project_id: {},
         },
+        f"{PACKAGE}.utils.chat_recap_utils": {
+            "build_chat_recap_payload": lambda *a: {"enabled": False},
+        },
         f"{PACKAGE}.utils.skill_utils": {
             "consume_message_skills": lambda message, skills: (message, []),
             "merge_mention_candidates": lambda attached, chat, project=None: [*attached, *chat, *(project or [])],

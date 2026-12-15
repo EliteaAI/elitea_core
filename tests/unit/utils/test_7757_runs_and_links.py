@@ -60,6 +60,12 @@ def test_an_update_keeps_the_run_it_does_not_name(usage):
     assert usage.strip_server_owned_meta({}, stored)['single_participant'] == RUN
 
 
+def test_an_update_cannot_overwrite_the_run_history_status(usage):
+    stored = {'run_history_status': 'failed'}
+    updated = usage.strip_server_owned_meta({'run_history_status': 'success'}, stored)
+    assert updated['run_history_status'] == 'failed'
+
+
 def test_the_run_starter_still_writes_it_at_creation(usage):
     # A new chat drops only the server-owned keys: the agent, pipeline, skill and toolkit runs name their entity
     assert 'single_participant' not in usage.SERVER_OWNED_META_KEYS

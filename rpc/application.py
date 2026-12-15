@@ -56,6 +56,8 @@ from ..utils.input_guardrail import inspect_and_unsecret
 from ..utils.create_utils import create_application, create_version
 from ..utils.webhook_secrets import application_webhook_uuids, drop_secrets_of
 from ..utils.export_import import export_application
+from ..utils.capability_ticket import OFFER_KWARG
+from ..utils.project_capabilities import ranking_offer_of, registry_of
 from ..utils.publish_utils import get_default_agent_validation_rules
 from ..utils.conversation_starters_utils import import_starters_errors
 from ..utils.skill_utils import (
@@ -72,7 +74,7 @@ from ..utils.sio_guards import ensure_sio_user_in_project
 from ..utils.error_text import NOT_FOUND_TEXT
 from ..utils.schedule_access import INDEX_WRITE_TOOLS, ScheduleScope
 from ..utils.schedule_service import ScheduleError, check_index_rights
-from ..utils.sio_utils import SioValidationError, get_event_room, SioEvents
+from ..utils.sio_utils import RUN_NOT_STARTED_CODE, SioValidationError, get_event_room, SioEvents
 from ..utils.internal_tools import (
     require_internal_mcp_pat,
     InternalMcpPatError,
@@ -80,11 +82,12 @@ from ..utils.internal_tools import (
     redact_internal_mcp_secrets,
     run_identity_applies,
 )
-from ..utils.toolkit_meta import drop_index_schedules
+from ..utils.toolkit_meta import drop_index_schedules, is_local_mcp, with_local_mcp
+from ..utils.toolkits_utils import get_mcp_schemas
 from ..utils.tracing_utils import add_trace_context_to_meta
 from ..utils.chat_feature_flags import get_context_manager_feature_flag
 from ..utils.vectorstore import get_pgvector_connection_string
-from ..utils.run_id import PREDICT_RUN_ID_KWARGS_KEY
+from ..utils.run_id import PREDICT_RUN_ID_KWARGS_KEY, task_run_id
 from ..utils.usage_attribution import ENTITY_KWARGS_KEY, ROOT_ENTITY_KWARGS_KEY
 from ..utils.validator_cache import make_validator_cache_key, toolkit_validator_cache
 from ..utils.toolkit_test_rooms import guard_test_stream
@@ -114,6 +117,28 @@ def _cancel_abandoned_task(module, task_id: str, timeout: int, label: str) -> No
         module.stop_task(task_id)
     except Exception:  # pylint: disable=W0703
         log.exception("%s: stop_task failed for %s", label, task_id)
+
+
+def _join_blocking(module, task_id: str, timeout: int, label: str) -> dict:
+    """``{"result": ...}`` of a blocking predict, following a parked fan-out (#7960); ``{"task_id"}`` on timeout."""
+    started = time.monotonic()
+    result = module.task_node.join_task(task_id, timeout=timeout)
+    if result is not ... and isinstance(result, dict) and result.get('parallel_parked'):
+        from ..utils.parked_result import FINAL, PENDING, follow_parked, platform_park_io  # pylint: disable=C0415
+        io = platform_park_io(module)
+        outcome = follow_parked(result, task_id=task_id, deadline=io.clock() + timeout - (time.monotonic() - started),
+                                io=io)
+        if outcome.state == FINAL:
+            return {"result": outcome.result}
+        if outcome.state != PENDING:
+            return {"result": outcome.error_body()}
+        if outcome.task_id != task_id:
+            _cancel_abandoned_task(module, outcome.task_id, timeout, label)
+        result = ...
+    if result is not ...:
+        return {"result": result}
+    _cancel_abandoned_task(module, task_id, timeout, label)
+    return {"task_id": task_id}
 
 
 def _report_budget_door_closed(
@@ -348,6 +373,22 @@ def _stored_index_toolkit(project_id: int, toolkit_config: dict) -> Optional[dic
     }
 
 
+def _test_toolkit_is_local_mcp(project_id: int, user_id, toolkit_config: dict) -> bool:
+    """Whether a tested toolkit is a local MCP (#7876): as its saved row in this project says, or otherwise as the
+    caller says of a server registered for them."""
+    toolkit_id = toolkit_config.get('toolkit_id')
+    try:
+        if isinstance(toolkit_id, int) and toolkit_config.get('project_id', project_id) == project_id:
+            with db.get_session(project_id) as session:
+                stored = session.query(EliteATool.meta).where(EliteATool.id == toolkit_id).first()
+            return bool(stored) and is_local_mcp(stored.meta)
+        return is_local_mcp(toolkit_config.get('meta')) \
+            and toolkit_config.get('type') in get_mcp_schemas(project_id, user_id)
+    except Exception as exc:  # pylint: disable=W0703
+        log.warning("Toolkit test: local MCP check failed (%s), tested as not local", type(exc).__name__)
+        return False
+
+
 def _index_write_refusal(project_id: int, sid, user_id, toolkit: Optional[dict],
                          permission: str) -> Optional[AdmissionDenied]:
     """Why the caller may not make this index write, or None: the index editor's rule, on the toolkit that runs."""
@@ -437,6 +478,7 @@ class RPC:
                     mandate_ticket: Optional[str] = None,
                     authoring: bool = False,
                     unattended: bool = False,
+                    owner_absent: bool = False,
                     ) -> dict:
         if start_event_content is None:
             start_event_content = {}
@@ -603,6 +645,8 @@ class RPC:
             # Usage analytics separates automated runs from human ones (#6881)
             if trigger_source:
                 payload['trigger_source'] = trigger_source
+            if owner_absent:
+                payload['owner_absent'] = True
             if applied_skills:
                 payload['applied_skills'] = [*applied_skills, *payload.get('applied_skills', [])]
         except PredictPayloadError as e:
@@ -778,12 +822,9 @@ class RPC:
         })
 
         if await_task_timeout > 0:
-            result = self.task_node.join_task(task_id, timeout=int(await_task_timeout))
-            if result is not ...:
-                return {"result":  result}
-            _cancel_abandoned_task(self, task_id, int(await_task_timeout), "predict_sio")
+            return _join_blocking(self, task_id, int(await_task_timeout), "predict_sio")
 
-        return {"task_id": task_id}
+        return {"task_id": task_id, "run_id": task_run_id(self.task_node, task_id)}
 
     @web.rpc("applications_predict_sio_llm", "predict_sio_llm")
     def predict_sio_llm(self,
@@ -804,6 +845,7 @@ class RPC:
                         invoked_skills: Optional[list] = None,
                         project_skills: Optional[list] = None,
                         output_schema: Optional[dict] = None,
+                        project_capabilities: Optional[dict] = None,
                         ) -> dict:
         """
         LLM predict with dual behavior based on parameters
@@ -824,6 +866,7 @@ class RPC:
             skip_expansion: skip tool/configuration expand but keep the real user's identity
             output_schema: JSON schema of the answer (EL-7679): one structured model call, no agent.
                 Server-side only, never taken from request data.
+            project_capabilities: the discovery registry of a model-chat turn (#6748); server-side only.
 
         Returns:
             Dictionary with task_id (SIO) or result (API blocking)
@@ -938,6 +981,13 @@ class RPC:
                 self, blocked_error, sid, parsed, payload, chat_project_id, sio_event, start_event_content,
             )
         mark_free_form_secret(payload, free_form_secret)
+        if project_capabilities is not None:
+            # After {{secret.*}} is resolved: a name or description of the registry is text for the model, never a
+            # place a project secret is put into (#6748)
+            payload['project_capabilities'] = registry_of(project_capabilities, user_id)
+            ranking_offer = ranking_offer_of(project_capabilities, user_id)
+            if ranking_offer:
+                payload[OFFER_KWARG] = ranking_offer
 
         # Prefetch pgvector connstr here (pre-fork, in the non-forked parent process)
         # so the indexer worker doesn't have to resolve DNS/vault itself inside a
@@ -1061,10 +1111,7 @@ class RPC:
 
         # Wait for result only for blocking calls
         if is_blocking:
-            result = self.task_node.join_task(task_id, timeout=int(await_task_timeout))
-            if result is not ...:
-                return {"result": result}
-            _cancel_abandoned_task(self, task_id, int(await_task_timeout), "predict_sio_llm")
+            return _join_blocking(self, task_id, int(await_task_timeout), "predict_sio_llm")
 
         return {"task_id": task_id}
 
@@ -1937,6 +1984,10 @@ class RPC:
                 return _toolkit_run_refused(self, sid, sio_event, data, placeholder_id, denied)
             data['toolkit_config'] = stored_toolkit
 
+        toolkit_config = data.get('toolkit_config') or {}
+        local_mcp = _test_toolkit_is_local_mcp(project_id, user_id, toolkit_config)
+        data['toolkit_config'] = {**toolkit_config, 'meta': with_local_mcp(toolkit_config.get('meta'), local_mcp)}
+
         try:
             if not (run_identity_applies(sid) and not platform_read):   # an admitted run uses the run token (#7229)
                 require_internal_mcp_pat(data.get('toolkit_config', {}), user_id)
@@ -1958,18 +2009,21 @@ class RPC:
             toolkit_config = data.get('toolkit_config', {})
             toolkit_type = toolkit_config.get('type', 'unknown_toolkit')
 
-            toolkit_settings_expanded = expand_toolkit_settings(
-                toolkit_type, toolkit_config.get('settings', {}), project_id=project_id, user_id=user_id
-            )
-            validation_result = self.toolkit_settings_validator(toolkit_settings_expanded, type_=toolkit_type, project_id=project_id, user_id=user_id)
-            if not validation_result.get('ok'):
-                raise ValueError(f"Toolkit settings validation failed: {validation_result.get('error')}")
+            toolkit_settings_expanded = toolkit_config.get('settings', {})
+            if not local_mcp:
+                toolkit_settings_expanded = expand_toolkit_settings(
+                    toolkit_type, toolkit_settings_expanded, project_id=project_id, user_id=user_id
+                )
+                validation_result = self.toolkit_settings_validator(toolkit_settings_expanded, type_=toolkit_type, project_id=project_id, user_id=user_id)
+                if not validation_result.get('ok'):
+                    raise ValueError(f"Toolkit settings validation failed: {validation_result.get('error')}")
 
             data['toolkit_config'] = {
                 'id': toolkit_config.get('toolkit_id', None),
                 'type': toolkit_type,  # Preserve the toolkit type
                 'toolkit_name': toolkit_config.get('toolkit_name', 'unknown_toolkit'),
-                'settings': toolkit_settings_expanded
+                'settings': toolkit_settings_expanded,
+                'meta': with_local_mcp({}, local_mcp),
             }
 
             log.debug("Expanded toolkit_config: %s", _toolkit_config_log_summary(data['toolkit_config']))
@@ -2121,6 +2175,7 @@ class RPC:
                     error="Failed to start indexing, please try again",
                     stream_id=data.get('stream_id'),
                     message_id=client_placeholder_id,
+                    code=RUN_NOT_STARTED_CODE,
                 ) from e
         else:
             try:
@@ -2271,6 +2326,9 @@ class RPC:
                 log.debug(f"No SID provided and no current user session available")
 
         user_id = data.get('user_id')
+        local_mcp = _test_toolkit_is_local_mcp(project_id, user_id, toolkit_config)
+        toolkit_config = {**toolkit_config, 'meta': with_local_mcp(toolkit_config.get('meta'), local_mcp)}
+        data['toolkit_config'] = toolkit_config
 
         try:
             require_internal_mcp_pat(toolkit_config, user_id)
@@ -2287,18 +2345,21 @@ class RPC:
 
         try:
 
-            toolkit_settings_expanded = expand_toolkit_settings(
-                toolkit_type, toolkit_config.get('settings', {}), project_id=project_id, user_id=user_id
-            )
-            validation_result = self.toolkit_settings_validator(toolkit_settings_expanded, type_=toolkit_type, project_id=project_id, user_id=user_id)
-            if not validation_result.get('ok'):
-                raise ValueError(f"Toolkit settings validation failed: {validation_result.get('error')}")
+            toolkit_settings_expanded = toolkit_config.get('settings', {})
+            if not local_mcp:
+                toolkit_settings_expanded = expand_toolkit_settings(
+                    toolkit_type, toolkit_settings_expanded, project_id=project_id, user_id=user_id
+                )
+                validation_result = self.toolkit_settings_validator(toolkit_settings_expanded, type_=toolkit_type, project_id=project_id, user_id=user_id)
+                if not validation_result.get('ok'):
+                    raise ValueError(f"Toolkit settings validation failed: {validation_result.get('error')}")
 
             data['toolkit_config'] = {
                 'id': toolkit_config.get('toolkit_id', None),
                 'type': toolkit_type,
                 'toolkit_name': toolkit_config.get('toolkit_name', 'mcp_connection_test'),
-                'settings': toolkit_settings_expanded
+                'settings': toolkit_settings_expanded,
+                'meta': with_local_mcp({}, local_mcp),
             }
 
         except Exception as e:
@@ -2314,7 +2375,8 @@ class RPC:
         login_payload = {'tools': [data['toolkit_config']], 'mcp_tokens': dict(data.get('mcp_tokens') or {})}
         # A (re-)login check must reach the sign-in, so the current saved login does not answer it
         if not data.pop('skip_stored_logins', False):
-            inject_stored_logins(login_payload, project_id, user_id)
+            # Not an admitted task: no credential decision is made, so nothing to wait for at dispatch
+            inject_stored_logins(login_payload, project_id, user_id, defer=False)
         else:
             from ..utils.stored_oauth_tokens import strip_mcp_login_secrets  # pylint: disable=C0415
             strip_mcp_login_secrets(login_payload['tools'])

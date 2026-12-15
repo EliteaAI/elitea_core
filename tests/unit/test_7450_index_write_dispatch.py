@@ -152,6 +152,8 @@ class Env:
             db=types.SimpleNamespace(get_session=self._session),
             ToolDetails=types.SimpleNamespace(from_orm=lambda row: row), serialize=lambda value: value,
             EliteATool=types.SimpleNamespace(id=_Column()),
+            _test_toolkit_is_local_mcp=lambda project_id, user_id, toolkit_config: False,
+            with_local_mcp=lambda meta, local_mcp: dict(meta or {}),
         )
         return stubs
 

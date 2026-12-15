@@ -6,16 +6,14 @@ from datetime import datetime
 from zoneinfo import ZoneInfoNotFoundError
 
 from pylon.core.tools import log, web
-from sqlalchemy import func, select, text, update
+from sqlalchemy import func, select, update
 from tools import db, rpc_tools, this
 
-from ..utils.constants import LEGACY_INDEX_STEP_DEFAULT
 from ..utils.maintenance_gate import is_maintenance_active
 from ..utils.schedule_claim import (
     claim_schedule,
     fail_run,
     insert_cron_run,
-    legacy_lock_key,
     select_due_schedules,
 )
 from ..utils.schedule_dispatch import RUN_STARTERS, START_FAILED, start_schedule_run
@@ -27,156 +25,10 @@ DEFAULT_STALE_RUN_MINUTES = 120
 SKIPPED_REASON = "the previous run is still running"
 INVALID_CRON_REASON = "invalid_cron"
 INVALID_CRON_NOTICE = "its cron or time zone is not valid"
-LEGACY_RECHECK_SECONDS = 3600
-MIGRATION_RETRY_SECONDS = 3600
-# No project has id 0, so its legacy lock key is free to guard the whole index step
-INDEX_STEP_LOCK_ID = 0
-INDEX_STEP_PROJECTS_PER_PASS = 20
 # One tick at a time in this process; other replicas stay apart through the claim compare-and-set
 _tick_lock = threading.Lock()
-# lean: in-process flag, so each replica re-checks once an hour; share it through the database if that cost matters
-_legacy_idle_until = 0.0
-# lean: in-process, like the pipeline flag; the index step re-checks once an hour on each replica
-_legacy_index_idle = {"until": 0.0}
-# lean: in-process; a project that held or failed a version is not migrated again for an hour
-_migration_retry_at: dict[int, float] = {}
-# lean: in-process; a project whose index schedules were held or failed is not migrated again for an hour.
-# Each replica keeps its own map, so a replica that takes the step lock later tries such a project once more
-_index_migration_retry_at: dict[int, float] = {}
 # lean: in-process counter; each replica rotates on its own, which is enough to stop one project starving
 _tick_counter = 0
-LEGACY_LOCK = text("SELECT pg_try_advisory_lock(:key)")
-LEGACY_UNLOCK = text("SELECT pg_advisory_unlock(:key)")
-
-
-def _migrate_legacy_triggers(project_id: int, migrate=None, retry_at: dict | None = None) -> bool:
-    """Move the legacy schedule triggers of one project into schedule rows; True when it found none and none failed.
-
-    A version that fails to move, is held back by a schedule limit or waits for a retry keeps its trigger,
-    so the legacy check below still fires it. A project with such a version is retried once an hour.
-    `migrate` and `retry_at` default to the pipeline migration and its retry map; the index step passes its own.
-    """
-    if migrate is None:
-        # Imported at call time, as in _dispatch_project
-        from ..utils.legacy_schedule_migration import migrate_project as migrate
-    if retry_at is None:
-        retry_at = _migration_retry_at
-    if time.monotonic() < retry_at.get(project_id, 0.0):
-        return False
-    try:
-        report = migrate(project_id, dry_run=False, enforce_limits=True)
-    except Exception as exc:  # noqa: BLE001 -- one bad project must not stop the step
-        log.warning("entity_schedules_check: legacy migration failed: project_id=%s exc=%r", project_id, exc)
-        retry_at[project_id] = time.monotonic() + MIGRATION_RETRY_SECONDS
-        return False
-    if report["errors"]:
-        log.warning("entity_schedules_check: versions kept their legacy trigger: project_id=%s errors=%s",
-                    project_id, report["errors"])
-    if report.get("held"):
-        log.warning("entity_schedules_check: versions kept their legacy trigger over a schedule limit: "
-                    "project_id=%s versions=%s", project_id, report["held"])
-    if report["errors"] or report.get("held"):
-        retry_at[project_id] = time.monotonic() + MIGRATION_RETRY_SECONDS
-    return report["found"] == 0
-
-
-def _run_legacy_step(project_ids: list[int], yield_to_hub, settings: dict) -> None:
-    """The legacy pipeline check per project; a project the migration holds waits a minute.
-
-    A version the one-time migration missed becomes a schedule row first, so it shows in the UI. After a
-    pass that finds nothing the step sleeps for `LEGACY_RECHECK_SECONDS`; `legacy_step_enabled` false stops it.
-    """
-    global _legacy_idle_until  # pylint: disable=W0603
-    if not settings.get("legacy_step_enabled", True) or time.monotonic() < _legacy_idle_until:
-        return
-    # Imported at call time: the tick loads without the legacy module's model graph
-    from .pipeline_scheduling import (
-        _check_pipeline_scheduling_lock,
-        _check_project_pipelines,
-    )
-    if not _check_pipeline_scheduling_lock.acquire(blocking=False):
-        log.warning("entity_schedules_check: previous legacy step still running, skipping it this minute")
-        return
-    try:
-        empty_pass = True
-        # A session lock is freed only by the connection that took it; autocommit keeps no transaction open
-        with db.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
-            for project_id in project_ids:
-                yield_to_hub()
-                end_ambient_transaction()
-                # Before the project lock: the migration takes the same lock on its own connection
-                empty_pass &= _migrate_legacy_triggers(project_id)
-                key = {"key": legacy_lock_key(project_id)}
-                if not connection.execute(LEGACY_LOCK, key).scalar():
-                    empty_pass = False
-                    log.info("entity_schedules_check: migration holds the project, legacy step skipped: "
-                             "project_id=%s", project_id)
-                    continue
-                try:
-                    _check_project_pipelines(project_id, yield_to_hub=yield_to_hub)
-                except Exception as exc:  # noqa: BLE001 -- one bad project must not stop the step
-                    empty_pass = False
-                    log.exception("entity_schedules_check: legacy step failed: project_id=%s exc=%r",
-                                  project_id, exc)
-                finally:
-                    try:
-                        connection.execute(LEGACY_UNLOCK, key)
-                    except Exception:
-                        connection.invalidate()  # closing the server session frees the lock for the migration
-                        raise
-        if empty_pass:
-            _legacy_idle_until = time.monotonic() + LEGACY_RECHECK_SECONDS
-    finally:
-        _check_pipeline_scheduling_lock.release()
-
-
-def _migrate_index_projects(project_ids: list[int], yield_to_hub) -> bool:
-    """One pass of the index migration; True when it found nothing left to move.
-
-    A project in its retry hour is passed over and does not keep the step busy. At most
-    `INDEX_STEP_PROJECTS_PER_PASS` projects that held schedules are migrated; the rest wait for the next tick.
-    A project that found none is not counted, so a long clean list cannot starve the ones behind it.
-    """
-    # Imported at call time: the tick loads without the migration's model graph
-    from ..utils.legacy_index_schedule_migration import migrate_index_project
-    empty_pass, migrated = True, 0
-    for project_id in project_ids:
-        if time.monotonic() < _index_migration_retry_at.get(project_id, 0.0):
-            continue
-        if migrated >= INDEX_STEP_PROJECTS_PER_PASS:
-            return False
-        yield_to_hub()
-        end_ambient_transaction()
-        if not _migrate_legacy_triggers(project_id, migrate_index_project, _index_migration_retry_at):
-            empty_pass, migrated = False, migrated + 1
-    return empty_pass
-
-
-def _run_legacy_index_step(project_ids: list[int], yield_to_hub, settings: dict) -> None:
-    """Move the legacy index schedules of each project into schedule rows, once in a while.
-
-    One replica at a time runs the step, under a session advisory lock; the others skip the pass. A schedule the
-    migration cannot move (a failed lookup, a limit) is retried after `MIGRATION_RETRY_SECONDS`. After a pass that
-    finds nothing the step sleeps for `LEGACY_RECHECK_SECONDS`; `legacy_index_step_enabled` false stops it.
-    """
-    step_on = settings.get("legacy_index_step_enabled", LEGACY_INDEX_STEP_DEFAULT)
-    if not step_on or time.monotonic() < _legacy_index_idle["until"]:
-        return
-    key = {"key": legacy_lock_key(INDEX_STEP_LOCK_ID)}
-    # A session lock is freed only by the connection that took it; autocommit keeps no transaction open
-    with db.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
-        if not connection.execute(LEGACY_LOCK, key).scalar():
-            log.info("entity_schedules_check: another replica runs the legacy index step, skipping it this minute")
-            return
-        try:
-            if _migrate_index_projects(project_ids, yield_to_hub):
-                _legacy_index_idle["until"] = time.monotonic() + LEGACY_RECHECK_SECONDS
-        finally:
-            try:
-                connection.execute(LEGACY_UNLOCK, key)
-            except Exception:
-                connection.invalidate()  # closing the server session frees the lock for the next replica
-                raise
 
 
 def _database_now(project_id: int) -> datetime:
@@ -185,20 +37,32 @@ def _database_now(project_id: int) -> datetime:
         return session.execute(select(func.now())).scalar()
 
 
-def _sweep_stale_runs(project_ids: list[int], stale_minutes: int, yield_to_hub) -> None:
-    """Fail the running runs that went quiet, per project, before the claims.
+def _sweep_stale_runs(project_ids: list[int], stale_minutes: int, yield_to_hub,
+                      entity_types: list[str] | None = None) -> list[int]:
+    """Fail the running runs that went quiet, per project, before the claims; return the projects with due rows.
 
     The waiting runs whose approval time ran out fail in the same loop, so a freed slot starts its cron run now.
+    A project the probe finds idle costs one query; the sweeps and the dispatch skip it.
     """
     # Imported at call time, as in _dispatch_project
-    from ..utils.schedule_runs import expire_waiting_runs, fail_stale_runs
+    from ..utils.schedule_runs import expire_waiting_runs, fail_stale_runs, probe_project_work
+    due_projects = []
     for project_id in project_ids:
         yield_to_hub()
         end_ambient_transaction()
         try:
-            now = _database_now(project_id)
-        except Exception as exc:  # noqa: BLE001 -- one bad project must not stop the sweep
-            log.exception("entity_schedules_check: database clock not read: project_id=%s exc=%r", project_id, exc)
+            now, has_sweep, has_due = probe_project_work(project_id, stale_minutes, entity_types or [])
+        except Exception as exc:  # noqa: BLE001 -- a failed probe falls back to the full per-project path
+            log.warning("entity_schedules_check: project probe failed: project_id=%s exc=%r", project_id, exc)
+            try:
+                now, has_sweep, has_due = _database_now(project_id), True, True
+            except Exception as exc2:  # noqa: BLE001 -- one bad project must not stop the sweep
+                log.exception("entity_schedules_check: database clock not read: project_id=%s exc=%r",
+                              project_id, exc2)
+                continue
+        if has_due:
+            due_projects.append(project_id)
+        if not has_sweep:
             continue
         try:
             expire_waiting_runs(project_id, now)
@@ -212,6 +76,7 @@ def _sweep_stale_runs(project_ids: list[int], stale_minutes: int, yield_to_hub) 
             _sweep_previous_secrets(project_id, now)
         except Exception as exc:  # noqa: BLE001 -- an expired previous secret is cleared on a later tick
             log.exception("entity_schedules_check: secret sweep failed: project_id=%s exc=%r", project_id, exc)
+    return due_projects
 
 
 def _sweep_previous_secrets(project_id: int, now: datetime) -> None:
@@ -340,8 +205,8 @@ def _run_tick(self) -> None:
         project_ids = project_ids[offset:] + project_ids[:offset]
     _tick_counter += 1
     # Before the claims, so a schedule blocked by a dead run starts again this minute
-    _sweep_stale_runs(project_ids, _stale_minutes(settings), yield_to_hub)
-    for project_id in project_ids:
+    due_projects = _sweep_stale_runs(project_ids, _stale_minutes(settings), yield_to_hub, entity_types)
+    for project_id in due_projects:
         if not entity_types or dispatched >= cap:
             break
         yield_to_hub()
@@ -350,14 +215,6 @@ def _run_tick(self) -> None:
             dispatched += _dispatch_project(project_id, entity_types, cap - dispatched)
         except Exception as exc:  # noqa: BLE001 -- one bad project must not stop the tick
             log.exception("entity_schedules_check: skipped project: project_id=%s exc=%r", project_id, exc)
-    try:
-        _run_legacy_step(project_ids, yield_to_hub, settings)  # last, after every schedule step
-    except Exception as exc:  # noqa: BLE001 -- a failed legacy step ends this tick quietly
-        log.exception("entity_schedules_check: legacy step stopped: exc=%r", exc)
-    try:
-        _run_legacy_index_step(project_ids, yield_to_hub, settings)
-    except Exception as exc:  # noqa: BLE001 -- a failed index step must not end the tick with an error
-        log.exception("entity_schedules_check: legacy index step stopped: exc=%r", exc)
     log.info("entity_schedules_check: started=%s duration=%.3fs", dispatched, time.monotonic() - tick_started)
 
 

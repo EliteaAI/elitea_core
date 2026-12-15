@@ -67,3 +67,22 @@ def stamp_predict_run_id(call_kwargs: dict) -> str:
         payload[PREDICT_RUN_ID_KWARGS_KEY] = run_id
     call_kwargs.setdefault("meta", {}).setdefault(PLATFORM_RUN_ID_META_KEY, run_id)
     return run_id
+
+
+
+def resume_run_id(response_meta: Optional[dict], message_id) -> Optional[str]:
+    """Run id of the paused execution a resume continues, so the run keeps one id (#7961)."""
+    meta = response_meta or {}
+    if meta.get(PLATFORM_RUN_ID_META_KEY):
+        return str(meta[PLATFORM_RUN_ID_META_KEY])
+    return derived_run_id({"message_id": message_id, "execution_generation": meta.get("execution_generation")})
+
+
+def task_run_id(task_node, task_id) -> Optional[str]:
+    """Run id of a started task, for callers that get a task_id back (#7961); None if unknown."""
+    if not task_id:
+        return None
+    try:
+        return (task_node.get_task_meta(task_id) or {}).get(PLATFORM_RUN_ID_META_KEY)
+    except Exception:  # pylint: disable=W0703
+        return None

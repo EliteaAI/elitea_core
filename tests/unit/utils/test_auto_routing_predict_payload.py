@@ -49,6 +49,7 @@ def builder(models_path):
         'get_public_base_url': lambda: 'https://public.invalid',
         'normalize_runtime_max_tokens': lambda value: None if value in (None, -1) else value,
         'next_input_suggestion_config': lambda *a: {'enabled': False},
+        'build_chat_recap_payload': lambda *a: {'enabled': False},
         'serialize': lambda value: value,
         'AgentTypes': NS(pipeline=NS(value='pipeline')), 'resolve_application_name': lambda p: 'fixture',
         'resolve_runtime_skills': lambda version: [], 'consume_message_skills': lambda text, skills: (text, []),
@@ -61,6 +62,7 @@ def builder(models_path):
         'inject_stored_logins': lambda payload, project_id, user_id: None,
         'skill_scratch_for_run': lambda project_id, conversation_uuid, user_id: {},
         'strip_code_mode': code_mode_gate.get('strip', lambda tools, project_id: tools),
+        'apply_artifact_files_settings': lambda payload: None,
     }
     exec(compile(ast.Module([function], []), str(path), 'exec'), namespace)
     return namespace['generate_predict_payload'], llm, rpc

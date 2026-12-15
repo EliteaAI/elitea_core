@@ -158,6 +158,27 @@ def _load_version(project_id: int, application_id: int, version_id: int):
         return {'pipeline_settings': dict(version.pipeline_settings or {})}
 
 
+def _has_active_schedule(project_id: int, application_id: int, version_id: int) -> bool:
+    """An enabled schedule or webhook of this version that can still run: such runs start without a person (EL-7873).
+    One past its stop date stays enabled until the next tick switches it off, so it is not counted."""
+    # pylint: disable=C0415
+    from sqlalchemy import func, or_
+    from tools import db
+    from ...models.entity_schedule import EntitySchedule
+
+    try:
+        with db.get_session(project_id) as session:
+            return session.query(EntitySchedule.id).filter(
+                EntitySchedule.application_id == application_id,
+                EntitySchedule.version_id == version_id,
+                EntitySchedule.enabled.is_(True),
+                or_(EntitySchedule.expires_at.is_(None), EntitySchedule.expires_at > func.now()),
+            ).first() is not None
+    except Exception:  # pylint: disable=W0703
+        log.exception('generate_pipeline_node_draft: schedule lookup failed')
+        return False
+
+
 def _llm_settings(project_id: int, req: GeneratePipelineNodeDraftRequest) -> dict:
     requested = req.llm_settings.model_dump(exclude_none=True) if req.llm_settings else None
     if not requested or not requested.get('model_name'):
@@ -184,7 +205,10 @@ def _build_target(project_id: int, user_id: int, req: GeneratePipelineNodeDraftR
 
     trigger = get_trigger_from_pipeline_settings(version['pipeline_settings']).get('type')
     try:
-        parsed = parse_pipeline(req.pipeline_yaml, req.node_id, trigger=trigger)
+        parsed = parse_pipeline(
+            req.pipeline_yaml, req.node_id, trigger=trigger,
+            has_active_schedule=_has_active_schedule(project_id, req.application_id, req.version_id),
+        )
     except ValueError as exc:
         raise _StopDraft({'error': str(exc)}, 400) from exc
 
@@ -220,6 +244,7 @@ def _build_target(project_id: int, user_id: int, req: GeneratePipelineNodeDraftR
         state={s['name']: s['type'] for s in parsed.state},
         node_ids=set(parsed.node_ids) | {req.node_id},
         resources=index_resources(offered),
+        unattended=parsed.unattended,
     )
     return target, context
 

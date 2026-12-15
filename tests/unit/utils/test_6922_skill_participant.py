@@ -161,6 +161,9 @@ def env(isolated_sys_modules):
         def configurations_get_first_filtered_project(self, project_id, filter_fields=None):
             return None
 
+        def configurations_get_filtered_project(self, project_id, filter_fields=None):
+            return []
+
     tools = types.ModuleType('tools')
     tools.db = types.SimpleNamespace(with_project_schema_session=with_project_schema_session)
     tools.rpc_tools = types.SimpleNamespace(RpcMixin=lambda: types.SimpleNamespace(rpc=FakeRpc()))
@@ -214,7 +217,7 @@ def env(isolated_sys_modules):
         _load(f'models/pd/{name}.py', f'{PACKAGE}.models.pd.{name}')
     for name in ('exceptions', 'mcp_versioning', 'sio_utils', 'project_context_utils', 'usage_attribution',
                  'skill_frontmatter', 'skill_run_settings', 'skill_run_utils', 'skill_mentions',
-                 'skill_llm_override', 'project_skills'):
+                 'skill_llm_override', 'project_skills', 'capability_discovery_switch'):
         _load(f'utils/{name}.py', f'{PACKAGE}.utils.{name}')
     module = _load('utils/skill_participant_utils.py', f'{PACKAGE}.utils.skill_participant_utils')
 

@@ -563,6 +563,9 @@ def install(plugin_root: Path, tmp_path: Path) -> types.SimpleNamespace:  # pyli
     ns.governance_settings = load("utils", "governance_settings")
     ns.envelope = load("models/pd", "task_envelope")
     ns.run_id = load("utils", "run_id")
+    # the run ticket the dispatch wrapper mints outside enforce (#6748); its conversation lookup is not reached here
+    sys.modules.setdefault(f"{PKG}.models.message_group", types.SimpleNamespace(ConversationMessageGroup=None))
+    ns.capability_ticket = load("utils", "capability_ticket")
     ns.pd_admission = load("models/pd", "admission")
     load("utils", "security_metrics_client")  # worker_capabilities counts through it (#6754)
     ns.caps = load("utils", "worker_capabilities")

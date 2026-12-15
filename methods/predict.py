@@ -1,3 +1,5 @@
+import time
+
 from opentelemetry import trace as otel_trace
 
 from pylon.core.tools import log, web
@@ -18,6 +20,7 @@ from ..utils.trigger_principal import resolve_trigger_principal
 from ..utils.utils import verify_signature
 from ..utils.exceptions import VerifySignatureError, PoolSaturationError
 from ..utils.api_run_history import open_api_run_conversation, should_record_api_run
+from ..utils.run_id import task_run_id
 from ..utils.pipeline_execution import TriggerType
 from ..utils.input_guardrail import inspect_and_unsecret
 from ..utils.vectorstore import get_pgvector_connection_string
@@ -219,13 +222,32 @@ class Method:
             result = {
                 "message": "Task started",
                 "task_id": task_id,
+                "run_id": task_run_id(self.task_node, task_id),
             }
         else:
+            started = time.monotonic()
             result = self.task_node.join_task(task_id, timeout=predict_timeout)
             if result is ...:
                 self.task_node.stop_task(task_id)
                 if run_row is not None:
                     run_row.time_out()
                 return {"error": "Timeout"}
+            if isinstance(result, dict) and result.get('parallel_parked'):
+                # Fan-out parked the parent (#7960): wait for the reconcile within the same timeout
+                from ..utils.parked_result import FINAL, PENDING, follow_parked, platform_park_io  # pylint: disable=C0415
+                io = platform_park_io(self)
+                deadline = io.clock() + predict_timeout - (time.monotonic() - started)
+                outcome = follow_parked(result, task_id=task_id, deadline=deadline, io=io)
+                if outcome.state == FINAL:
+                    return outcome.result
+                if outcome.state == PENDING:
+                    # Same contract as the first join: a blocking call's timeout ends the run and its row
+                    self.stop_task(task_id)
+                    if outcome.task_id != task_id:
+                        self.stop_task(outcome.task_id)
+                    if run_row is not None:
+                        run_row.time_out()
+                    return {"error": "Timeout"}
+                return outcome.error_body()
 
         return result

@@ -72,16 +72,15 @@ def world(monkeypatch):
             "start_schedule_run": lambda *a: world.started.append(a) or True, "START_FAILED": "",
         },
         "utils.schedule_timing": {"compute_next_run": lambda cron, zone, after: NOW},
-        "utils.constants": {"LEGACY_INDEX_STEP_DEFAULT": False},
         "utils.schedule_runs": {"record_skipped_run": world.record_skipped, "fail_stale_runs": world.fail_stale,
-                                "expire_waiting_runs": lambda *a: 0},
+                                "expire_waiting_runs": lambda *a: 0,
+                                "probe_project_work": lambda *a: (None, True, True)},
     }
     tick = load_tick(
         monkeypatch, stubs, db=types.SimpleNamespace(get_session=world.get_session),
         project_list=lambda **_: [{"id": p} for p in world.projects], schedules=world.config,
         log=types.SimpleNamespace(info=quiet, warning=quiet, exception=lambda msg, *a: world.logged.append(msg)),
     )
-    monkeypatch.setattr(tick, "_run_legacy_step", lambda *a: None)
     world.tick = tick_caller(tick)
     return world
 

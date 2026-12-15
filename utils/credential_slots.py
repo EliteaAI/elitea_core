@@ -43,6 +43,8 @@ SLOT_VERSION = 1
 # and removed by ``admit_dispatch``: the payload-wide unsecret that follows would otherwise put that value into the
 # payload where no slot governs it
 FREE_FORM_SECRET_MARK = "_governed_free_form_secret"
+# Under enforce the stored-login tokens wait for the credential-use decision; the mark carries whose logins to read (#7915)
+STORED_LOGIN_USER_MARK = "_governed_stored_login_user"
 SECRET_TEMPLATE = "{{secret."
 MAX_SCAN_NODES = 100_000
 MAX_SCAN_DEPTH = 32

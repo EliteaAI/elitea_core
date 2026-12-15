@@ -5,6 +5,8 @@ from sqlalchemy import Integer
 
 from ..models.pd.import_wizard import IMPORT_MODEL_ENTITY_MAPPER, DEPRECATED_ENTITIES
 from ..models.pd.skill import SkillImportResultModel
+from ..models.pd.tool import local_mcp_claim_holds
+from ..utils.toolkit_meta import is_local_mcp, with_local_mcp
 from ..utils.skill_utils import attach_skill_to_agent, SkillError, SkillLimitExceededError
 from ..utils.export_import_utils import (
     ENTITY_IMPORT_MAPPER, _wrap_import_error,
@@ -149,6 +151,8 @@ def _create_minimal_toolkit(project_id: int, author_id: int, toolkit_type: str, 
 
         # Merge provided meta (e.g., mcp flag) with import metadata
         toolkit_meta = {key: value for key, value in (meta or {}).items() if key != 'indexes_meta'}   # C9-SEC-72
+        toolkit_meta = with_local_mcp(toolkit_meta, is_local_mcp(toolkit_meta) and local_mcp_claim_holds(
+            toolkit_type, minimal_settings, None, project_id, author_id))
         toolkit_meta.update({'import_incomplete': True, 'import_note': 'Created with missing credentials - requires configuration'})
 
         toolkit = EliteATool(

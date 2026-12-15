@@ -43,10 +43,13 @@ def tool_models():
         model_config = ConfigDict(extra="allow", from_attributes=True)
 
     stubs = {
+        "plugins.elitea_core.models.elitea_tools": {"EliteATool": type("EliteATool", (), {})},
         "plugins.elitea_core.models.all": {"Application": type("A", (), {}), "ApplicationVersion": type("V", (), {})},
         "plugins.elitea_core.models.pd.collection_base": {"AuthorBaseModel": _Permissive},
         "plugins.elitea_core.utils.authors": {"get_authors_data": lambda **k: []},
         "plugins.elitea_core.utils.toolkits_utils": {"get_mcp_schemas": lambda *a, **k: {}},
+        "plugins.elitea_core.utils.toolkit_meta": {"is_local_mcp": lambda meta: False,
+                                                    "with_local_mcp": lambda meta, local_mcp: dict(meta or {})},
         "plugins.elitea_core.utils.application_tools": {
             "expand_toolkit_settings": lambda type_, settings, project_id, user_id: settings,
             "ValidatorNotSupportedError": type("ValidatorNotSupportedError", (Exception,), {}),

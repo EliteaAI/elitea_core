@@ -134,6 +134,18 @@ def test_a_null_conversation_run_does_not_drop_the_plain_success_runs(conn):
     assert _kept(conn, 'success') == {1, 2}
 
 
+def test_an_immediate_stop_without_message_groups_is_failed(conn):
+    """A stopped empty run is failed, but a prior answer remains the outcome when present."""
+    conn.execute(text(
+        "INSERT INTO chat_conversations VALUES "
+        "(1, '{\"run_history_status\": \"failed\"}'), (2, '{\"run_history_status\": \"failed\"}')"
+    ))
+    conn.execute(text("INSERT INTO chat_message_group VALUES (20, 2, now(), '{}')"))
+
+    assert _kept(conn, 'failed') == {1}
+    assert _kept(conn, 'success') == {2}
+
+
 # --- review fix 5: a run record counts only through the conversation's meta link, as the display does --------------
 
 def test_a_record_the_meta_does_not_name_does_not_decide_the_filter(conn):

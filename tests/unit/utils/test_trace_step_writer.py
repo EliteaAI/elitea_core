@@ -88,6 +88,34 @@ def test_code_mode_mark_persists_only_as_a_bool():
     assert 'via_code_mode' not in bogus.attrs['metadata']
 
 
+def test_personal_credential_marks_persist_as_a_bool_and_a_fingerprint():
+    fingerprint = 'a' * 64
+    marked = tool_call_to_row(1, 'run-4', {'run_id': 'run-4', 'tool_name': 'load_toolkit', 'metadata': {
+        'personal_credential': True, 'credential_consent': fingerprint, 'credential_title': 'my github'}})
+    bogus = tool_call_to_row(1, 'run-5', {'run_id': 'run-5', 'tool_name': 'load_toolkit', 'metadata': {
+        'personal_credential': 'yes', 'credential_consent': {'fingerprint': fingerprint}, 'toolkit_type': 'internal'}})
+
+    assert marked.attrs['metadata'] == {'personal_credential': True, 'credential_consent': fingerprint}
+    assert bogus.attrs['metadata'] == {'toolkit_type': 'internal'}
+
+
+def test_a_discovered_agents_run_keeps_the_reference_stamped_on_it_as_its_arguments_hold_none():
+    # #6748: an accepted run_agent call runs the agent with the agent's own arguments
+    fingerprint = 'b' * 64
+    ran = tool_call_to_row(1, 'run-6', {
+        'run_id': 'run-6', 'tool_name': 'run_agent',
+        'tool_inputs': {'version': '2.1', 'tone': 'formal', 'task': 'Draft the notes'},
+        'metadata': {'toolkit_type': 'application', 'discovered_ref': 'agent:42', 'discovered_via': 'listed',
+                     'personal_credential': True, 'credential_consent': fingerprint}})
+    bogus = tool_call_to_row(1, 'run-7', {'run_id': 'run-7', 'tool_name': 'run_agent',
+                                          'metadata': {'discovered_ref': {'ref': 'agent:42'}}})
+
+    assert 'ref' not in ran.tool_inputs
+    assert ran.attrs['metadata'] == {'toolkit_type': 'application', 'discovered_ref': 'agent:42',
+                                     'personal_credential': True, 'credential_consent': fingerprint}
+    assert 'discovered_ref' not in ((bogus.attrs or {}).get('metadata') or {})
+
+
 def test_thinking_row_round_trips_in_process_hierarchy_and_visibility():
     path = [{'name': 'Full Name resolver', 'call_id': 'root-1', 'sibling_ordinal': 2}]
     row = thinking_step_to_row(1, {

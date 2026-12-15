@@ -103,7 +103,7 @@ def load_candidates(project_id: int, user_id: int, version_id: int, node_type: s
     from ...models.all import Application, ApplicationVersion
     from ...models.elitea_tools import EliteATool
     from ..toolkit_security import is_toolkit_blocked
-    from ..toolkits_utils import get_toolkit_schemas
+    from ..toolkits_utils import get_listed_mcp_schemas, get_toolkit_schemas, schema_for_toolkit_row
 
     with db.with_project_schema_session(project_id) as session:
         version = session.query(ApplicationVersion).filter(ApplicationVersion.id == version_id).first()
@@ -113,11 +113,12 @@ def load_candidates(project_id: int, user_id: int, version_id: int, node_type: s
         candidates: List[dict] = []
         if node_type in ('llm', 'toolkit', 'mcp'):
             schemas = get_toolkit_schemas(project_id, user_id)
+            mcp_schemas = get_listed_mcp_schemas(project_id, user_id)
             for tool in session.query(EliteATool).filter(EliteATool.type != 'application').all():
                 cand = toolkit_candidate(
                     {'id': tool.id, 'type': tool.type, 'name': tool.name, 'description': tool.description,
                      'settings': tool.settings or {}, 'meta': tool.meta or {}},
-                    schemas.get(tool.type) or {}, attached, is_toolkit_blocked,
+                    schema_for_toolkit_row(tool.type, tool.meta, schemas, mcp_schemas), attached, is_toolkit_blocked,
                 )
                 if cand and (node_type == 'llm' or cand['kind'] == node_type):
                     candidates.append(cand)

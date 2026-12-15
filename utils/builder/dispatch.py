@@ -28,6 +28,8 @@ ROUTES = {
     'put_project_context': ('PUT', f'{BASE}/project_context/{{mode}}/{{project_id}}/project-context', 'body'),
     'delete_project_context': ('DELETE', f'{BASE}/project_context/{{mode}}/{{project_id}}/project-context', 'query'),
     'list_toolkits': ('GET', f'{BASE}/tools/{{mode}}/{{project_id}}', 'query'),
+    # #7860: attach a toolkit to an agent or pipeline version (the same endpoint as the UI's Tools section)
+    'link_toolkit': ('PATCH', f'{BASE}/tool/{{mode}}/{{project_id}}/{{tool_id}}', 'body'),
     'list_models': ('GET', '/api/v2/configurations/models/{project_id}', 'query'),
     'list_configurations': ('GET', '/api/v2/configurations/configurations/{project_id}', 'query'),
 }

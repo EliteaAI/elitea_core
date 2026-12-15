@@ -75,6 +75,7 @@ def real_scan(harness):
     load_module_with_stubs(PLUGIN_ROOT / 'models/pd/schedule_list.py', f'{PACKAGE}.models.pd.schedule_list')
     load_module_with_stubs(PLUGIN_ROOT / 'models/pd/mcp_oauth.py', f'{PACKAGE}.models.pd.mcp_oauth')
     load_module_with_stubs(PLUGIN_ROOT / 'utils/stored_oauth_tokens.py', f'{PACKAGE}.utils.stored_oauth_tokens')
+    load_module_with_stubs(PLUGIN_ROOT / 'utils/toolkit_meta.py', f'{PACKAGE}.utils.toolkit_meta')
     sys.modules[f'{PACKAGE}.utils.schedule_risk'] = load_module_with_stubs(
         PLUGIN_ROOT / 'utils/schedule_risk.py', f'{PACKAGE}.utils.schedule_risk',
     )

@@ -500,7 +500,7 @@ def test_regenerate_clears_stopped_flag_but_continue_does_not():
     plugin_root = pathlib.Path(__file__).resolve().parents[3]
     regenerate_source = (plugin_root / 'api' / 'v2' / 'regenerate.py').read_text()
     continue_source = (plugin_root / 'rpc' / 'chat_all.py').read_text()
-    authorization_index = regenerate_source.index('auth.current_user().get("id") not in')
+    authorization_index = regenerate_source.index("user_id not in (conversation.author_id,")
     clear_index = regenerate_source.index('clear_chat_run_stopped')
     assert clear_index > authorization_index
     child_resume = continue_source[

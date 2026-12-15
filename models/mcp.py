@@ -66,6 +66,7 @@ class EliteaToolkitMetadata(BaseModel):
     has_function_validators: bool = False
     categories: tuple[str] = ('MCP',)
     group: Optional[str] = 'Other'
+    local_mcp: bool = True
 
 
 class EliteaMcpToolkit(BaseModel):

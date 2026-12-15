@@ -530,7 +530,8 @@ def batch_count_toolkit_indexes(toolkit_conn_map: dict) -> dict:
         try:
             engine = _get_pgvector_engine(conn_str)
             inspector = inspect(engine)
-            with engine.connect() as conn:
+            # Autocommit: one failed COUNT would otherwise abort the shared transaction and drop every later schema
+            with engine.execution_options(isolation_level="AUTOCOMMIT").connect() as conn:
                 for schema_name in schema_names:
                     try:
                         # Defense-in-depth: schema_name is already validated as int-derived

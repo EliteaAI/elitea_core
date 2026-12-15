@@ -419,6 +419,16 @@ class TestSkillUpdatedEvent:
         assert _skill_events(skill_modules, 'skill_updated')[0]['data']['icon_meta'] == {'url': 'b.png'}
 
 
+class TestSkillSavedEvent:
+    """#6746: the description check re-runs when a description changes, which ``skill_updated`` never tells of."""
+
+    def test_a_description_only_edit_tells_of_the_save_for_the_owner_project(self, skill_modules):
+        _update(skill_modules, FakeSkillRow('Same', {}), description='other')
+
+        assert _skill_events(skill_modules, 'skill_saved') == [{'id': 10, 'owner_id': CHAT_PROJECT_ID}]
+        assert _skill_events(skill_modules, 'skill_updated') == []
+
+
 class TestSkillDeletedEvent:
     def test_payload_names_the_owner_project(self, skill_modules):
         skill = FakeSkillRow('Gone', {})

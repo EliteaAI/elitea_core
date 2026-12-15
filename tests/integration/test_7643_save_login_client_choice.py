@@ -25,7 +25,7 @@ def saved(proxy, monkeypatch):
 
     def save(project_id, credential, token_data, request_data, client_id, client_secret, scope):
         state.saved.append({'client_id': client_id, 'client_secret': client_secret, 'used_dcr': request_data.used_dcr})
-        return {'access_token': 'x', 'saved': True}
+        return {'account': None, 'saved': True}
 
     _module(monkeypatch, f'{PKG}.utils.mcp_saved_login', SavedLoginRefused=Refused,
             check_login_target=lambda *a: None,

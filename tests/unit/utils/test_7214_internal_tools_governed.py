@@ -84,6 +84,7 @@ def loaded():
     base.host_resolves = lambda host: True   # no real DNS in a unit test
     load_module_with_stubs(PLUGIN_ROOT / "utils" / "platform_buckets.py", f"{PKG}.utils.platform_buckets")
     load_module_with_stubs(PLUGIN_ROOT / "utils" / "builder_keys.py", f"{PKG}.utils.builder_keys")
+    load_module_with_stubs(PLUGIN_ROOT / "utils" / "toolkit_meta.py", f"{PKG}.utils.toolkit_meta")
     internal_tools = load_module_with_stubs(PLUGIN_ROOT / "utils" / "internal_tools.py", f"{PKG}.utils.internal_tools")
     status_api = load_module_with_stubs(PLUGIN_ROOT / "api" / "v2" / "internal_mcp_pat_status.py",
                                         f"{PKG}.api.v2.internal_mcp_pat_status")

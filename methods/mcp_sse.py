@@ -94,6 +94,7 @@ def _mcp_server_to_toolkit(mcp_server):
         title=mcp_server.name,
         properties={"selected_tools": selected_tools},
         metadata=EliteaToolkitMetadata(label=mcp_server.name, group=mcp_server.group),
+        name_required=True,
     ).model_dump()
 
 

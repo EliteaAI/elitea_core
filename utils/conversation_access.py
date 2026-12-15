@@ -320,6 +320,15 @@ def check_mentions(project_id: int, conversation, sender_id: int, mentioned_user
     }
 
 
+def newly_mentioned_user_ids(recorded_user_ids, current_user_ids) -> list[int]:
+    previously_mentioned = {str(user_id) for user_id in recorded_user_ids or []}
+    return [
+        user_id
+        for user_id in dict.fromkeys(current_user_ids or [])
+        if str(user_id) not in previously_mentioned
+    ]
+
+
 def format_refused_mention_names(user_ids: list[int], project_members: set[str]) -> str:
     """Names of project members among the ids; anyone else stays a bare id so an id never reveals its owner."""
     members = [uid for uid in user_ids if str(uid) in project_members]

@@ -47,6 +47,9 @@ class _Harness(Method):
     def get_redis_client(self):
         return self.redis
 
+    def reconcile_offer_kwargs(self, _task_id):
+        return {}
+
     def _parallel_reconcile_stash(self, *_args, **_kwargs):
         return None
 

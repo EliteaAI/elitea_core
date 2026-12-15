@@ -1,6 +1,5 @@
-"""The schedule tick on a real PostgreSQL schema (EL-7011 US-08): claim, active-run rule and legacy lock.
+"""The schedule tick on a real PostgreSQL schema (EL-7011 US-08): claim and active-run rule.
 
-Covers R1.1, R1.2, R2.1, R2.2, R4.1, R4.2 (R4.3 is pinned by the unit test of the legacy step).
 The real models, claim functions and tick run against PostgreSQL; the plugin around them is stubbed.
 Set ELITEA_7011_PG_DSN to a PostgreSQL database, for example inside the local stack container:
 
@@ -61,7 +60,7 @@ def world(monkeypatch, request):
     for parent in ("applications", "application_versions", "elitea_tools"):  # the foreign keys need their parents
         sa.Table(parent, Base.metadata, sa.Column("id", sa.Integer, primary_key=True), schema="tenant")
 
-    world = types.SimpleNamespace(engine=engine, events=[], starts=[], legacy=[])
+    world = types.SimpleNamespace(engine=engine, events=[], starts=[])
     quiet = lambda *a, **k: None
     stubs = {
         "pylon.core.tools": _module(
@@ -77,10 +76,6 @@ def world(monkeypatch, request):
         f"{PACKAGE}.utils.maintenance_gate": _module("m", is_maintenance_active=lambda: False),
         f"{PACKAGE}.utils.utils": _module("u", make_yield_to_hub=lambda _runtime: quiet,
                                          end_ambient_transaction=quiet),
-        f"{PACKAGE}.rpc.pipeline_scheduling": _module(
-            "p", _check_pipeline_scheduling_lock=threading.Lock(),
-            _check_project_pipelines=lambda project_id, yield_to_hub: (
-                world.events.append("legacy"), world.legacy.append(project_id))),
     }
     for name, module in stubs.items():
         monkeypatch.setitem(sys.modules, name, module)
@@ -246,33 +241,3 @@ def test_7011_r2_1_active_run_blocks_a_second_run(world, active):
     assert world.runs(schedule_id) == [("cron", active)]
     assert world.starts == []
     assert world.schedule(schedule_id).next_run > before  # the due time is consumed, not retried
-
-
-def _hold_project_lock(world):
-    holder = world.engine.connect().execution_options(isolation_level="AUTOCOMMIT")
-    key = {"key": world.tick_module.legacy_lock_key(PROJECT_ID)}
-    assert holder.execute(world.sa.text("SELECT pg_try_advisory_lock(:key)"), key).scalar()
-    return holder, key
-
-
-# TC-US08-14 / R4.1: the legacy check runs once per tick, after the schedule steps, and frees its lock
-def test_7011_r4_1_legacy_step_runs_last_and_frees_the_project_lock(world):
-    world.add_schedule()
-    world.tick()
-    assert world.events == ["start", "legacy"]
-    assert world.legacy == [PROJECT_ID]
-    holder, _ = _hold_project_lock(world)  # a free lock: the migration can take it right after the tick
-    holder.close()
-
-
-# TC-US08-15 / R4.2: a project the migration holds is skipped; the next tick runs it
-def test_7011_r4_2_held_project_lock_skips_the_legacy_step_for_one_tick(world):
-    holder, key = _hold_project_lock(world)
-    try:
-        world.tick()
-        assert world.legacy == []
-        holder.execute(world.sa.text("SELECT pg_advisory_unlock(:key)"), key)
-    finally:
-        holder.close()
-    world.tick()
-    assert world.legacy == [PROJECT_ID]

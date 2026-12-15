@@ -52,6 +52,8 @@ def wizard():
         _module(name)
     _module(f'{PKG}.models.pd.import_wizard', IMPORT_MODEL_ENTITY_MAPPER={'skills': _SkillImportItem}, DEPRECATED_ENTITIES=())
     _module(f'{PKG}.models.pd.skill', SkillImportResultModel=lambda **kwargs: types.SimpleNamespace(**kwargs))
+    _module(f'{PKG}.models.pd.tool', local_mcp_claim_holds=lambda *args: False)
+    _module(f'{PKG}.utils.toolkit_meta', is_local_mcp=lambda meta: False, with_local_mcp=lambda meta, local_mcp: dict(meta or {}))
     _module(
         f'{PKG}.utils.skill_utils', attach_skill_to_agent=None, SkillError=Exception,
         SkillLimitExceededError=type('SkillLimitExceededError', (Exception,), {}),

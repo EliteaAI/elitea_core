@@ -46,7 +46,12 @@ def _result_dict(row) -> dict:
         'engine': row.engine,
         'status': row.status,
         'native_score': row.native_score,
+        # Read by Analyze with AI (monitoring_analysis), whose runs rarely have targets to miss
+        'normalized_score': row.normalized_score,
         'verdict': row.verdict or {},
+        # What the judge was shown, the agent's answer included: a live run's snapshot cases carry
+        # no output (the agent ran at execute time), so this is the only place it is kept
+        'evidence': row.evidence or {},
     }
 
 

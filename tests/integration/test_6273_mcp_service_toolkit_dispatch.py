@@ -82,7 +82,15 @@ def mcp_service_module(monkeypatch):
 
     tk_utils = types.ModuleType("plugins.elitea_core.utils.toolkits_utils")
     tk_utils.get_toolkit_schemas = lambda *a, **k: {}
+    tk_utils.get_mcp_schemas = lambda *a, **k: {}
+    tk_utils.get_listed_mcp_schemas = lambda *a, **k: {}
+    tk_utils.schema_for_toolkit_row = lambda toolkit_type, meta, toolkit_schemas, mcp_schemas: \
+        toolkit_schemas.get(toolkit_type) or {}
     monkeypatch.setitem(sys.modules, "plugins.elitea_core.utils.toolkits_utils", tk_utils)
+
+    toolkit_meta = types.ModuleType("plugins.elitea_core.utils.toolkit_meta")
+    toolkit_meta.is_local_mcp = lambda meta: False
+    monkeypatch.setitem(sys.modules, "plugins.elitea_core.utils.toolkit_meta", toolkit_meta)
 
     exceptions = types.ModuleType("plugins.elitea_core.utils.exceptions")
     exceptions.PoolSaturationError = type("PoolSaturationError", (Exception,), {})

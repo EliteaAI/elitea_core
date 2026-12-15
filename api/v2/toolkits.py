@@ -2,7 +2,7 @@ from flask import request
 from tools import api_tools, auth, config as c, register_openapi
 from pylon.core.tools import log
 
-from ...utils.toolkits_utils import get_toolkit_schemas, get_mcp_schemas
+from ...utils.toolkits_utils import get_toolkit_schemas, get_listed_mcp_schemas
 from ...utils.constants import PROMPT_LIB_MODE
 
 
@@ -37,7 +37,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
 
         try:
             if filter_mcp:
-                result = get_mcp_schemas(project_id, user_id)
+                result = get_listed_mcp_schemas(project_id, user_id)
             else:
                 result = get_toolkit_schemas(project_id, user_id)
             #

@@ -178,6 +178,24 @@ def _predict_error_text(result) -> Optional[str]:
     return None
 
 
+def _run_failed_text(result) -> Optional[str]:
+    """Why the run failed when it ended on a failed step with no answer, else None.
+
+    The indexer sets ``run_failed`` in the task result; the reply of such a run is the error notice
+    (a failed model call, a blocked step), not an answer. Absent from an indexer that predates it.
+    """
+    if not isinstance(result, dict):
+        return None
+    for container in (result, result.get('result')):
+        if isinstance(container, dict) and container.get('run_failed'):
+            notice = extract_agent_output(result)
+            text = str(container['run_failed'])
+            if notice and notice not in text:
+                text = f'{text} {notice}'
+            return text[:_ERROR_TRUNCATE] + '…' if len(text) > _ERROR_TRUNCATE else text
+    return None
+
+
 def run_agent(
     project_id: int,
     version_details: dict,
@@ -309,13 +327,15 @@ def run_agent(
                                        f'agent paused for human review at {what}; batch runs fail the case',
                                        result, latency_ms), dispatch)
 
+    # Checked before the reply: a failed model call comes back as the agent's reply, so the error text
+    # would otherwise be scored as an answer (#7943)
+    err = _predict_error_text(result) or _run_failed_text(result)
+    if err:
+        return _with_dispatch(_outcome('predict_error', None, err, result, latency_ms), dispatch)
+
     output = extract_agent_output(result)
     if output is not None:
         return _with_dispatch(_outcome('ok', output, None, result, latency_ms), dispatch)
-
-    err = _predict_error_text(result)
-    if err:
-        return _with_dispatch(_outcome('predict_error', None, err, result, latency_ms), dispatch)
     return _with_dispatch(_outcome('empty', None, 'agent produced no assistant output', result, latency_ms),
                           dispatch)
 

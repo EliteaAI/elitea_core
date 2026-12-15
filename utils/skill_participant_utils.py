@@ -7,11 +7,11 @@ from sqlalchemy import desc
 from sqlalchemy.orm import selectinload
 from tools import db
 
+from .capability_discovery_switch import is_capability_discovery_enabled
 from .skill_run_utils import EMPTY_INSTRUCTIONS_ERROR, SkillRunError, SkillRunTarget, build_skill_run, \
     build_skill_run_target, load_skill_run_target, \
     resolve_skill_llm_settings, select_skill_version
-from .project_skills import build_project_skill_catalog, is_project_skills_in_chat_enabled, \
-    resolve_mentioned_project_skills
+from .project_skills import build_project_skill_catalog, resolve_mentioned_project_skills
 from .skill_llm_override import select_llm_override
 from .skill_frontmatter import argument_hint_payload, invocation_flags
 from .skill_mentions import merge_mention_candidates, resolves_mentions_in_predict
@@ -354,7 +354,7 @@ def owner_skill_candidates(owner_id: int, published_only: bool, pins: dict) -> d
 def collect_project_skill_candidates(recipient, sender_id, conversation, user_input, agent_skills: list,
                                      participant_candidates: list, chat_project_id: int,
                                      strict_mentions: bool = False) -> list:
-    if recipient.entity_name == ParticipantTypes.skill or not is_project_skills_in_chat_enabled(chat_project_id):
+    if recipient.entity_name == ParticipantTypes.skill or not is_capability_discovery_enabled(chat_project_id):
         return []
     catalog = build_project_skill_catalog(chat_project_id, sender_id, conversation)
     if not catalog or not has_skill_mention(user_input):

@@ -143,7 +143,7 @@ def inject_internal_web_search_tool(
         settings["selected_tools"] = selected
         return {
             "type": toolkit["type"], "name": WEB_SEARCH_TOOLKIT_NAME, "toolkit_name": WEB_SEARCH_TOOLKIT_NAME,
-            "description": toolkit.get("description") or "", "settings": settings,
+            "description": toolkit.get("description") or "", "settings": settings, "meta": toolkit.get("meta") or {},
             "id": None, "agent_type": None, "variables": [],
         }
     except Exception as e:  # pylint: disable=W0703

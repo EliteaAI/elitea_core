@@ -32,8 +32,13 @@ _TOOL_METADATA_KEYS = (
     'agent_type', 'checkpoint_ns', 'display_name', 'hitl_deferred',
     'langgraph_node', 'original_name', 'toolkit_name', 'toolkit_type',
     'via_code_mode',  # #7580: chip mark survives reload
+    # #6748: the "using your personal credential" label survives reload, and the registry reads the consent back
+    # with the reference it was given for (a discovered agent runs with its own arguments, which do not hold it)
+    'personal_credential', 'credential_consent', 'discovered_ref',
 )
-_BOOL_METADATA_KEYS = frozenset({'hitl_deferred', 'via_code_mode'})
+_BOOL_METADATA_KEYS = frozenset({'hitl_deferred', 'via_code_mode', 'personal_credential'})
+CREDENTIAL_CONSENT_META = 'credential_consent'
+DISCOVERED_REF_META = 'discovered_ref'
 _TOOL_META_KEYS = ('name', 'display_name', 'model_name', 'loaded_skill')
 
 

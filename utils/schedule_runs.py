@@ -9,7 +9,7 @@ from tools import db
 from ..models.entity_schedule import ACTIVE_STATUSES, REFUSAL_STREAK, RUN_FORM, EntitySchedule, EntityScheduleRun
 from .error_text import FAILED_REASON, GENERIC_FAILED_REASON, hide_locations, is_technical, last_exception_line, readable_reason, without_markup
 from .schedule_claim import (
-    RUN_TRIGGERS, TEXT_LIMIT, append_run_events, fail_run, finished_event, lock_project_runs, run_event,
+    RUN_TRIGGERS, TEXT_LIMIT, append_run_events, due_condition, fail_run, finished_event, lock_project_runs, run_event,
 )
 from .schedule_timing import DEFAULT_WEBHOOK_MAX_WAITING, WEBHOOK_LIMIT_CEILING, at_least_one
 
@@ -418,6 +418,11 @@ def pause_schedule_run(project_id: int, run_id: int, interrupt: dict, conversati
     sign_in = None if sensitive else next((item for item in (interrupt, *interrupts) if _is_sign_in(item)), None)
     if sign_in is not None:
         rule, kind = _sign_in_policy(project_id, run_id)
+        state, saved_reason = _recheck_saved_login(project_id, run_id, sign_in)
+        # A revoked saved login fails the run under any rule: no sign-in on this run can renew the saved one
+        if state == 'expired' or (state and (rule == 'run_without_asking' or kind == 'webhook')):
+            finish_schedule_run(project_id, run_id, 'failed', saved_reason, conversation_id, author_id=author_id)
+            return
         if rule == 'run_without_asking' or kind == 'webhook':
             name = str(sign_in.get('toolkit_name') or '?')[:NAME_LIMIT]
             reason = WEBHOOK_SIGN_IN_REASON if kind == 'webhook' else SIGN_IN_REASON
@@ -512,6 +517,24 @@ def park_for_credentials(project_id: int, run_id: int, reason: str, toolkit: str
             'paused', f'Paused for approval: {reason}. Add the credentials, then approve', 'warning',
             need='credential', toolkit=toolkit and str(toolkit)[:NAME_LIMIT],
             credential=credential and str(credential)[:NAME_LIMIT]), [])
+
+
+def _recheck_saved_login(project_id: int, run_id: int, sign_in: dict) -> tuple[str | None, str]:
+    """The saved-login recheck of the toolkit that asked to sign in; (None, '') when it has none or on an error."""
+    from .schedule_prerun import recheck_rejected_login  # late: the pre-run module imports this one
+    try:
+        with db.get_session(project_id) as session:
+            run = session.get(EntityScheduleRun, run_id)
+            schedule = session.get(EntitySchedule, run.schedule_id) if run and run.schedule_id else None
+            if schedule is None or schedule.entity_type == 'toolkit_index':
+                return None, ''
+            version_id = run.version_id or schedule.version_id
+            owner = SimpleNamespace(id=schedule.id, application_id=schedule.application_id,
+                                    created_by=schedule.created_by)
+        return recheck_rejected_login(project_id, owner, version_id, sign_in)
+    except Exception:  # noqa: BLE001 -- the run then fails or waits as before
+        log.exception('Schedule run %s: the saved login was not rechecked', run_id)
+        return None, ''
 
 
 def _is_sign_in(item: dict) -> bool:
@@ -697,6 +720,13 @@ def approves_all(session, run_id: int) -> bool:
     return (row[1] or {}).get(APPROVE_ALL_KEY) is True
 
 
+def is_running_in_conversation(session, run_id: int, conversation_id: int) -> bool:
+    """True while the run is running and linked to this conversation, as an approved resume finds it."""
+    status = session.scalar(select(EntityScheduleRun.status).where(
+        EntityScheduleRun.id == run_id, EntityScheduleRun.conversation_id == conversation_id))
+    return status == 'running'
+
+
 def record_skipped_run(session, schedule_id: int, reason: str) -> int:
     """Insert a finished `skipped` cron run without a conversation; the run id.
 
@@ -726,6 +756,23 @@ def block_schedule_run(project_id: int, run_id: int, reason: str, level: str | N
     with db.get_session(project_id) as session:
         _end_runs(session, EntityScheduleRun.id == run_id, 'blocked', reason, level=level)
         session.commit()
+
+
+def probe_project_work(project_id: int, stale_minutes: int, entity_types: list[str]) -> tuple:
+    """One query per project: the database clock, whether a sweep has work, whether a cron row is due."""
+    now = func.now()
+    quiet_since = func.coalesce(EntityScheduleRun.resumed_at, EntityScheduleRun.started_at)
+    sweep = or_(
+        select(EntityScheduleRun.id).where(
+            EntityScheduleRun.status == 'running', quiet_since < now - timedelta(minutes=stale_minutes)).exists(),
+        select(EntityScheduleRun.id).where(
+            EntityScheduleRun.status == 'waiting_for_approval', EntityScheduleRun.approval_expires_at < now).exists(),
+        select(EntitySchedule.id).where(
+            EntitySchedule.previous_secret_until.is_not(None), EntitySchedule.previous_secret_until < now).exists(),
+    )
+    due = select(EntitySchedule.id).where(due_condition(entity_types or [''])).exists()
+    with db.get_session(project_id) as session:
+        return session.execute(select(now, sweep, due)).one()
 
 
 def fail_stale_runs(project_id: int, now: datetime, stale_minutes: int) -> int:

@@ -66,14 +66,14 @@ def test_a_body_is_parsed_or_wrapped_as_raw_payload(webhook_input, payload, pars
     assert webhook_input.parse_body(payload) == json.dumps(parsed, indent=2)
 
 
-@pytest.mark.parametrize("entity_type, prompt, expected", [
-    ("pipeline", "ignored", '{\n  "a": 1\n}'),
-    ("agent", "", '{\n  "a": 1\n}'),
-    ("agent", "  ", '{\n  "a": 1\n}'),
-    ("agent", "Review it", 'Review it\n\n```json\n{\n  "a": 1\n}\n```'),
+@pytest.mark.parametrize("prompt, expected", [
+    ("", '{\n  "a": 1\n}'),
+    (None, '{\n  "a": 1\n}'),
+    ("  ", '{\n  "a": 1\n}'),
+    ("Review it", 'Review it\n\n```json\n{\n  "a": 1\n}\n```'),
 ])
-def test_the_input_per_entity_type(webhook_input, entity_type, prompt, expected):
-    assert webhook_input.shape_input(entity_type, prompt, json.dumps({"a": 1}, indent=2)) == expected
+def test_the_prompt_goes_before_the_body_when_there_is_one(webhook_input, prompt, expected):
+    assert webhook_input.shape_input(prompt, json.dumps({"a": 1}, indent=2)) == expected
 
 
 def test_the_preview_is_redacted_before_it_is_cut_to_500(webhook_input):
@@ -97,16 +97,53 @@ def test_an_agent_delivery_gets_the_prompt_and_the_body_and_a_webhook_conversati
     assert created["trigger_type"] == "webhook"
     assert created["extra_meta"] == {"schedule_id": SCHEDULE_ID, "schedule_run_id": RUN_ID,
                                      "execution_type": "webhook", "webhook_type": "github"}
-    assert created["trigger_message"].startswith("[Webhook triggered: github]\n\nPayload:\n```json\n")
+    assert created["trigger_message"].startswith(
+        "[Webhook triggered: github]\n\nStarting input:\nSummarize open bugs\n\nPayload:\n```json\n")
     assert predicted["user_input"] == 'Summarize open bugs\n\n```json\n{\n  "action": "opened"\n}\n```'
     assert predicted["trigger_source"] == "webhook"
 
 
-@pytest.mark.parametrize("run_mode", [None, "entry_point"])
-def test_a_pipeline_delivery_gets_the_whole_body_whatever_its_run_mode(world, run_mode):
-    world.schedule.entity_type, world.schedule.run_mode = "pipeline", run_mode
+def test_an_entry_point_pipeline_delivery_gets_the_body_only(world):
+    world.schedule.entity_type, world.schedule.run_mode, world.schedule.prompt = "pipeline", "entry_point", ""
     _deliver(world, body=b"plain text")
     assert json.loads(world.call("predict")[1]["user_input"]) == {"raw_payload": "plain text"}
+
+
+def test_an_entry_point_pipeline_ignores_a_leftover_prompt(world):
+    world.schedule.entity_type, world.schedule.run_mode, world.schedule.prompt = "pipeline", "entry_point", "Old text"
+    _deliver(world)
+    message = world.call("create")[1]["trigger_message"]
+    assert world.call("predict")[1]["user_input"] == '{\n  "action": "opened"\n}' and "Starting input" not in message
+
+
+def test_a_prompt_mode_pipeline_delivery_gets_the_filled_prompt_before_the_body(world):
+    world.schedule.entity_type, world.schedule.run_mode = "pipeline", "prompt"
+    world.schedule.prompt, world.schedule.variables = "Review {{ name }} data", [{"name": "name", "value": "PR"}]
+    _deliver(world)
+    assert world.call("predict")[1]["user_input"] == 'Review PR data\n\n```json\n{\n  "action": "opened"\n}\n```'
+
+
+def test_the_trigger_message_redacts_and_caps_the_prompt_and_cuts_the_payload_apart(world):
+    world.schedule.entity_type, world.schedule.run_mode = "pipeline", "prompt"
+    world.schedule.prompt, world.schedule.variables = "Use {{ key }} " + "p" * 2500, [{"name": "key", "value": "SECRET"}]
+    _deliver(world, body=json.dumps({"pad": "z" * 900}).encode())
+    message, user_input = world.call("create")[1]["trigger_message"], world.call("predict")[1]["user_input"]
+    start, payload = message.split("Starting input:\n")[1].split("\n\nPayload:\n")
+    assert start.startswith("Use [REDACTED] ppp") and start.endswith("...") and len(start) == 2003
+    assert payload.endswith("...\n```") and "SECRET" in user_input   # the run gets the real value
+
+
+def test_a_short_prompt_is_shown_whole_in_the_trigger_message(world):
+    world.schedule.entity_type, world.schedule.run_mode = "pipeline", "prompt"
+    world.schedule.prompt, world.schedule.variables = "Review {{ name }}", [{"name": "name", "value": "PR"}]
+    _deliver(world)
+    assert "Starting input:\nReview PR\n\nPayload:" in world.call("create")[1]["trigger_message"]
+
+
+def test_the_trigger_message_has_no_starting_input_block_without_a_prompt(world):
+    world.schedule.entity_type, world.schedule.run_mode, world.schedule.prompt = "pipeline", "entry_point", ""
+    _deliver(world)
+    assert world.call("create")[1]["trigger_message"].startswith("[Webhook triggered: github]\n\nPayload:\n```json\n")
 
 
 def test_the_trigger_message_is_the_redacted_preview_and_the_input_is_whole(world):
@@ -199,6 +236,13 @@ def test_a_sample_run_is_a_webhook_run_with_webhook_governance(world):
     assert predicted["trigger_source"] == "webhook"   # analytics count it as automated
     assert predicted["user_input"].endswith('```json\n{\n  "action": "opened"\n}\n```')
     assert world.prepared[0]["trigger_kind"] == "webhook"   # not the owner's own Run now ticket
+
+
+def test_a_sample_run_of_a_prompt_mode_pipeline_gets_the_filled_prompt_before_the_body(world):
+    world.schedule.entity_type, world.schedule.run_mode = "pipeline", "prompt"
+    world.schedule.prompt, world.schedule.variables = "Review {{ name }} data", [{"name": "name", "value": "PR"}]
+    _sample(world)
+    assert world.call("predict")[1]["user_input"] == 'Review PR data\n\n```json\n{\n  "action": "opened"\n}\n```'
 
 
 def test_a_sample_run_log_says_sample_body_by_the_owner(world):

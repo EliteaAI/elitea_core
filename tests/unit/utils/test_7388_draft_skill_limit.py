@@ -95,7 +95,7 @@ def _load(session, public_project_id=PROJECT):
     all_models.ApplicationVersion = _model(
         'ApplicationVersion', 'id', 'application_id', 'name', 'agent_type', 'status')
     elitea_tools = types.ModuleType(f'{PKG}.models.elitea_tools')
-    elitea_tools.EliteATool = _model('EliteATool', 'id', 'type', 'name', 'description')
+    elitea_tools.EliteATool = _model('EliteATool', 'id', 'type', 'name', 'description', 'settings')
     skill = types.ModuleType(f'{PKG}.models.skill')
     skill.Skill = _model('Skill', 'id', 'name', 'description', 'shared_owner_id', 'shared_id', 'versions')
     skill.SkillVersion = _model('SkillVersion', 'status')

@@ -36,15 +36,20 @@ from ..utils.chat_history import (
 from ..utils.chat_feature_flags import get_context_manager_feature_flag
 from ..utils.participant_utils import get_or_create_one, delete_entity_from_all_conversations, add_participant_to_conversation, notify_user_mentioned_in_conversation
 from ..utils.sio_utils import get_chat_room
-from ..utils.admission import storable_refusal
-from ..utils.message_stream import persist_run_refusal
+from ..utils.admission import GENERIC_MESSAGE, storable_refusal
+from ..utils.message_stream import persist_run_failure, persist_run_refusal
 from ..utils.run_status import RunStatus, build_notice, send_notice
 from ..models.message_items.attachment import AttachmentMessageItem
 from ..utils.attachments import NotSupportableProcessorExtension, read_file_content, process_single_attachment_file
-from ..utils.sio_utils import SioEvents, SioValidationError, emit_refusal
+from ..utils.sio_utils import RUN_NOT_STARTED_CODE, SioEvents, SioValidationError, emit_refusal
 from ..utils.conversation_access import check_continue_access, check_mentions, check_post_access
 from ..utils.application_utils import build_skill_mappings_list
 from ..utils.skill_utils import validate_agent_skills, SkillInvocationLimitError, SkillVersionDeletedError
+from ..utils.capability_vector_fill import rank_by_embeddings_when_discovering
+from ..utils.discovery_check_fill import check_descriptions_when_discovering
+from ..utils.project_capabilities import (
+    add_project_capabilities, one_folder_lookup_when_discovering, pop_project_capabilities,
+)
 from ..utils.project_skills import UnknownSkillMentionError
 from ..utils.skill_participant_utils import SkillParticipantError, build_skill_participant_payload, \
     apply_participant_skill_mentions, validate_turn_skill_limit, pop_chat_skills, pop_skill_dispatch, record_skill_run, \
@@ -53,6 +58,7 @@ from ..utils.exceptions import InputGuardrailBlockedError, PoolSaturationError
 from ..utils.input_guardrail import (
     INSPECTED_PAYLOAD_KEY, accepted_history_hashes, check_chat_input, check_resume_input, participant_entity, redacted_input,
 )
+from ..utils.run_id import resume_run_id
 from ..utils.parallel_hitl import (
     EXECUTION_GENERATION_KEY, begin_execution_generation,
     claim_supervisor_decision_phase, decisions_for_child,
@@ -71,7 +77,7 @@ from ..utils.authors import get_authors_data
 from ..utils.schedule_runs import (
     DECISION_REFUSED, ScheduleApproveAllForbidden, ScheduleApproveAllOff, ScheduleApproveAllWebhook,
     ScheduleDecisionForbidden, ScheduleDecisionInvalid, ScheduleRunNotWaiting, apply_schedule_decision,
-    approves_all, check_schedule_decision, schedule_run_actor_id,
+    approves_all, check_schedule_decision, finish_schedule_run, is_running_in_conversation, schedule_run_actor_id,
 )
 from ..utils.schedule_settings import is_run_without_asking_allowed
 from ..utils.internal_tools import (
@@ -114,6 +120,11 @@ def authoring_kwargs(conversation, participant, chat_project_id, rpc_func) -> di
     return {"authoring": True} if is_authoring_conversation(conversation, participant, chat_project_id) else {}
 
 
+def _resumed_run_kwargs(run_id, rpc_func):
+    # Only the application predict RPC takes a platform run id; its payload model drops unknown keys
+    return {'platform_run_id': run_id} if run_id and rpc_func == 'applications_predict_sio' else {}
+
+
 def _chat_trigger_kwargs(rpc_func: str) -> dict:
     """The chat trigger source of an agent, pipeline or skill run; the other predict RPCs take no such argument."""
     return {'trigger_source': TriggerType.CHAT} if rpc_func == 'applications_predict_sio' else {}
@@ -136,6 +147,16 @@ def _approve_all_kwargs(session, conversation, rpc_func: str, project_id: int) -
         return {}
     log.debug('Schedule run %s resumes with all sensitive tools approved by its owner', run_id)
     return {'auto_approve_sensitive_actions': True}
+
+
+def _owner_absent_kwargs(session, conversation, rpc_func: str) -> dict:
+    """``owner_absent=True`` for an agent resume of this chat's schedule or webhook run while it runs (#7832)."""
+    if rpc_func != 'applications_predict_sio':
+        return {}
+    run_id = (getattr(conversation, 'meta', None) or {}).get('schedule_run_id')
+    if run_id is None or not is_running_in_conversation(session, run_id, conversation.id):
+        return {}
+    return {'owner_absent': True}
 
 
 def _get_agent_type(
@@ -782,7 +803,8 @@ def generate_toolkit_participant_payload(
         'toolkit_name': toolkit_name,
         'toolkit_id': toolkit_id,
         'project_id': toolkit_project_id,
-        'settings': toolkit_settings
+        'settings': toolkit_settings,
+        'meta': toolkit_details.get('meta') or {},
     }
     
     # Build the final payload
@@ -985,8 +1007,11 @@ def _resolve_application_llm_settings(
     return llm_settings
 
 
+@one_folder_lookup_when_discovering
+@check_descriptions_when_discovering
+@rank_by_embeddings_when_discovering
 def generate_payload(session, msg_group: ConversationMessageGroup, predict_payload: SioPredictModel,
-                     strict_skill_mentions: bool = False) -> dict:
+                     strict_skill_mentions: bool = False, run_user_id=None) -> dict:
     participant_chat_settings: ParticipantMapping = session.query(
         ParticipantMapping.entity_settings
     ).where(
@@ -1129,6 +1154,13 @@ def generate_payload(session, msg_group: ConversationMessageGroup, predict_paylo
                     predict_payload.project_id,
                     resolve_turn_runtime_context(msg_group, predict_payload)
                 )
+            )
+            # The registry, its consents among it, is the run's user's: the owner regenerating or a member resuming
+            # another member's question must not run on what that member may use or approved (#6748)
+            add_project_capabilities(
+                result, predict_payload.project_id,
+                msg_group.author_participant.entity_meta['id'] if run_user_id is None else run_user_id,
+                msg_group.conversation, msg_group.id,
             )
             # Pass current participant ID so SDK can identify self for loop prevention
             result['current_participant_id'] = msg_group.sent_to_id
@@ -1587,6 +1619,7 @@ class RPC:
             session.flush()
 
             msg_group_meta = dict()
+            msg_group_meta['mentioned_user_ids'] = mentioned_user_ids
             if parsed.interaction_uuid:
                 # todo: add [30] min check last message for interaction_uuid
                 msg_group_meta['interaction_uuid'] = parsed.interaction_uuid
@@ -1790,6 +1823,7 @@ class RPC:
                     try:
                         payload: dict = generate_payload(
                             session, msg_group=msg_group, predict_payload=parsed, strict_skill_mentions=True,
+                            run_user_id=current_user['id'],
                         )
                     except PayloadGenerationError as e:
                         # raise SioValidationError(
@@ -1870,6 +1904,7 @@ class RPC:
                             eligible_for_autoapproval=eligible_for_autoapproval,
                             routing_projection=payload.pop('_routing_projection', None),
                             **pop_chat_skills(payload),
+                            **pop_project_capabilities(payload),
                             **skill_rpc_kwargs,
                             **authoring_kwargs(conversation, msg_group.sent_to, parsed.project_id, rpc_func),
                             **_chat_trigger_kwargs(rpc_func),
@@ -1879,10 +1914,13 @@ class RPC:
                         # Mark the response placeholder as not streaming to avoid stuck chat entry
                         response_msg.is_streaming = False
                         session.commit()
-                        # an admission refusal also stays on the reply, so a reload shows its card (#7228 follow-up)
-                        if isinstance(refused, SioValidationError) and (kept := storable_refusal(refused.error)):
+                        # a refusal also stays on the reply, so a reload and Run History show the run as not started (#7228 follow-up)
+                        if isinstance(refused, SioValidationError):
                             try:
-                                persist_run_refusal(session, response_msg, *kept)
+                                if kept := storable_refusal(refused.error):
+                                    persist_run_refusal(session, response_msg, *kept)
+                                elif refused.code == RUN_NOT_STARTED_CODE:
+                                    persist_run_failure(session, response_msg, GENERIC_MESSAGE)
                             except Exception:  # pylint: disable=W0703
                                 log.exception('Failed to keep the refusal on the reply')
                                 session.rollback()
@@ -2571,6 +2609,9 @@ class RPC:
                         message_id=parsed.message_id,
                     )
 
+            # Captured before any branch below swaps response_msg or mints a generation
+            resumed_run_id = resume_run_id(response_msg.meta, str(response_msg.uuid))
+
             # Independent in-process fan-out (#6264): first offer the exact
             # invocation-scoped decision to the active root worker. The worker
             # resumes only that child while siblings continue. If no live
@@ -2808,7 +2849,8 @@ class RPC:
                 )
 
             try:
-                payload: dict = generate_payload(session, msg_group=msg_group, predict_payload=parsed)
+                payload: dict = generate_payload(session, msg_group=msg_group, predict_payload=parsed,
+                                                 run_user_id=resume_user_id)
             except PayloadGenerationError as e:
                 log.error(e)
                 # Reset streaming flag since we're erroring out
@@ -2946,10 +2988,13 @@ class RPC:
                     user_id=resume_user_id,
                     routing_projection=payload.pop('_routing_projection', None),
                     **pop_chat_skills(payload),
+                    **pop_project_capabilities(payload),
                     **skill_rpc_kwargs,
                     **authoring_kwargs(conversation, response_msg.author_participant, parsed.project_id, rpc_func),
                     **_chat_trigger_kwargs(rpc_func),
                     **_approve_all_kwargs(session, conversation, rpc_func, parsed.project_id),
+                    **_owner_absent_kwargs(session, conversation, rpc_func),
+                    **_resumed_run_kwargs(resumed_run_id, rpc_func),
                 )
                 self.finalize_timed_out_response(
                     session, response_msg, result, await_task_timeout, project_id=parsed.project_id,
@@ -2993,13 +3038,19 @@ class RPC:
             response_msg.meta = retire_all_interrupts(response_msg.meta)
             response_msg.meta = retire_all_authorization_requests(response_msg.meta)
             flag_modified(response_msg, 'meta')
-        if not response_msg.message_items:
+        timed_out_without_answer = not response_msg.message_items
+        if timed_out_without_answer:
             session.add(TextMessageItem(
                 message_group=response_msg,
                 item_type=TextMessageItem.__mapper_args__['polymorphic_identity'],
                 content=TIMEOUT_CANCEL_TEXT,
                 order_index=0,
             ))
+            response_msg.meta = dict(response_msg.meta or {})
+            response_msg.meta['is_error'] = True
+            response_msg.meta['error'] = 'the run timed out without a final answer'
+            flag_modified(response_msg, 'meta')
+        schedule_run_id = (response_msg.conversation.meta or {}).get('schedule_run_id')
         session.commit()
 
         session.refresh(response_msg)
@@ -3009,6 +3060,15 @@ class RPC:
             room=get_chat_room(response_msg.conversation.uuid),
         )
         self._end_chat_run(session, project_id, response_msg, RunStatus.stopped)
+        if schedule_run_id:
+            finish_schedule_run(
+                project_id,
+                schedule_run_id,
+                'failed' if timed_out_without_answer else 'success',
+                'the run timed out without a final answer' if timed_out_without_answer else None,
+                response_msg.conversation.id,
+                author_id=response_msg.conversation.author_id,
+            )
 
     @web.method()
     def _end_chat_run(self, session, project_id, msg_group, status) -> None:
@@ -3227,13 +3287,15 @@ class RPC:
             except Exception as exc:  # pylint: disable=W0703
                 log.warning("[PARALLEL] child resume could not extend its run (%s)", type(exc).__name__)
         try:
-            task_id = self.task_node.start_task(
-                "indexer_agent",
-                args=[stream_id, message_id],
-                kwargs=child_payload,
-                pool="agents",
-                meta=child_meta,
-            )
+            from ..utils.stored_login_grant import inheriting  # pylint: disable=C0415
+            with inheriting():   # #7916: the resumed child gets a fresh grant for the run's logins
+                task_id = self.task_node.start_task(
+                    "indexer_agent",
+                    args=[stream_id, message_id],
+                    kwargs=child_payload,
+                    pool="agents",
+                    meta=child_meta,
+                )
         except Exception:
             self.parallel_dispatch_release_child_resume(
                 thread_id, resume_interrupt_ids,
@@ -3436,6 +3498,10 @@ class RPC:
             task_id = msg_group.task_id
             if not task_id:
                 return {"error": "No active task for this message", "code": "NO_TASK"}
+            schedule_run_id = (msg_group.conversation.meta or {}).get('schedule_run_id')
+            stopped_conversation_id = msg_group.conversation.id
+            stopped_author_id = msg_group.conversation.author_id
+            stopped_without_answer = not msg_group.message_items
 
             # Step 1: Stop task via Arbiter
             self.stop_task(task_id)
@@ -3451,7 +3517,6 @@ class RPC:
                 msg_group.meta = retire_all_interrupts(msg_group.meta)
                 msg_group.meta = retire_all_authorization_requests(msg_group.meta)
                 flag_modified(msg_group, 'meta')
-
             msg_group_deleted = False
             room = get_chat_room(msg_group.conversation.uuid)
             # Read now: the delete branch below removes the row (EL-7385)
@@ -3480,6 +3545,7 @@ class RPC:
                         order_index=0,
                     )
                     session.add(msg)
+                    stopped_without_answer = False
                 else:
                     # No content at all - delete both message groups
                     reply_to_record = session.query(ConversationMessageGroup).filter(
@@ -3507,6 +3573,18 @@ class RPC:
                         room=room,
                     )
 
+            if stopped_without_answer and msg_group_deleted:
+                conversation = msg_group.conversation
+                conversation.meta = dict(conversation.meta or {})
+                conversation.meta['run_history_status'] = RunStatus.failed
+                flag_modified(conversation, 'meta')
+
+            if stopped_without_answer and not msg_group_deleted:
+                msg_group.meta = dict(msg_group.meta or {})
+                msg_group.meta['is_error'] = True
+                msg_group.meta['error'] = 'the run was stopped without a final answer'
+                flag_modified(msg_group, 'meta')
+
             session.commit()
 
             # Step 5b: Emit sync event for non-deleted message
@@ -3520,5 +3598,14 @@ class RPC:
                     room=room,
                 )
 
+        if stopped_without_answer and schedule_run_id:
+            finish_schedule_run(
+                project_id,
+                schedule_run_id,
+                'failed',
+                'the run was stopped without a final answer',
+                stopped_conversation_id,
+                author_id=stopped_author_id,
+            )
         send_notice(self.context.sio, run_notice)
         return {"success": True}

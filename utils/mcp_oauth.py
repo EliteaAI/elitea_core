@@ -277,12 +277,13 @@ def refresh_token(
         token_data = {k: v[0] if len(v) == 1 else v 
                      for k, v in parse_qs(response.text).items()}
     
-    if response.ok:
+    # GitHub answers a refused refresh with 200 and an `error` body, so a 2xx without a token is a failure too (#7859)
+    refused = isinstance(token_data, dict) and token_data.get("error") and not token_data.get("access_token")
+    if response.ok and not refused:
         return token_data
-    else:
-        error_msg = token_data.get("error_description") or token_data.get("error") or response.text
-        error = token_data.get("error") if isinstance(token_data.get("error"), str) else None
-        raise TokenRefreshError(f"Token refresh failed: {error_msg}", error, response.status_code)
+    error_msg = token_data.get("error_description") or token_data.get("error") or response.text
+    error = token_data.get("error") if isinstance(token_data.get("error"), str) else None
+    raise TokenRefreshError(f"Token refresh failed: {error_msg}", error, response.status_code)
 
 
 def register_dynamic_client(
