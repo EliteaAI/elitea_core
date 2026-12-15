@@ -16,7 +16,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from enum import StrEnum
 from random import shuffle
-from threading import Event, Thread
+from threading import BoundedSemaphore, Event, Thread
 
 from arbiter.tasknode.tools import InterruptTaskThread
 from pylon.core.tools import log
@@ -349,9 +349,9 @@ def read_slot_count(module) -> int:
     return module.descriptor.config.get('discovery_check_task_limit', 4)
 
 
-def acquire_slot(module, token: str):
-    """One of the platform's judgement slots, waited for briefly; None when the platform stays busy. A fill that
-    waits says so, for the fills that hold the slots."""
+def acquire_slot(module, token: str, gives_up=lambda: False):
+    """One of the platform's judgement slots, waited for briefly; None when the platform stays busy or ``gives_up``
+    says the wait is no longer wanted. A fill that waits says so, for the fills that hold the slots."""
     client = module.get_redis_client()
     slots = read_slot_count(module)
     # Some judgement ends within its 60-second timeout, so a fill that waits that long is handed a slot unless
@@ -363,7 +363,7 @@ def acquire_slot(module, token: str):
             if client.set(key, token, nx=True, ex=180):
                 release_if_held(client, FillKey.SLOT_WANTED, token)
                 return key
-        if time.monotonic() >= deadline:
+        if time.monotonic() >= deadline or gives_up():
             return None
         client.set(FillKey.SLOT_WANTED, token, ex=2)
         # A judgement takes about two seconds, so a slot left free for a whole second would cost a third of it
@@ -379,11 +379,16 @@ def yield_slot_to_waiting_fill(client) -> None:
         time.sleep(0.1)
 
 
-def judge_and_store(module, project_id: int, settings: dict, prompt: str, entity: dict, hashed: str, token: str) -> str:
-    """One judgement in one of the platform's slots, its pass or fail stored; no_slot when none came free."""
+def judge_and_store(module, project_id: int, settings: dict, prompt: str, entity: dict, hashed: str, token: str,
+                    is_fill_over) -> str:  # pylint: disable=R0913
+    """One judgement in one of the platform's slots, its pass or fail stored; no_slot when none came free or the
+    fill ended while this one waited for its slot."""
     client = module.get_redis_client()
-    slot = acquire_slot(module, token)
+    slot = acquire_slot(module, token, is_fill_over)
     if slot is None:
+        return JudgeOutcome.NO_SLOT
+    if is_fill_over():
+        release_if_held(client, slot, token)
         return JudgeOutcome.NO_SLOT
     try:
         verdict = judge(project_id, settings, prompt, entity)
@@ -395,12 +400,15 @@ def judge_and_store(module, project_id: int, settings: dict, prompt: str, entity
     return verdict
 
 
-def fill_project(module, project_id: int, trigger: str, still_claimed, token: str) -> None:  # pylint: disable=R0912,R0914,R0915
+def fill_project(module, project_id: int, trigger: str, still_claimed, token: str,  # pylint: disable=R0912,R0913,R0914,R0915
+                 permits=None) -> None:
     """Judge what waits in the project and store it, and mark the project filled once every entity had its turn.
 
-    As many judgements run at once as the platform has slots; this thread alone starts them and reads their
-    outcomes, in the order they end. A fill that stops or pauses starts no more and does not wait for the running
-    ones.
+    A judgement starts only with one of ``permits``: one at a time unless the caller shares more, as the release
+    backfill does across its projects, so the fills of one caller never wait on each other for the platform's
+    slots. This thread alone starts the judgements and reads their outcomes, in the order they end. A fill that
+    stops or pauses starts no more: those still waiting for a slot give up, and the running ones finish and store
+    their verdicts before the fill ends.
 
     A judgement that could not run is skipped, so no text can stop the checks of its project whatever error it
     draws: its entity keeps waiting, the fill goes on and the project is paused at the end. Three in a row, or none
@@ -416,27 +424,37 @@ def fill_project(module, project_id: int, trigger: str, still_claimed, token: st
     new, rechecks = list_entities_to_judge(entities, read_project_checks(project_id), version)
     waiting = deque((entity, hashed, position < len(new)) for position, (entity, hashed) in enumerate(new + rechecks))
     judged, skipped, failures_in_a_row, left_the_new, untried = 0, 0, 0, False, False
-    workers = read_slot_count(module)
-    running = {}
-    pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix='discovery-check')
+    permits = permits or BoundedSemaphore(1)
+    running, fill_over = {}, Event()
+    pool = ThreadPoolExecutor(max_workers=read_slot_count(module), thread_name_prefix='discovery-check')
     try:
         while waiting or running:
-            while waiting and len(running) < workers:
+            # With judgements running, a permit is not waited for: their outcomes may stop the fill
+            while waiting and permits.acquire(blocking=not running):
                 entity, hashed, is_new = waiting.popleft()
-                if left_the_new and is_new:
-                    untried = True
-                    continue
-                if not still_claimed():
-                    log.warning('[Capabilities] The description check of project %s stopped before its end', project_id)
-                    return
-                if settings is None:
-                    store_result(project_id, entity, hashed, True)
-                    continue
-                running[pool.submit(judge_and_store, module, project_id, settings, prompt, entity, hashed, token)] = is_new
+                handed_off = False
+                # A permit is shared with the caller's other fills: one lost to an error here would leave them fewer
+                try:
+                    if left_the_new and is_new:
+                        untried = True
+                    elif not still_claimed():
+                        log.warning('[Capabilities] The description check of project %s stopped before its end', project_id)
+                        return
+                    elif settings is None:
+                        store_result(project_id, entity, hashed, True)
+                    else:
+                        future = pool.submit(
+                            judge_and_store, module, project_id, settings, prompt, entity, hashed, token, fill_over.is_set)
+                        future.add_done_callback(lambda _: permits.release())
+                        handed_off = True
+                        running[future] = is_new
+                finally:
+                    if not handed_off:
+                        permits.release()
             if not running:
                 continue
-            ended, _ = wait(running, return_when=FIRST_COMPLETED)
-            for future in ended:
+            finished, _ = wait(running, return_when=FIRST_COMPLETED)
+            for future in finished:
                 is_new, verdict = running.pop(future), future.result()
                 if verdict == JudgeOutcome.NO_SLOT:
                     raise FillPaused('platform_busy')
@@ -453,9 +471,10 @@ def fill_project(module, project_id: int, trigger: str, still_claimed, token: st
                     continue
                 judged, failures_in_a_row = judged + 1, 0
     finally:
-        # A judgement can hang until its timeout: a fill that stops or pauses frees its project at once, and the
-        # judgements still running store their own verdicts
-        pool.shutdown(wait=False, cancel_futures=True)
+        # Judgements still waiting for a slot give up; the running ones are waited for, so none stores a verdict of
+        # an older text after the claim is free and a fill of the newer text has stored its own
+        fill_over.set()
+        pool.shutdown(wait=True)
     if skipped and not judged:
         raise FillPaused('model_unavailable')
     if not untried:
@@ -467,18 +486,22 @@ def fill_project(module, project_id: int, trigger: str, still_claimed, token: st
         raise FillPaused('model_unavailable')
 
 
-def run_fill(module, project_id: int, trigger: str, token: str, is_stopped=lambda: False) -> None:
-    """A project's fill, under the claim its starter took; a fill that fails pauses its project. A fill asked for
-    while this one ran is started when it ends. ``is_stopped`` ends the fill before its next judgement."""
+def run_fill(module, project_id: int, trigger: str, token: str, is_stopped=lambda: False, permits=None):
+    """A project's fill, under the claim its starter took; a fill that fails pauses its project and the reason is
+    returned. A fill asked for while this one ran is started when it ends. ``is_stopped`` ends the fill before its
+    next judgement; ``permits`` are those its judgements share with the caller's other fills."""
     client, key = module.get_redis_client(), FillKey.CLAIM + str(int(project_id))
     try:
         # A pause tells how the last fill ended; one left by an earlier fill would call this one stalled
         client.delete(FillKey.PAUSE + str(int(project_id)))
-        fill_project(module, project_id, trigger, lambda: not is_stopped() and renew_claim(client, key, token), token)
+        fill_project(module, project_id, trigger, lambda: not is_stopped() and renew_claim(client, key, token), token,
+                     permits)
+        return None
     except Exception as exc:  # pylint: disable=W0718
         reason = str(exc) if isinstance(exc, FillPaused) else type(exc).__name__
         log.warning('[Capabilities] The description check of project %s is paused (%s)', project_id, reason)
         client.set(FillKey.PAUSE + str(int(project_id)), reason, ex=300)
+        return reason
     finally:
         release_if_held(client, key, token)
         if client.delete(FillKey.RERUN + str(int(project_id))):
@@ -566,10 +589,10 @@ def describe_project(module, project_id: int) -> dict:
     }
 
 
-def run_admin_fill(module, project_id: int, dry_run: bool = False, is_stopped=lambda: False) -> dict:
+def run_admin_fill(module, project_id: int, dry_run: bool = False, is_stopped=lambda: False, permits=None) -> dict:
     """The release backfill of one project, run to its end in the caller's thread. It ignores the platform switch,
     so results exist before discovery is turned on, but leaves alone a project that turned discovery off itself.
-    A project another fill is checking is left to that fill."""
+    A project another fill is checking is left to that fill. A paused project is reported with its reason."""
     if not is_checked_project(project_id):
         return {'status': 'skipped', 'reason': 'public_project'}
     if read_project_choice(project_id) is False:
@@ -579,26 +602,28 @@ def run_admin_fill(module, project_id: int, dry_run: bool = False, is_stopped=la
     token = claim_fill(module, project_id, 'admin')
     if token is None:
         return {'status': 'running', **describe_project(module, project_id)}
-    run_fill(module, project_id, 'admin', token, is_stopped)
-    status = 'paused' if is_paused(module, project_id) else 'filled' if read_project_checks(project_id)['filled'] else 'stopped'
+    reason = run_fill(module, project_id, 'admin', token, is_stopped, permits)
+    outcome = {'status': 'paused', 'reason': reason} if reason else {
+        'status': 'filled' if read_project_checks(project_id)['filled'] else 'stopped'}
     try:
-        return {'status': status, **describe_project(module, project_id)}
+        return {**outcome, **describe_project(module, project_id)}
     except Exception as exc:  # pylint: disable=W0718
         # The fill is over and its results are stored: a report that cannot be read must not make it look failed
         log.warning('[Capabilities] No report of the checked project %s could be read (%s)', project_id, type(exc).__name__)
-        return {'status': status}
+        return outcome
 
 
 def run_admin_backfill(module, project_ids: list, dry_run: bool, on_report) -> dict:
-    """The release backfill of many projects, as many at once as the platform has judgement slots, so every slot
-    stays busy. ``on_report`` is called with each project's report in the caller's thread, which holds the task's
-    log.
+    """The release backfill of many projects, as many at once as the platform has judgement slots. Their fills
+    share one permit per slot, so a project alone uses every slot and several never wait on each other for one.
+    ``on_report`` is called with each project's report in the caller's thread, which holds the task's log.
 
     Stopping the admin task interrupts the caller's thread only, as it waits here: the projects not started are
-    dropped and the running ones end before their next judgement; the results already stored stay."""
-    stop = Event()
-    pool = ThreadPoolExecutor(max_workers=read_slot_count(module), thread_name_prefix='discovery-check-backfill')
-    started = {pool.submit(run_admin_fill, module, project_id, dry_run, stop.is_set): project_id
+    dropped and the running ones start no more judgements; the results already stored stay."""
+    stop, slots = Event(), read_slot_count(module)
+    permits = BoundedSemaphore(slots)
+    pool = ThreadPoolExecutor(max_workers=slots, thread_name_prefix='discovery-check-backfill')
+    started = {pool.submit(run_admin_fill, module, project_id, dry_run, stop.is_set, permits): project_id
                for project_id in project_ids}
     projects_by_status, to_judge = {}, 0
     try:

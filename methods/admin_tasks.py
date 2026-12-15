@@ -924,9 +924,9 @@ class Method:  # pylint: disable=E1101,R0903,W0201
         """Admin task: check the names and descriptions of agents, pipelines, toolkits and skills for capability
         discovery, so results exist before discovery is turned on (R-2.1.0, #6746). Dry run by default.
 
-        Checks as many projects at once as the platform runs judgements (discovery_check_task_limit) and runs until the
-        last one is done; stopped, it ends before the next judgement, and run again, it continues with what is still
-        unchecked. The public project and projects that turned discovery off themselves are skipped, and a project
+        Runs as many judgements at once as the platform allows (discovery_check_task_limit), across several projects or
+        all in one, until the last project is done; stopped, it starts no more judgements, and run again, it continues
+        with what is still unchecked. A paused project is reported with its reason. The public project and projects that turned discovery off themselves are skipped, and a project
         another check is working on is left to it. A dry run only reports how many entities each project would send
         to its model.
 
