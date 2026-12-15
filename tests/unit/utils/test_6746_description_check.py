@@ -4,6 +4,7 @@ by recording fakes."""
 import importlib.util
 import json
 import sys
+import threading
 import types
 from pathlib import Path
 
@@ -287,8 +288,15 @@ def entity(entity_id, description='Sorts new Jira bugs.', entity_type='applicati
             'routing_hash': f'routing-{entity_id}'}
 
 
+class InterruptTaskThread(Exception):
+    """What the admin task node raises in a task's thread when the task is stopped."""
+
+
 @pytest.fixture
 def fill(cap, world, monkeypatch):
+    for name in ('arbiter', 'arbiter.tasknode'):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    monkeypatch.setitem(sys.modules, 'arbiter.tasknode.tools', types.SimpleNamespace(InterruptTaskThread=InterruptTaskThread))
     for name, attrs in {
         'llm_judge': {'run_llm_judge': None},
         'service_prompt_utils': {'get_service_prompt': lambda key: world.service_prompt},
@@ -324,6 +332,8 @@ def fill(cap, world, monkeypatch):
 
 
 def plugin(world, **config):
+    """One judgement at a time unless a test asks for more: the stopping rules read outcomes in the order they end."""
+    config = {'discovery_check_task_limit': 1, **config}
     return types.SimpleNamespace(get_redis_client=lambda: world.redis, descriptor=types.SimpleNamespace(config=config))
 
 
@@ -605,7 +615,7 @@ class TestFill:
         with pytest.raises(fill.FillPaused, match='platform_busy'):
             run(fill, world)
 
-        assert (world.judgements, world.marks, sum(sleeps)) == ([], [], 60)
+        assert (world.judgements, world.marks, sum(sleeps)) == ([], [], pytest.approx(60, abs=0.21))
 
     def test_a_fill_that_waits_for_a_slot_says_so_until_it_takes_the_one_that_is_given_back(self, fill, world, monkeypatch):
         for number in range(4):
@@ -618,9 +628,16 @@ class TestFill:
 
         self.clock(fill, monkeypatch, another_fill_gives_a_slot_back)
 
-        assert fill.acquire_slot(plugin(world), 'token') == f'{fill.FillKey.SLOT}2'
+        assert fill.acquire_slot(plugin(world, discovery_check_task_limit=4), 'token') == f'{fill.FillKey.SLOT}2'
         assert seen_while_waiting == [('token', 2)]
         assert fill.FillKey.SLOT_WANTED not in world.redis.values
+
+    def test_a_slot_given_back_is_taken_well_within_a_judgements_two_seconds(self, fill, world, monkeypatch):
+        world.redis.set(f'{fill.FillKey.SLOT}0', 'another fill')
+        sleeps = self.clock(fill, monkeypatch, lambda now: now >= 0.25 and world.redis.delete(f'{fill.FillKey.SLOT}0'))
+
+        assert fill.acquire_slot(plugin(world), 'token') == f'{fill.FillKey.SLOT}0'
+        assert sum(sleeps) <= 0.4
 
     def test_the_platform_runs_as_many_judgements_at_once_as_the_plugin_is_configured_for(self, fill, world, monkeypatch):
         self.clock(fill, monkeypatch)
@@ -665,7 +682,7 @@ class TestFill:
     def test_a_platform_that_turns_busy_keeps_what_was_judged_and_pauses_the_fill(self, fill, world, monkeypatch):
         world.entities = [entity(10), entity(11)]
         slots = iter([f'{fill.FillKey.SLOT}0', None])
-        monkeypatch.setattr(fill, 'acquire_slot', lambda module, token: next(slots))
+        monkeypatch.setattr(fill, 'acquire_slot', lambda module, token, gives_up: next(slots))
 
         with pytest.raises(fill.FillPaused, match='platform_busy'):
             run(fill, world)
@@ -894,7 +911,7 @@ class TestStarting:
 
     def test_a_finished_fill_frees_its_claim(self, fill, world, monkeypatch):
         filled = []
-        monkeypatch.setattr(fill, 'fill_project', lambda module, project_id, trigger, still_claimed, token: filled.append(
+        monkeypatch.setattr(fill, 'fill_project', lambda module, project_id, trigger, still_claimed, token, permits: filled.append(
             (project_id, trigger, still_claimed(), token)))
         world.redis.set(f'{fill.FillKey.CLAIM}{CHAT_PROJECT_ID}', 'token')
 
@@ -1193,3 +1210,222 @@ class TestDiscoverabilityPage:
             ('application', 10): stored(True, 'older'), ('application', 11): stored(True, 'routing-11')}}
 
         assert [row['checked_at'] for row in self.page(views)['rows']] == [None, CHECKED_AT]
+
+
+class TestBackfill:
+    def backfill(self, fill, world, project_ids, on_report=lambda project_id, report: None, **config):
+        return fill.run_admin_backfill(plugin(world, **config), project_ids, False, on_report)
+
+    def test_the_backfill_checks_as_many_projects_at_once_as_the_platform_runs_judgements(self, fill, world, monkeypatch):
+        side_by_side = threading.Barrier(2, timeout=5)
+
+        def fill_together(module, project_id, dry_run, is_stopped, permits):
+            side_by_side.wait()
+            return {'status': 'filled', 'to_judge': 0}
+
+        monkeypatch.setattr(fill, 'run_admin_fill', fill_together)
+
+        result = self.backfill(fill, world, [1, 2], discovery_check_task_limit=2)
+
+        assert sorted(result['projects']['filled']) == [1, 2]
+
+    def test_the_projects_of_a_backfill_share_one_permit_per_platform_slot(self, fill, world, monkeypatch):
+        handed = []
+        monkeypatch.setattr(fill, 'run_admin_fill', lambda module, project_id, dry_run, is_stopped, permits: handed.append(
+            permits) or {'status': 'filled'})
+
+        self.backfill(fill, world, [1, 2, 3], discovery_check_task_limit=2)
+
+        shared = handed[0]
+        assert all(permits is shared for permits in handed)
+        assert [shared.acquire(blocking=False) for _ in range(3)] == [True, True, False]
+
+    def test_each_report_is_handed_over_in_the_caller_thread_which_holds_the_task_log(self, fill, world, monkeypatch):
+        monkeypatch.setattr(fill, 'run_admin_fill', lambda module, project_id, dry_run, is_stopped, permits: {'status': 'filled'})
+        reported = []
+
+        self.backfill(fill, world, [1, 2], lambda project_id, report: reported.append((project_id, threading.get_ident())))
+
+        assert sorted(reported) == [(1, threading.get_ident()), (2, threading.get_ident())]
+
+    def test_a_project_whose_backfill_failed_does_not_end_the_others(self, fill, world, monkeypatch):
+        def fail_one(module, project_id, dry_run, is_stopped, permits):
+            if project_id == 1:
+                raise RuntimeError('no table')
+            return {'status': 'filled', 'to_judge': 2}
+
+        monkeypatch.setattr(fill, 'run_admin_fill', fail_one)
+
+        assert self.backfill(fill, world, [1, 2]) == {
+            'dry_run': False, 'projects': {'failed': [1], 'filled': [2]}, 'to_judge': 2}
+
+    def test_stopping_the_task_drops_the_projects_not_started_and_stops_the_running_one(self, fill, world, monkeypatch):
+        running, let_it_finish, finished, seen = threading.Event(), threading.Event(), threading.Event(), []
+
+        def fill_until_told(module, project_id, dry_run, is_stopped, permits):
+            seen.append(project_id)
+            running.set()
+            let_it_finish.wait(5)
+            seen.append(is_stopped())
+            finished.set()
+            return {'status': 'stopped'}
+
+        def interrupted(futures):
+            running.wait(5)
+            raise InterruptTaskThread()
+
+        monkeypatch.setattr(fill, 'run_admin_fill', fill_until_told)
+        monkeypatch.setattr(fill, 'as_completed', interrupted)
+
+        result = self.backfill(fill, world, [1, 2, 3], discovery_check_task_limit=1)
+        let_it_finish.set()
+        finished.wait(5)
+
+        assert result == {'dry_run': False, 'stopped': True, 'projects': {}, 'to_judge': 0}
+        assert seen == [1, True]
+
+    def test_a_stopped_project_ends_before_its_next_judgement_and_is_not_marked(self, fill, world, monkeypatch):
+        world.entities = [entity(10), entity(11)]
+        monkeypatch.setattr(fill, 'is_checked_project', lambda project_id: True)
+        monkeypatch.setattr(fill, 'read_project_choice', lambda project_id: None)
+
+        report = fill.run_admin_fill(plugin(world), CHAT_PROJECT_ID, False, lambda: len(world.judgements) > 0)
+
+        assert (report['status'], len(world.judgements), list(world.stored), world.marks) == (
+            'stopped', 1, [('application', 10)], [])
+        assert world.redis.values == {}
+
+
+class TestParallelFill:
+    def judged_by(self, fill, world, monkeypatch, reply):
+        def judge(project_id, settings, prompt, payload, timeout, **options):
+            world.judgements.append(payload)
+            return reply(payload.split('agent ')[1][:2])
+
+        monkeypatch.setattr(fill, 'run_llm_judge', judge)
+
+    def test_a_fill_runs_as_many_judgements_at_once_as_the_platform_has_slots(self, fill, world, monkeypatch):
+        world.entities = [entity(10), entity(11)]
+        side_by_side = threading.Barrier(2, timeout=5)
+        self.judged_by(fill, world, monkeypatch, lambda number: side_by_side.wait() and None or {
+            'status': 'ok', 'data': {'verdict': 'pass'}})
+
+        fill.fill_project(plugin(world, discovery_check_task_limit=2), CHAT_PROJECT_ID, 'turn', lambda: True, 'token',
+                          threading.BoundedSemaphore(2))
+
+        assert sorted(world.stored) == [('application', 10), ('application', 11)]
+        assert len(world.marks) == 1
+        assert not [key for key in world.redis.values if key.startswith(fill.FillKey.SLOT)]
+
+    def test_a_pause_starts_no_more_judgements_and_ends_once_the_running_one_has_stored_its_verdict(
+            self, fill, world, monkeypatch):
+        world.entities = [entity(10), entity(11), entity(12)]
+        eleven_started = threading.Event()
+
+        def reply(number):
+            if number == '10':
+                eleven_started.wait(5)
+                return {'status': 'predict_error', 'error': 'refused', 'raw': {'code': 'admission'}}
+            eleven_started.set()
+            threading.Event().wait(0.1)
+            return {'status': 'ok', 'data': {'verdict': 'fail'}}
+
+        self.judged_by(fill, world, monkeypatch, reply)
+
+        with pytest.raises(fill.FillPaused, match='run_refused'):
+            fill.fill_project(plugin(world, discovery_check_task_limit=2), CHAT_PROJECT_ID, 'turn', lambda: True, 'token',
+                              threading.BoundedSemaphore(2))
+
+        assert sorted(payload.split('agent ')[1][:2] for payload in world.judgements) == ['10', '11']
+        assert {key: discoverable for key, (_, discoverable) in world.stored.items()} == {('application', 11): False}
+        assert world.marks == []
+
+    @pytest.mark.parametrize('failing', ['claim', 'store'])
+    def test_an_error_between_taking_a_permit_and_starting_a_judgement_gives_the_permit_back(
+            self, fill, world, monkeypatch, failing):
+        world.entities = [entity(10)]
+        permits = threading.BoundedSemaphore(2)
+
+        def fail(*args):
+            raise ConnectionError('redis went away')
+
+        if failing == 'store':
+            world.llm_settings = None
+            monkeypatch.setattr(fill, 'store_result', fail)
+
+        with pytest.raises(ConnectionError):
+            fill.fill_project(plugin(world, discovery_check_task_limit=2), CHAT_PROJECT_ID, 'admin',
+                              fail if failing == 'claim' else lambda: True, 'token', permits)
+
+        assert [permits.acquire(blocking=False) for _ in range(3)] == [True, True, False]
+
+    def counted(self, fill, world, monkeypatch):
+        """Judgements that last a moment, and the most that ran at once."""
+        lock, now, peak = threading.Lock(), [0], [0]
+
+        def reply(number):
+            with lock:
+                now[0] += 1
+                peak[0] = max(peak[0], now[0])
+            threading.Event().wait(0.05)
+            with lock:
+                now[0] -= 1
+            return {'status': 'ok', 'data': {'verdict': 'pass'}}
+
+        self.judged_by(fill, world, monkeypatch, reply)
+        return peak
+
+    def test_a_fill_of_its_own_runs_one_judgement_at_a_time_whatever_the_platform_has(self, fill, world, monkeypatch):
+        world.entities = [entity(10), entity(11), entity(12)]
+        peak = self.counted(fill, world, monkeypatch)
+
+        fill.fill_project(plugin(world, discovery_check_task_limit=4), CHAT_PROJECT_ID, 'turn', lambda: True, 'token')
+
+        assert (peak[0], len(world.stored)) == (1, 3)
+
+    def test_fills_that_share_permits_never_run_more_judgements_at_once_than_the_permits(self, fill, world, monkeypatch):
+        world.entities = [entity(10), entity(11), entity(12)]
+        peak = self.counted(fill, world, monkeypatch)
+        permits = threading.BoundedSemaphore(2)
+        fills = [threading.Thread(target=fill.fill_project, args=(
+            plugin(world, discovery_check_task_limit=4), project_id, 'admin', lambda: True, f'token {project_id}', permits))
+            for project_id in (1, 2)]
+
+        for thread in fills:
+            thread.start()
+        for thread in fills:
+            thread.join(10)
+
+        assert (peak[0], len(world.judgements)) == (2, 6)
+
+    def test_a_wait_for_a_slot_that_is_no_longer_wanted_ends_at_once(self, fill, world, monkeypatch):
+        world.redis.set(f'{fill.FillKey.SLOT}0', 'another fill')
+        sleeps = TestFill.clock(None, fill, monkeypatch)
+
+        assert fill.acquire_slot(plugin(world), 'token', gives_up=lambda: True) is None
+        assert sleeps == []
+
+    def test_a_judgement_whose_fill_ended_while_it_waited_for_its_slot_does_not_run(self, fill, world):
+        verdict = fill.judge_and_store(plugin(world), CHAT_PROJECT_ID, world.llm_settings, 'prompt', entity(10), 'hash',
+                                       'token', lambda: True)
+
+        assert (verdict, world.judgements, world.stored, world.redis.values) == (fill.JudgeOutcome.NO_SLOT, [], {}, {})
+
+    def test_a_fill_tells_its_judgements_when_it_has_ended(self, fill, world, monkeypatch):
+        world.entities = [entity(10)]
+        told = []
+        monkeypatch.setattr(fill, 'judge_and_store', lambda *args: told.append((args[-1], args[-1]())) or fill.JudgeOutcome.PASS)
+
+        fill.fill_project(plugin(world), CHAT_PROJECT_ID, 'turn', lambda: True, 'token')
+
+        is_over, while_running = told[0]
+        assert (while_running, is_over()) == (False, True)
+
+    def test_the_backfill_reports_why_a_project_was_paused(self, fill, world, monkeypatch):
+        world.entities, world.replies = [entity(10)], {'10': {'status': 'predict_error', 'error': 'Error code: 429'}}
+        monkeypatch.setattr(fill, 'is_checked_project', lambda project_id: True)
+        monkeypatch.setattr(fill, 'read_project_choice', lambda project_id: None)
+
+        report = fill.run_admin_fill(plugin(world), CHAT_PROJECT_ID)
+
+        assert (report['status'], report['reason']) == ('paused', 'model_unavailable')
