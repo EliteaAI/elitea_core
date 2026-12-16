@@ -24,6 +24,7 @@ from ...utils.draft_llm_utils import (
     answer_was_cut_short,
     describe_predict_failure,
     extract_answer,
+    llm_schema,
     resolve_model,
     timeout_response,
 )
@@ -44,6 +45,8 @@ from ...utils.node_draft.service import draft_llm_settings, run_draft
 from ...utils.predict_utils import PredictPayloadError
 from ...utils.utils import extract_json_from_text
 
+# ``finalize`` computes these from the node; the model sends the rest (EL-7889)
+_COMPUTED_FIELDS = {'changed_paths', 'attachments'}
 
 
 class _StopDraft(Exception):
@@ -124,6 +127,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
                         'await_task_timeout': budget,
                     },
                     await_task_timeout=budget,
+                    output_schema=llm_schema(GeneratePipelineNodeDraftResponse, exclude=_COMPUTED_FIELDS),
                     user_id=user_id,
                     skip_expansion=True,
                     return_chat_history=True,

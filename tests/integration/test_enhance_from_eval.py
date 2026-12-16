@@ -217,6 +217,7 @@ def _install_package():
 
     utils_utils = types.ModuleType(f'{PKG}.utils.utils')
     utils_utils.extract_json_from_text = _extract_json_from_text
+    utils_utils.get_public_project_id = lambda: 1  # draft_llm_utils imports it (EL-7889)
 
     constants = types.ModuleType(f'{PKG}.utils.constants')
     constants.PROMPT_LIB_MODE = 'prompt_lib'
@@ -271,6 +272,8 @@ def _install_package():
     )
     tools.register_openapi = lambda *a, **k: (lambda f: f)
     tools.rpc_tools = rpc_tools
+    # enhancement_guardrail_utils reads the admin guardrail from the descriptor; empty = every fix kind allowed
+    tools.this = types.SimpleNamespace(descriptor=types.SimpleNamespace(config={}))
 
     for name, mod in {
         PKG: pkg,
@@ -705,3 +708,40 @@ def test_unknown_eval_fix_kind_returns_422(api):
 
     assert status == 422
     assert 'details' in payload
+
+
+# EL-7889: the proposal is asked for through the structured path and read from the result channel
+
+def test_el_7889_output_schema_is_the_proposal_without_server_fields(api):
+    from jsonschema import Draft202012Validator
+
+    module, *_rest = api
+    handler, (_payload, status) = _post(
+        module, _Handler(predict_result=_thinking_result(json.dumps(_VALID_PROPOSAL))))
+
+    assert status == 200
+    sent = handler.module.calls[0]
+    assert set(sent['output_schema']['properties']) == {'diagnosis', 'agent_fixes', 'eval_fixes'}
+    assert sent['return_chat_history'] is True
+    Draft202012Validator.check_schema(sent['output_schema'])
+    Draft202012Validator(sent['output_schema']).validate(_VALID_PROPOSAL)
+
+
+def test_el_7889_a_structured_answer_in_chat_history_is_read(api):
+    """A structured run answers in ``chat_history``; the trace may hold no text at all."""
+    module, *_rest = api
+    result = {'result': {'chat_history': [{'role': 'assistant', 'content': json.dumps(_VALID_PROPOSAL)}],
+                         'thinking_steps': []}}
+    _handler, (payload, status) = _post(module, _Handler(predict_result=result))
+
+    assert status == 200, payload
+    assert payload['diagnosis'] == _VALID_PROPOSAL['diagnosis']
+
+
+def test_el_7889_prose_after_the_retries_keeps_todays_422(api):
+    module, *_rest = api
+    result = {'result': {'chat_history': [{'role': 'assistant', 'content': 'The agent looks fine to me.'}]}}
+    _handler, (payload, status) = _post(module, _Handler(predict_result=result))
+
+    assert status == 422
+    assert payload['error'] == 'LLM returned unparseable output'
