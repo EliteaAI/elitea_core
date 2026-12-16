@@ -248,3 +248,63 @@ def test_a_viewer_cannot_log_out_of_a_team_credential(sign_in, monkeypatch):
     sign_in.proxy.request.args = {'configuration_uuid': 'u-teams', 'credential_type': 'teams'}
     monkeypatch.setattr(sign_in.proxy.handler, 'request', sign_in.proxy.request)
     assert sign_in.proxy.api.delete(2)[1] == 403
+
+
+# #7919: Atlassian returns no id_token, so the account name is read from the provider's who-am-I endpoint
+class _Reply:
+    def __init__(self, body, ok=True):
+        self.body, self.ok = body, ok
+
+    def json(self):
+        return self.body
+
+
+def _exchange():
+    return sys.modules[f'{PKG}.utils.stored_login_exchange']
+
+
+def test_cloud_account_comes_from_the_site_api_of_the_token(sign_in):
+    calls = []
+    get = lambda url, **kw: (calls.append((url, kw)), _Reply({'displayName': 'Jane', 'emailAddress': 'j@x'}))[1]
+    account = _exchange().lookup_account('atlassian_cloud_me', 'at', 'jira', {'cloud_id': 'c1'}, {}, get)
+    assert account == 'j@x'
+    url, kw = calls[0]
+    assert url == 'https://api.atlassian.com/ex/jira/c1/rest/api/3/myself'
+    assert kw['headers']['Authorization'] == 'Bearer at' and kw['allow_redirects'] is False
+
+
+def test_dc_account_is_read_at_the_app_instance_never_the_credential_url(sign_in):
+    calls = []
+    get = lambda url, **kw: (calls.append(url), _Reply({'name': 'admin', 'displayName': 'Admin'}))[1]
+    app = {'instance_url': 'https://jira.corp.test/'}
+    assert _exchange().lookup_account('atlassian_dc_myself', 'at', 'confluence', {}, app, get) == 'Admin'
+    assert calls == ['https://jira.corp.test/rest/api/user/current']
+    assert _exchange().lookup_account('atlassian_dc_myself', 'at', 'jira', {}, {}, get) is None
+
+
+@pytest.mark.parametrize('reply', [_Reply({}, ok=False), _Reply(['not a dict']), ValueError('boom')])
+def test_a_failed_account_lookup_leaves_the_name_empty(sign_in, reply):
+    def get(url, **kw):
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+    assert _exchange().lookup_account('atlassian_cloud_me', 'at', 'jira', {'cloud_id': 'c1'}, {}, get) is None
+    assert _exchange().lookup_account('atlassian_cloud_me', 'at', 'jira', {}, {}, get) is None
+    assert _exchange().lookup_account(None, 'at', 'jira', {'cloud_id': 'c1'}, {}, get) is None
+
+
+def test_cloud_sign_in_without_id_token_saves_the_looked_up_account(sign_in, monkeypatch):
+    sign_in.issued.pop('id_token')
+    target = jira_cloud_target()
+    target['app']['account_lookup'] = 'atlassian_cloud_me'
+    sign_in.rpc = Rpc(target)
+    sign_in.resources = [{'id': 'cloud-1', 'url': 'https://acme.atlassian.net'}]
+    looked = []
+    real = _exchange().lookup_account
+    monkeypatch.setattr(_exchange(), 'lookup_account', lambda *a, **k: (looked.append(a), real(
+        *a, get=lambda url, **kw: _Reply({'emailAddress': 'jane@acme'})))[1])
+    result = _post(sign_in, token_endpoint=ATLASSIAN, credential_type='jira', configuration_uuid='u-jira')
+
+    assert result == ({'account': 'jane@acme', 'saved': True}, 200) and _no_tokens(result)
+    assert sign_in.rpc.saved[0]['login_meta'] == {'account': 'jane@acme', 'cloud_id': 'cloud-1'}
+    assert looked[0][0] == 'atlassian_cloud_me'

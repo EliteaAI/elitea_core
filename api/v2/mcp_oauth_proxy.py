@@ -452,7 +452,8 @@ class ProjectAPI(api_tools.APIModeHandler):
                 token_endpoint=client['token_endpoint'], code=data.code, redirect_uri=data.redirect_uri,
                 client_id=client['client_id'], client_secret=client['client_secret'],
                 code_verifier=data.code_verifier, scope=client['scope'], resource=data.resource)
-            return save_signed_in_login(project_id, target, token_data, client['post_login']), 200
+            return save_signed_in_login(project_id, target, token_data, client['post_login'],
+                                        client.get('account_lookup')), 200
         except SavedLoginRefused as e:
             return {"error": e.code, "error_description": str(e)}, e.status
         except ValueError as e:
