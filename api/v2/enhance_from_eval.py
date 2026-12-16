@@ -45,6 +45,7 @@ from ...models.pd.enhance_from_eval import (
     EnhanceFromEvalResponse,
 )
 from ...utils.constants import PROMPT_LIB_MODE
+from ...utils.draft_llm_utils import extract_answer, llm_schema
 from ...utils.enhancement_gap_selection import select_gaps
 from ...utils.enhancement_prompt import (
     EnhancePromptTemplateError,
@@ -74,6 +75,8 @@ _SERVICE_PROMPT_KEY = "enhance_agent_from_eval"
 # The brief carries full agent instructions plus the gap payload, and the response is two lists of
 # instruction spans, so both directions are large. 60s matches generate_eval_dimensions.
 _AWAIT_TASK_TIMEOUT = 90
+# Fields the server sets after the model answers (see ``post``)
+_SERVER_FIELDS = {"run_id", "version_id", "instructions_sha256", "coverage"}
 _DEFAULT_MAX_TOKENS = 8192
 
 
@@ -291,8 +294,10 @@ class PromptLibAPI(api_tools.APIModeHandler):
                     "await_task_timeout": _AWAIT_TASK_TIMEOUT,
                 },
                 await_task_timeout=_AWAIT_TASK_TIMEOUT,
+                output_schema=llm_schema(EnhanceFromEvalResponse, exclude=_SERVER_FIELDS),
                 user_id=user_id,
                 is_system_user=True,
+                return_chat_history=True,
             )
         except PredictPayloadError as exc:
             return None, ({"error": str(exc)}, 400)
@@ -306,9 +311,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
             log.exception("enhance_from_eval: LLM call failed")
             return None, ({"error": "LLM analysis failed"}, 500)
 
-        task_result = result.get("result") or {}
-        steps = task_result.get("thinking_steps", []) if isinstance(task_result, dict) else []
-        raw_text = next((s["text"] for s in reversed(steps) if s.get("text")), "")
+        raw_text = extract_answer(result)
         if not raw_text:
             log.warning("enhance_from_eval: empty response, full result=%s", result)
             return None, ({"error": "LLM returned an empty response"}, 500)

@@ -516,3 +516,19 @@ def test_only_a_schedule_that_can_still_run_counts_as_active(api, row, expected)
 
     sys.modules['tools'].db = types.SimpleNamespace(get_session=get_session)
     assert api.handler._real_has_active_schedule(PROJECT, 5, 50) is expected
+
+
+# EL-7889: every attempt (including the repair turn) asks for the node through the structured path
+
+def test_el_7889_output_schema_is_the_response_without_computed_fields(api):
+    from jsonschema import Draft202012Validator
+
+    payload, status, module = _post(api, _body(), [_answer('not json'), _answer(VALID_ANSWER)])
+
+    assert status == 200, payload
+    assert len(module.calls) == 2
+    for sent in module.calls:
+        schema = sent['output_schema']
+        assert set(schema['properties']) == {'summary', 'node', 'new_state', 'warnings'}
+        Draft202012Validator.check_schema(schema)
+        Draft202012Validator(schema).validate(VALID_ANSWER)

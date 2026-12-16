@@ -276,3 +276,31 @@ def test_the_draft_limit_is_kept_per_user(endpoint, monkeypatch):
         _post(endpoint, {'prompt': 'x'}, _answer(json.dumps(MODEL_DRAFT)))
     monkeypatch.setattr(endpoint.module.auth, 'current_user', lambda: {'id': 8})
     assert _post(endpoint, {'prompt': 'x'}, _answer(json.dumps(MODEL_DRAFT)))[1] == 200
+
+
+# EL-7889: the draft object (not the response with server warnings) is asked for through the structured path
+
+def test_el_7889_output_schema_is_the_draft_object(endpoint):
+    from jsonschema import Draft202012Validator
+
+    payload, status, model = _post(endpoint, {'prompt': 'every day at 9'}, _answer(json.dumps(MODEL_DRAFT)))
+
+    assert status == 200, payload
+    schema = model.calls[0]['output_schema']
+    # The fields the service prompt asks for: the entity by name, variables as an object
+    assert set(schema['properties']) == {
+        'name', 'description', 'entity_type', 'entity_name', 'version_name', 'index_name', 'run_mode',
+        'prompt', 'variables', 'cron', 'timezone', 'expires_at', 'approval_rule'}
+    assert not schema.get('required')
+    assert 'object' in json.dumps(schema['properties']['variables'])
+    Draft202012Validator.check_schema(schema)
+    Draft202012Validator(schema).validate(
+        {**MODEL_DRAFT, 'entity_name': 'Digest agent', 'version_name': 'base', 'variables': {'topic': 'sales'},
+         'expires_at': '2026-12-31T00:00:00Z'})
+
+
+def test_el_7889_prose_after_the_retries_keeps_todays_502(endpoint):
+    payload, status, model = _post(endpoint, {'prompt': 'every day at 9'}, _answer('Sure, every day at 9.'))
+
+    assert status == 502
+    assert 'output_schema' in model.calls[0]
