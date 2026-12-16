@@ -135,9 +135,9 @@ class Env:
             "IndexRunInProgressError", "InternalMcpPatError", "MaintenanceInProgressError", "PoolSaturationError",
             "VaultClient", "_cancel_abandoned_task", "_toolkit_config_log_summary", "get_event_room",
             "get_predict_base_url", "get_public_base_url", "get_session_cookie_name", "guard_test_stream",
-            "has_free_form_secret", "has_secret_template", "log", "mark_free_form_secret",
+            "has_free_form_secret", "has_secret_template", "inject_stored_logins", "log", "mark_free_form_secret",
             "redact_internal_mcp_secrets", "require_internal_mcp_pat", "resolve_internal_mcp_tools", "rpc_tools",
-            "web", "admission_request_from")}
+            "web", "admission_request_from", "STORED_LOGIN_USER_MARK")}
         stubs.update(
             IndexMetaLockTimeoutError=type("IndexMetaLockTimeoutError", (Exception,), {}),
             IndexRunInProgressError=type("IndexRunInProgressError", (Exception,), {}),

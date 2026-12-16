@@ -44,8 +44,8 @@ from ..models.pd.admission import ENTRY_EDITOR_CHAT, ENTRY_INDEX_ON_DEMAND, ENTR
 from ..utils.mandate_admission import take_trigger_admission
 from ..utils.admission import CREDENTIAL_FREE, strip_platform_fields
 from ..utils.credential_slots import (
-    has_free_form_secret, has_secret_template, is_credential_type, mark_free_form_secret, mask_credential_values,
-    mask_schema_secrets,
+    STORED_LOGIN_USER_MARK, has_free_form_secret, has_secret_template, is_credential_type, mark_free_form_secret,
+    mask_credential_values, mask_schema_secrets,
 )
 from ..utils.governance import is_governed
 from ..utils.exceptions import (
@@ -2039,6 +2039,16 @@ class RPC:
             resolve_internal_mcp_tools([data['toolkit_config']], user_id, project_id)
         except Exception as e:
             log.warning(f"Failed to resolve internal MCP toolkit for test: {e}")
+
+        # A saved Microsoft/OAuth login answers the test like a browser token; the secrets never go to the runtime
+        if not platform_read and isinstance(data.get('toolkit_config'), dict):
+            login_payload = {'project_id': project_id, 'tools': [data['toolkit_config']],
+                             'mcp_tokens': dict(data.get('mcp_tokens') or {})}
+            inject_stored_logins(login_payload, project_id, user_id)
+            data['mcp_tokens'] = login_payload['mcp_tokens']
+            for key in (STORED_LOGIN_USER_MARK, '_stored_login_grantable'):
+                if key in login_payload:
+                    data[key] = login_payload[key]
 
         # Get project-specific auth_token from secrets (not exposed to user)
         try:
