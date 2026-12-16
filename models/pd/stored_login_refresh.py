@@ -22,4 +22,6 @@ class StoredLoginRefreshRequest(BaseModel):
     grant: str = Field(pattern=r"^[A-Za-z0-9_-]{16,128}$")
     configuration_uuid: str = Field(pattern=r"^[0-9a-fA-F-]{32,36}$")
     rejected_token_fp: Optional[str] = Field(default=None, pattern=r"^[0-9a-f]{16}$")
+    # #7918: a SharePoint REST token of this host (site navigation); the site lives on the toolkit, not the credential
+    sharepoint_host: Optional[str] = Field(default=None, pattern=r"^[a-z0-9-]{1,63}\.sharepoint\.com$")
     caller: RefreshCaller

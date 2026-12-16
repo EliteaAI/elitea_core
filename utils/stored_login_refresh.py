@@ -6,7 +6,7 @@ from pylon.core.tools import log
 
 from .stored_login_grant import check_grant, token_fp, within_rate
 
-REQUEST_KEYS = ("run_id", "grant", "configuration_uuid", "rejected_token_fp", "caller")
+REQUEST_KEYS = ("run_id", "grant", "configuration_uuid", "rejected_token_fp", "caller", "sharepoint_host")
 # Provider call + rotation save (5 s RPC) must finish inside the worker's 20 s wait (stored_login_refresher.TIMEOUT_S)
 PROVIDER_TIMEOUT_S = 10
 
@@ -21,7 +21,7 @@ def _refused(code: str) -> dict:
 
 def access_token(redis, run_id, grant, configuration_uuid, rejected_token_fp, caller, *,
                  load_fn: Callable, refresh_fn: Callable, save_fn: Optional[Callable] = None,
-                 validate_fn: Optional[Callable] = None) -> dict:
+                 validate_fn: Optional[Callable] = None, sharepoint_host: Optional[str] = None) -> dict:
     """`{"ok": True, "access_token"}` or `{"ok": False, "reason_code"}`; never raises, never logs a token."""
     from .stored_oauth_tokens import LOGIN_RESOLVERS, StoredLoginExpired, get_access_token  # pylint: disable=C0415
     held, code = check_grant(redis, run_id, grant, configuration_uuid)
@@ -45,6 +45,10 @@ def access_token(redis, run_id, grant, configuration_uuid, rejected_token_fp, ca
         login = LOGIN_RESOLVERS[config["settings_key"]](config)
         if not login or login.get("mcp"):   # MCP logins refresh through their own fallback token path
             return _refused("NOT_ADMITTED")
+        if sharepoint_host:
+            if config["settings_key"] != "sharepoint_configuration":
+                return _refused("NOT_ADMITTED")
+            login = {**login, "scope": f"https://{sharepoint_host}/AllSites.Read offline_access"}
         rejected_fp = rejected_token_fp or token_fp(None)
 
         def limited_refresh(**kwargs):   # a cache hit never counts; only a call to the provider does
