@@ -42,6 +42,43 @@ def _atlassian_accessible_resources(access_token: str, data: dict, get: Callable
 
 POST_LOGIN_HOOKS = {"atlassian_accessible_resources": _atlassian_accessible_resources}
 
+ATLASSIAN_API = "https://api.atlassian.com"
+# Who-am-I path per credential type; both answer with displayName (Jira) or displayName/publicName (Confluence)
+_ATLASSIAN_MYSELF = {
+    "atlassian_cloud_me": {"jira": "/ex/jira/{cloud_id}/rest/api/3/myself",
+                           "confluence": "/ex/confluence/{cloud_id}/wiki/rest/api/user/current"},
+    "atlassian_dc_myself": {"jira": "/rest/api/2/myself", "confluence": "/rest/api/user/current"},
+}
+_ACCOUNT_KEYS = ("emailAddress", "email", "displayName", "publicName", "name", "username")
+
+
+def lookup_account(name: Optional[str], access_token: str, credential_type: str, facts: dict,
+                   app: Optional[dict], get: Callable = None) -> Optional[str]:
+    """Display name of the signed-in account; display only, so any failure just leaves it empty."""
+    paths = _ATLASSIAN_MYSELF.get(name or "")
+    path = (paths or {}).get(credential_type)
+    if not path or not access_token:
+        return None
+    # The token's own host: Cloud's fixed API host, or the DC app's pinned instance (never the credential URL)
+    base = ATLASSIAN_API if name == "atlassian_cloud_me" else str((app or {}).get("instance_url") or "").rstrip("/")
+    if not base or ("{cloud_id}" in path and not facts.get("cloud_id")):
+        return None
+    if get is None:
+        import requests  # pylint: disable=C0415
+        get = requests.get
+    try:
+        response = get(base + path.format(cloud_id=facts.get("cloud_id")), timeout=5, allow_redirects=False,
+                       headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json"})
+        body = response.json() if response.ok else {}
+    except Exception:  # pylint: disable=W0703
+        log.warning("Account lookup %s failed", name)
+        return None
+    for key in _ACCOUNT_KEYS:
+        value = body.get(key) if isinstance(body, dict) else None
+        if isinstance(value, str) and value.strip():
+            return value.strip()[:200]
+    return None
+
 
 def run_post_login(name: Optional[str], access_token: str, data: dict, get: Callable = None) -> dict:
     """Facts a provider needs after sign-in; an unknown hook name fails loudly (D11)."""
@@ -84,7 +121,8 @@ def sign_in_client(target: dict, browser_endpoint: Optional[str]) -> dict:
         if not is_same_endpoint(endpoint or "", browser_endpoint):
             raise SavedLoginRefused("access_denied", "token_endpoint is not the sign-in address of this app", 403)
         return {"client_id": app.get("client_id"), "client_secret": app.get("client_secret"),
-                "token_endpoint": endpoint, "scope": " ".join(scopes) or None, "post_login": app.get("post_login")}
+                "token_endpoint": endpoint, "scope": " ".join(scopes) or None, "post_login": app.get("post_login"),
+                "account_lookup": app.get("account_lookup")}
     if not credential_token_endpoint_allowed(target["type"], data, browser_endpoint):
         raise SavedLoginRefused("access_denied", "token_endpoint is not the sign-in address of this credential", 403)
     scope = data.get("scopes") or data.get("scope")
@@ -93,16 +131,18 @@ def sign_in_client(target: dict, browser_endpoint: Optional[str]) -> dict:
     if scope and is_entra_authority_url(browser_endpoint) and "offline_access" not in scope.split():
         scope = f"offline_access {scope}"
     return {"client_id": data.get("client_id"), "client_secret": data.get("client_secret"),
-            "token_endpoint": browser_endpoint, "scope": scope or None, "post_login": None}
+            "token_endpoint": browser_endpoint, "scope": scope or None, "post_login": None, "account_lookup": None}
 
 
-def save_signed_in_login(project_id: int, target: dict, token_data: dict, post_login: Optional[str]) -> dict:
+def save_signed_in_login(project_id: int, target: dict, token_data: dict, post_login: Optional[str],
+                         account_lookup: Optional[str] = None) -> dict:
     """Run the provider's post-login step, save the login and drop cached tokens; return no token at all."""
     refresh = token_data.get("refresh_token")
     if not refresh:
         raise SavedLoginRefused("no_refresh_token", NO_REFRESH_TOKEN_TEXT, 422)
     facts = run_post_login(post_login, token_data.get("access_token") or "", target.get("data") or {})
-    account = _account_from(token_data)
+    account = _account_from(token_data) or lookup_account(
+        account_lookup, token_data.get("access_token") or "", target["type"], facts, target.get("app"))
     saved = _rpc().configurations_save_stored_login(
         project_id=target["project_id"], configuration_uuid=target["uuid"], expected_type=target["type"],
         fields={"refresh_token": refresh}, login_meta={"account": account, **facts})
