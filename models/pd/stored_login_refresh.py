@@ -25,3 +25,13 @@ class StoredLoginRefreshRequest(BaseModel):
     # #7918: a SharePoint REST token of this host (site navigation); the site lives on the toolkit, not the credential
     sharepoint_host: Optional[str] = Field(default=None, pattern=r"^[a-z0-9-]{1,63}\.sharepoint\.com$")
     caller: RefreshCaller
+
+
+class StoredLoginCheckRequest(BaseModel):
+    """RPC input of the saved-login access token for a connection check (#7918)."""
+    model_config = ConfigDict(extra="ignore")
+
+    project_id: int = Field(ge=1, le=2**31 - 1)
+    user_id: int = Field(ge=1, le=2**31 - 1)
+    configuration_uuid: str = Field(pattern=r"^[0-9a-fA-F-]{32,36}$")
+    credential_type: str = Field(pattern=r"^[a-z0-9_]{1,64}$")

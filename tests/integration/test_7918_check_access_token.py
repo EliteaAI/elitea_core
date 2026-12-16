@@ -50,3 +50,31 @@ def test_an_expired_login_gives_none(check):
     store = Store(graph_tool("outlook", "uuid-o"), "outlook")
     assert check.access_token_for_check(_module(Redis()), 3, 7, "uuid-o", "outlook",
                                         load_fn=store.load, refresh_fn=refuse, save_fn=store.save) is None
+
+
+def _request_model():
+    import importlib.util
+    from .test_stored_oauth_tokens import _PATH as path
+    spec = importlib.util.spec_from_file_location("scr", path.parents[1] / "models" / "pd" / "stored_login_refresh.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.StoredLoginCheckRequest
+
+
+GOOD = {"project_id": 3, "user_id": 7, "configuration_uuid": "12690d9d-3553-48a6-8b49-7d3f2a9e0f06",
+        "credential_type": "outlook"}
+
+
+def test_the_check_request_accepts_the_values_configurations_sends():
+    assert _request_model().model_validate(GOOD).model_dump() == GOOD
+
+
+@pytest.mark.parametrize("bad", [
+    {"project_id": "3; drop"}, {"project_id": 0}, {"project_id": 2**40}, {"user_id": None}, {"user_id": -1},
+    {"configuration_uuid": "../../etc"}, {"configuration_uuid": "x" * 500}, {"credential_type": "Out look"},
+    {"credential_type": "a" * 100}, {"credential_type": None},
+])
+def test_the_check_request_refuses_malformed_values(bad):
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        _request_model().model_validate({**GOOD, **bad})
