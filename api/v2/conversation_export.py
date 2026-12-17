@@ -10,6 +10,7 @@ from ...models.conversation import Conversation
 from ...utils.chat_crypto import (
     CHAT_ENVELOPE,
     ENVELOPE_MIMETYPE,
+    BackupKeyError,
     ENVELOPE_SUFFIX,
     chat_master_key,
     iter_file_chunks,
@@ -117,10 +118,14 @@ class PromptLibAPI(api_tools.APIModeHandler):
             or f"{conversation_dict['name']}_{datetime.now().strftime('%Y-%m-%d_%H-%M-%S')}"
         )
 
-        master_key = chat_master_key()
+        try:
+            master_key = chat_master_key()
+        except BackupKeyError as exc:
+            log.error("Chat export: %s", exc)
+            return {'error': 'Chat export encryption is misconfigured on this setup, contact the administrator'}, 500
         if master_key is None:
             log.warning(
-                "Chat export: SECRETS_MASTER_KEY is not set, exporting unencrypted (file will not be importable)"
+                "Chat export: no backup encryption key is set, exporting unencrypted (file will not be importable)"
             )
 
         if not include_attachments:

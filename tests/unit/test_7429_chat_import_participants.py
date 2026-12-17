@@ -134,7 +134,7 @@ def ci():
             NotSupportableProcessorExtension=Exception, parse_filepath=lambda p: p)
     register_module(f'{PKG}.utils.chat_crypto', CHAT_ENVELOPE=None, ENVELOPE_SUFFIX='.enc',
             EnvelopeIntegrityError=Exception, EnvelopeKeyMismatch=Exception,
-            chat_master_key=lambda: None, iter_file_chunks=lambda f: [])
+            BackupKeyError=ValueError, chat_import_key=lambda head: None, iter_file_chunks=lambda f: [])
     register_module(f'{PKG}.utils.chat_constants', CONVERSATION_NAME_MAX_LENGTH=50)
     register_module(f'{PKG}.utils.conversation_utils', create_conversation=None)
     register_module(f'{PKG}.utils.file_utils', sanitize_filename=lambda n: n)
