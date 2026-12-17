@@ -432,6 +432,29 @@ class TestStoredLoginSignIn:
         assert scan.run() == []
 
 
+class TestPlatformRefreshedSavedLogin:
+    # #7918/#7920: expansion replaces the refresh token of these types with saved_login, the token stays in Main
+    @pytest.mark.parametrize('type_, credential', [
+        *[(t, DELEGATED[t]) for t in DELEGATED],
+        ('jira', {'base_url': 'https://acme.atlassian.net', 'oauth_app_id': 'app-1'}),
+    ])
+    def test_a_saved_login_flag_is_a_saved_login(self, scan, type_, credential):
+        _stored_login_scan(scan, type_, {**credential, 'saved_login': True})
+        assert scan.run() == []
+
+    def test_a_jira_sign_in_without_a_saved_login_needs_a_sign_in(self, scan, monkeypatch):
+        # jira is a provider type only once configurations reports it (registered from the SDK schema)
+        svc = sys.modules[f'{PKG}.utils.stored_oauth_tokens']
+        monkeypatch.setattr(svc, 'provider_login_keys', lambda: frozenset({'jira_configuration'}))
+        _stored_login_scan(scan, 'jira', {'base_url': 'https://acme.atlassian.net', 'oauth_app_id': 'app-1',
+                                          'saved_login': False})
+        assert _codes(scan.run()) == ['personal_signin_required']
+
+    def test_a_pat_jira_needs_no_sign_in(self, scan):
+        _stored_login_scan(scan, 'jira', {'base_url': 'https://jira.corp', 'token': 'pat'})
+        assert scan.run() == []
+
+
 class TestEL7011R2SensitiveActions:
     def test_el7011_r2_3_sensitive_selected_tool_gives_one_needs_approval_warning(self, scan):
         scan.sensitive = {('jira', 'delete_issue')}

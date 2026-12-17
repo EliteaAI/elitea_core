@@ -82,6 +82,8 @@ def _error_types(errors) -> set:
 
 def _has_saved_login(credential: dict) -> bool:
     """A refresh token that is empty, or still a `{{secret.x}}` reference after expansion (its secret is gone), is no login."""
+    if credential.get('saved_login') is True:
+        return True  # platform-refreshed types: expansion swaps the token for this flag (#7918, #7920)
     token = credential.get('refresh_token')
     token = token.strip() if isinstance(token, str) else ''
     return bool(token) and not VAULT_SECRET_PATTERN.match(token)
