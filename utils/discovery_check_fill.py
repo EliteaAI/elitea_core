@@ -32,6 +32,8 @@ from .discovery_checks import (
 )
 from .folder_access import build_folder_ids_exclusion_clause
 from .governance import is_governed
+from .discovery_switch import is_discovery_off
+from .discovery_switch_store import off_version_ids
 from .llm_judge import run_llm_judge
 from .project_capabilities import (
     application_entry, applications_query, default_application, is_internal_mcp_toolkit, is_internal_resource,
@@ -126,7 +128,8 @@ def list_checkable_applications(session, project_id: int, restricted_folder_ids,
             entry = application_entry(default, project_id, [])
             found.append({**build_checkable(CheckedType.APPLICATION, entry['id'], entry['kind'], entry, capability_text(entry)),
                           'version_id': entry['version_id']})
-    return found
+    held_back = off_version_ids(session, [entity['version_id'] for entity in found])
+    return [{**entity, 'discovery_off': entity['version_id'] in held_back} for entity in found]
 
 
 def list_checkable_toolkits(session, project_id: int, restricted_folder_ids, like_entity_id=None) -> list:
@@ -138,7 +141,8 @@ def list_checkable_toolkits(session, project_id: int, restricted_folder_ids, lik
         if is_internal_resource(toolkit.meta) or is_internal_mcp_toolkit(toolkit.type, toolkit.url, toolkit.meta):
             continue
         entry = toolkit_entry(toolkit, project_id)
-        found.append(build_checkable(CheckedType.TOOLKIT, entry['id'], resolve_toolkit_kind(toolkit), entry, capability_text(entry)))
+        found.append({**build_checkable(CheckedType.TOOLKIT, entry['id'], resolve_toolkit_kind(toolkit), entry, capability_text(entry)),
+                      'discovery_off': is_discovery_off(toolkit.meta)})
     return found
 
 
