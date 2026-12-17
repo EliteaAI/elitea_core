@@ -283,6 +283,8 @@ def refresh_token(
         return token_data
     error_msg = token_data.get("error_description") or token_data.get("error") or response.text
     error = token_data.get("error") if isinstance(token_data.get("error"), str) else None
+    if error is None and isinstance(token_data.get("message"), str):
+        error = token_data["message"]  # Jira DC: no OAuth code; the provider's expired_errors decide (#7920)
     raise TokenRefreshError(f"Token refresh failed: {error_msg}", error, response.status_code)
 
 

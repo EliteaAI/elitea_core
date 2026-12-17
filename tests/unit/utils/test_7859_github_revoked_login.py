@@ -157,3 +157,19 @@ def test_the_pre_run_check_of_a_run_reuses_the_cached_token(env):
     env.check()
     state = env.prerun.check_stored_login(34, OWNER, "outlook_configuration", "uuid-o")
     assert state == "ok" and env.refreshes == ["rt-uuid-o"]
+
+
+def test_7920_jira_dc_500_message_becomes_the_error_code(oauth):
+    # Jira DC answers a refresh token it never issued with 500 and only a `message`; the provider's
+    # expired_errors list (configurations) names that message, so the login is treated as expired
+    oauth.response = Response(500, {"message": "Access token id not recognized", "status-code": 500})
+    with pytest.raises(oauth.module.TokenRefreshError) as raised:
+        oauth.refresh()
+    assert (raised.value.error, raised.value.status) == ("Access token id not recognized", 500)
+
+
+def test_7920_an_oauth_error_code_still_wins_over_a_message(oauth):
+    oauth.response = Response(400, {"error": "invalid_grant", "message": "something else"})
+    with pytest.raises(oauth.module.TokenRefreshError) as raised:
+        oauth.refresh()
+    assert raised.value.error == "invalid_grant"

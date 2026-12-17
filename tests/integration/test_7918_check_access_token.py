@@ -31,7 +31,7 @@ def test_a_check_gets_an_access_token_and_the_rotation_is_saved(check):
     assert token == "at-1" and store.saves == ["rt-1"]
 
 
-@pytest.mark.parametrize("uuid_, type_", [("uuid-o", "jira"), ("uuid-o", "mcp_login"), (None, "outlook"),
+@pytest.mark.parametrize("uuid_, type_", [("uuid-o", "confluence"), ("uuid-o", "mcp_login"), (None, "outlook"),
                                           ("uuid-x", "outlook")])
 def test_other_types_or_unknown_credentials_get_nothing(check, uuid_, type_):
     store, entra = Store(graph_tool("outlook", "uuid-o"), "outlook"), Entra()
@@ -78,3 +78,13 @@ def test_the_check_request_refuses_malformed_values(bad):
     from pydantic import ValidationError
     with pytest.raises(ValidationError):
         _request_model().model_validate({**GOOD, **bad})
+
+
+def test_7920_a_jira_check_redeems_the_atlassian_login_in_main(check):
+    # Jira joined the checked types: Main refreshes, saves the rotation, and the SDK check gets only the access token
+    from .test_7915_generic_stored_login import Refresh, jira_tool
+    tool = jira_tool()
+    store, refresh, redis = Store(tool, "jira"), Refresh(), Redis()
+    token = check.access_token_for_check(_module(redis), 3, 7, "uuid-j", "jira",
+                                         load_fn=store.load, refresh_fn=refresh, save_fn=store.save)
+    assert token == "at-1" and refresh.calls[0]["refresh_token_value"] == "rt-j"
