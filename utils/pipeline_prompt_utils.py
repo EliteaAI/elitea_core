@@ -31,6 +31,9 @@ import json
 
 from .generate_application_utils import format_resource_sections
 
+# Mirrors utils.conversation_starters_utils; the API always passes the live limit.
+DEFAULT_MAX_CONVERSATION_STARTERS = 4
+
 
 # ---------------------------------------------------------------------------
 # Public functions
@@ -45,16 +48,18 @@ def build_pipeline_system_prompt(
     agents: list,
     pipelines: list,
     skills: list,
+    max_conversation_starters: int = DEFAULT_MAX_CONVERSATION_STARTERS,
 ) -> str:
     """Assemble the system prompt for Build Pipeline with AI (create mode).
 
     ``template`` is the ``generate_pipeline_draft`` service prompt (may
     contain ``{toolkits}``, ``{mcp}``, ``{agents}``, ``{pipelines}``,
-    ``{skills}`` placeholders).  ``reference`` is prepended so the LLM
-    always has the full schema context.
+    ``{skills}`` and ``{max_conversation_starters}`` placeholders).
+    ``reference`` is prepended so the LLM always has the full schema context.
     """
     filled = template.format(
-        **format_resource_sections(project_id, toolkits, mcp, agents, pipelines, skills)
+        max_conversation_starters=max_conversation_starters,
+        **format_resource_sections(project_id, toolkits, mcp, agents, pipelines, skills),
     )
     return f"{reference}\n\n---\n\n{filled}"
 
@@ -69,15 +74,17 @@ def build_edit_pipeline_system_prompt(
     agents: list,
     pipelines: list,
     skills: list,
+    max_conversation_starters: int = DEFAULT_MAX_CONVERSATION_STARTERS,
 ) -> str:
     """Assemble the system prompt for Edit Pipeline with AI (edit mode).
 
     ``template`` is the ``edit_pipeline_draft`` service prompt (may
     contain ``{current_config}``, ``{toolkits}``, ``{mcp}``, ``{agents}``,
-    ``{pipelines}``, ``{skills}`` placeholders).
+    ``{pipelines}``, ``{skills}`` and ``{max_conversation_starters}`` placeholders).
     """
     filled = template.format(
         current_config=json.dumps(current_config, indent=2),
+        max_conversation_starters=max_conversation_starters,
         **format_resource_sections(project_id, toolkits, mcp, agents, pipelines, skills),
     )
     return f"{reference}\n\n---\n\n{filled}"
