@@ -440,6 +440,7 @@ class ExportModel:
 
 @pytest.fixture
 def agent_export(env, monkeypatch):
+    load(monkeypatch, 'utils/discovery_switch.py', f'{PKG}.utils.discovery_switch')
     module = load(monkeypatch, 'utils/export_import.py', f'{PKG}.utils.export_import')
     monkeypatch.setattr(module, 'SkillExportModel', ExportModel)
     monkeypatch.setattr(FakeSkill, 'to_json', lambda self: {'id': self.id, 'name': self.name}, raising=False)

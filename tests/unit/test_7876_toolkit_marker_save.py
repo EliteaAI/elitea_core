@@ -153,7 +153,7 @@ def env(isolated_sys_modules):
             expand_toolkit_settings=noop,
             ValidatorNotSupportedError=type('ValidatorNotSupportedError', (Exception,), {}),
             ConfigurationExpandError=type('ConfigurationExpandError', (Exception,), {}))
-    for name in ('toolkit_meta', 'toolkit_security', 'toolkits_utils', 'folder_access', 'permissions'):
+    for name in ('toolkit_meta', 'toolkit_security', 'toolkits_utils', 'folder_access', 'permissions', 'discovery_switch'):
         _load(f'{PKG}.utils.{name}', f'utils/{name}.py')
     env.create_api = _load(f'{PKG}.api.v2.tools', 'api/v2/tools.py').PromptLibAPI()
     env.update_api = _load(f'{PKG}.api.v2.tool', 'api/v2/tool.py').PromptLibAPI()

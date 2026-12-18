@@ -21,6 +21,8 @@ from tools import db, rpc_tools, this
 from .admission import _identity_modes
 from .authors import get_authors_data
 from .discovery_checks import keep_discoverable_entries
+from .discovery_switch import is_discovery_off
+from .discovery_switch_store import off_version_ids
 from .capability_discovery_switch import (
     SETTINGS_TYPE, is_capability_discovery_enabled, is_ranked_by_embeddings, one_switch_read_per_turn,
 )
@@ -486,7 +488,8 @@ def fully_accessible(applications: dict, project_id: int, user_id) -> dict:
 
 
 def read_default_applications(session, project_id: int, restricted_folder_ids, attached: set) -> dict:
-    """``{default version id: application}`` of the project's agents and pipelines that are not attached."""
+    """``{default version id: application}`` of the project's agents and pipelines that are not attached and whose
+    default version is not held back."""
     applications = {}
     for application in applications_query(session, restricted_folder_ids).order_by(Application.id).all():
         if is_attached(attached, ParticipantTypes.application, project_id, application.id) or is_internal_resource(application.meta):
@@ -494,7 +497,8 @@ def read_default_applications(session, project_id: int, restricted_folder_ids, a
         found = default_application(application)
         if found is not None:
             applications[found['version_id']] = found
-    return applications
+    held_back = off_version_ids(session, list(applications))
+    return {version_id: application for version_id, application in applications.items() if version_id not in held_back}
 
 
 def container_version_ids(session, version_ids) -> set:
@@ -707,7 +711,8 @@ def read_toolkit_entries(  # pylint: disable=R0913
     toolkits = [
         toolkit for toolkit in read_toolkit_rows(session, restricted_folder_ids)
         if not is_attached(attached, ParticipantTypes.toolkit, project_id, toolkit.id)
-        and not is_internal_resource(toolkit.meta) and not is_internal_mcp_toolkit(toolkit.type, toolkit.url, toolkit.meta)
+        and not is_internal_resource(toolkit.meta) and not is_discovery_off(toolkit.meta)
+        and not is_internal_mcp_toolkit(toolkit.type, toolkit.url, toolkit.meta)
     ]
     if governed and toolkits:
         refused = {

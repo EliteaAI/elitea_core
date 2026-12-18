@@ -136,6 +136,8 @@ def build_discoverability_page(project_id: int, user_id, kind=None, check=None, 
         rows.append({
             'entity_type': entity['entity_type'], 'entity_id': entity['entity_id'], 'kind': entity['kind'],
             'name': entity['name'], 'check': state, 'checked_at': row.checked_at.isoformat() if judged else None,
+            'discovery_off': entity.get('discovery_off'), 'frozen': entity.get('frozen'),
+            'version_id': entity.get('version_id'),
         })
     counts = {state: sum(row['check'] == state for row in rows) for state in STATE_ORDER}
     meta['stalled'] = counts[CheckState.PENDING] > 0 and is_stalled(project_id)

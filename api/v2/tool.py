@@ -13,6 +13,7 @@ from ...models.elitea_tools import EliteATool, EntityToolMapping
 from ...models.pd.tool import ToolDetails, ToolAPIUpdateModel, ToolUpdateRelationModel
 
 from ...utils.constants import PROMPT_LIB_MODE
+from ...utils.discovery_switch import with_stored_discovery_switch
 from ...models.enums.all import ToolEntityTypes
 from ...models.enums.all import AgentTypes
 
@@ -219,6 +220,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
             current = session.query(EliteATool.meta).filter(EliteATool.id == tool_id).with_for_update().first()
             # index schedules are written by the schedule endpoints only (#7305): the stored ones stay as they are
             update_data.meta = keep_stored_index_schedules(update_data.meta, current.meta if current else None)
+            update_data.meta = with_stored_discovery_switch(update_data.meta, current.meta if current else None)
             share_error = shared_toolkit_error(
                 project_id, payload['user_id'], update_data.type, update_data.settings, update_data.meta,
                 was_shared=bool(current and (current.meta or {}).get('shared')),

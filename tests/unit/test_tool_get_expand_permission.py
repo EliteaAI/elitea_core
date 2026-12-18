@@ -154,6 +154,7 @@ def harness(isolated_sys_modules):
     )
     _load(f"{PACKAGE}.utils.folder_access", "utils/folder_access.py")
     _load(f"{PACKAGE}.utils.permissions", "utils/permissions.py")
+    _load(f"{PACKAGE}.utils.discovery_switch", "utils/discovery_switch.py")
     module = _load(f"{PACKAGE}.api.v2.tool", "api/v2/tool.py")
 
     harness.handler = module.PromptLibAPI()

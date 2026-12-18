@@ -74,8 +74,9 @@ def sub_agent(app_id, version_id):
 
 class FakeVersion:
     def __init__(self, version_id, name='base', agent_type='openai', tools=(), variables=(), toolkits=(),
-                 author_id=SENDER_ID, internal_tools=()):
+                 author_id=SENDER_ID, internal_tools=(), meta=None, status='draft'):
         self.id, self.name, self.agent_type, self.author_id = version_id, name, agent_type, author_id
+        self.meta, self.status = meta or {}, status
         self.tools, self.variables, self.toolkits = list(tools), list(variables), list(toolkits)
         self.internal_tools = list(internal_tools)
 
@@ -266,6 +267,12 @@ def cap(isolated_sys_modules, world, monkeypatch):
     _load('utils/credential_decision.py', f'{PACKAGE}.utils.credential_decision')
     _load('utils/credential_slots.py', f'{PACKAGE}.utils.credential_slots')
     _load('utils/project_settings_access.py', f'{PACKAGE}.utils.project_settings_access')
+    switch = _load('utils/discovery_switch.py', f'{PACKAGE}.utils.discovery_switch')
+    _stub(f'{PACKAGE}.utils.discovery_switch_store', off_version_ids=lambda session, ids: {
+        vid for vid in ids if switch.is_discovery_off(world.versions()[vid].meta)},
+        listed_version_switches=lambda session, ids: {vid: {
+            'discovery_off': switch.is_discovery_off(world.versions()[vid].meta),
+            'frozen': world.versions()[vid].status == 'published'} for vid in ids})
     publish_utils = _load('utils/publish_utils.py', f'{PACKAGE}.utils.publish_utils')
     publish_utils.selectinload = lambda *a, **k: None
     _load('utils/capability_discovery_switch.py', f'{PACKAGE}.utils.capability_discovery_switch')

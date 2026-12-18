@@ -21,6 +21,8 @@ from ...utils.conversation_starters_utils import (
     limit_error_response,
 )
 from ...utils.constants import PROMPT_LIB_MODE
+from ...utils.discovery_switch import with_inherited_discovery_switch
+from ...utils.discovery_switch_store import read_version_switch
 from ...utils.folder_access import require_folder_access, APPLICATION_ENTITY_TYPES
 
 
@@ -171,6 +173,8 @@ class ProjectAPI(api_tools.APIModeHandler):
                 )
             except ConversationStartersLimitError as e:
                 return limit_error_response(e), 400
+            version_data.meta = with_inherited_discovery_switch(
+                version_data.meta, read_version_switch(session, application_id, copy_id))
             version = create_version(
                 version_data, application, session,
                 copy_skills_from_version_id=copy_id,

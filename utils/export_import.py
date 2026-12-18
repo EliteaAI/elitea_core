@@ -25,6 +25,7 @@ from .skill_files import (
     read_version_contents,
 )
 from .toolkit_meta import drop_index_schedules
+from .discovery_switch import DISCOVERY_OFF_KEY, is_discovery_off
 from .trigger_write_rule import strip_trigger_secrets
 from .utils import get_public_project_id
 
@@ -1203,6 +1204,8 @@ def _application_to_md(app: dict, toolkits: list, applications: list = None, ver
         frontmatter['internal_tools'] = meta['internal_tools']
     if meta.get('ignore_project_context') is not None:
         frontmatter['ignore_project_context'] = meta['ignore_project_context']
+    if is_discovery_off(meta):
+        frontmatter[DISCOVERY_OFF_KEY] = True
 
     # Add welcome message and conversation starters to markdown export
     welcome_message = version.get('welcome_message', '')

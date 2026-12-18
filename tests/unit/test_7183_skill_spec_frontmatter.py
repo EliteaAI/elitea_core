@@ -573,6 +573,7 @@ def agent_markdown(monkeypatch, md):
     ):
         monkeypatch.setitem(sys.modules, name, AnyModule(name))
     _load(monkeypatch, 'utils/trigger_write_rule.py', f'{PKG}.utils.trigger_write_rule')
+    _load(monkeypatch, 'utils/discovery_switch.py', f'{PKG}.utils.discovery_switch')
     return _load(monkeypatch, 'utils/export_import.py', f'{PKG}.utils.export_import')
 
 
@@ -657,6 +658,7 @@ def agent_publish(monkeypatch, md):
     ):
         monkeypatch.setitem(sys.modules, name, AnyModule(name))
     sys.modules[f'{PKG}.utils.skill_utils'].attach_skill_to_public_copy = lambda **kwargs: None
+    _load(monkeypatch, 'utils/discovery_switch.py', f'{PKG}.utils.discovery_switch')
     return _load(monkeypatch, 'utils/publish_utils.py', f'{PKG}.utils.publish_utils')
 
 

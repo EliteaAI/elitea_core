@@ -39,6 +39,7 @@ from .constants import DEFAULT_FALLBACK_CATEGORY
 from .trigger_write_rule import sanitize_trigger_for_write
 from .folder_access import folder_exclusion_clause
 from .conversation_starters_utils import enforce_conversation_starters_limit
+from .discovery_switch import with_stored_discovery_switch
 
 
 class _AuthorSortRow(NamedTuple):
@@ -300,6 +301,8 @@ def applications_update_version(version_data, session, *, commit: bool = True) -
                     log.warning('applications_update_version: webhook trigger of version %s not stored', version.id)
             elif existing_trigger:
                 value = {**value, 'trigger': existing_trigger}
+        if key == 'meta':
+            value = with_stored_discovery_switch(value, version.meta)
         setattr(version, key, value)
 
     if notes_provided:
