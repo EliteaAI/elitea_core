@@ -31,6 +31,12 @@ _markdown_spec = importlib.util.spec_from_file_location('agent_markdown_tests_fo
 markdown_tests = importlib.util.module_from_spec(_markdown_spec)
 _markdown_spec.loader.exec_module(markdown_tests)
 
+CHECK_TESTS = pathlib.Path(__file__).parent / 'test_6746_description_check.py'
+_check_spec = importlib.util.spec_from_file_location('description_check_tests_for_8019', CHECK_TESTS)
+check_tests = importlib.util.module_from_spec(_check_spec)
+_check_spec.loader.exec_module(check_tests)
+
+fill, views, entity = check_tests.fill, check_tests.views, check_tests.entity
 world, cap, fetch, env = step_one.world, step_one.cap, fetch_tests.fetch, save_tests.env
 md, agent_markdown = markdown_tests.md, markdown_tests.agent_markdown
 PACKAGE, PLUGIN_ROOT = step_one.PACKAGE, step_one.PLUGIN_ROOT
@@ -229,10 +235,48 @@ class TestSwitchWrites:
         with pytest.raises(store.SwitchTargetMissing):
             store.toolkit_switch_state(session_over(rows), 8)
 
+    def test_a_list_is_shown_the_switch_of_each_version_and_whether_it_is_frozen(self, store, monkeypatch):
+        found = [(10, None, 'draft'), (11, True, 'published'), (12, 'yes', 'embedded'), (13, False, 'draft')]
+        monkeypatch.setattr(store, 'select', lambda *columns: types.SimpleNamespace(where=lambda *clauses: None))
+        session = types.SimpleNamespace(execute=lambda query: types.SimpleNamespace(all=lambda: found))
+
+        assert store.listed_version_switches(session, [10, 11, 12, 13]) == {
+            10: {'discovery_off': False, 'frozen': False}, 11: {'discovery_off': True, 'frozen': True},
+            12: {'discovery_off': True, 'frozen': True}, 13: {'discovery_off': False, 'frozen': False}}
+        assert store.listed_version_switches(None, []) == {}
+
     @pytest.mark.parametrize('body', [{'off': 'true'}, {'off': 1}, {}, {'off': True, 'forced': True}])
     def test_a_switch_request_takes_a_boolean_and_nothing_else(self, store, body):
         with pytest.raises(Exception):  # noqa: B017
             store.DiscoverySwitch.model_validate(body)
+
+
+class TestDiscoverabilityRows:
+    def test_an_agent_whose_default_version_is_published_is_listed_as_frozen(self, fill, world):
+        world.applications = [agent(1, 10, status='published', meta=OFF), agent(2, 20)]
+
+        listed = fill.list_checkable_applications(step_one.FakeSession(world), step_one.CHAT_PROJECT_ID, [])
+
+        assert [(row['entity_id'], row['version_id'], row['discovery_off'], row['frozen']) for row in listed] == [
+            (1, 10, True, True), (2, 20, False, False)]
+
+    def test_a_toolkit_is_never_listed_as_frozen(self, fill, world):
+        world.toolkits = [toolkit_row(1, 'Jira', meta=OFF), toolkit_row(2, 'GitHub')]
+
+        listed = fill.list_checkable_toolkits(step_one.FakeSession(world), step_one.CHAT_PROJECT_ID, [])
+
+        assert [(row['entity_id'], row['discovery_off'], row['frozen']) for row in listed] == [
+            (1, True, False), (2, False, False)]
+
+    def test_the_page_tells_which_rows_are_frozen(self, views, world):
+        world.entities = [{**entity(10), 'version_id': 100, 'discovery_off': True, 'frozen': True},
+                          {**entity(11), 'version_id': 110, 'discovery_off': False, 'frozen': False}]
+        world.checks = {'filled': True, 'rows': {}}
+
+        page = views.build_discoverability_page(step_one.CHAT_PROJECT_ID, 5)
+
+        assert {row['entity_id']: (row['discovery_off'], row['frozen']) for row in page['rows']} == {
+            10: (True, True), 11: (False, False)}
 
 
 def saved_toolkit_meta(env, stored_meta, sent_meta):

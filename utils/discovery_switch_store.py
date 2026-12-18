@@ -37,6 +37,17 @@ def off_version_ids(session, version_ids) -> set:
     ).all() if is_switch_off(value)}
 
 
+def listed_version_switches(session, version_ids) -> dict:
+    """What a list shows for each of these versions: its switch, and whether the version is published and so frozen."""
+    if not version_ids:
+        return {}
+    return {version_id: {DISCOVERY_OFF_KEY: is_switch_off(value), 'frozen': status in FROZEN_STATUSES}
+            for version_id, value, status in session.execute(
+                select(ApplicationVersion.id, ApplicationVersion.meta[DISCOVERY_OFF_KEY], ApplicationVersion.status)
+                .where(ApplicationVersion.id.in_(version_ids))
+            ).all()}
+
+
 def read_version_switch(session, application_id: int, version_id):
     """Whether a version of this application is held back; None when the id names no such version."""
     try:
