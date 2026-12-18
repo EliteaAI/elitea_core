@@ -19,7 +19,8 @@ pytestmark = pytest.mark.unit
 SOURCE_PATH = pathlib.Path(__file__).resolve().parents[2] / "utils" / "application_utils.py"
 SOURCE = SOURCE_PATH.read_text()
 TREE = ast.parse(SOURCE)
-NAMES = ("_find_configurations_in_settings", "_inject_oauth_tokens", "_governed_connection_error",
+NAMES = ("_find_configurations_in_settings", "_inject_oauth_tokens", "_inject_saved_login_token",
+         "_governed_connection_error",
          "_check_configurations_connection_from_expanded_settings", "_connection_error_of", "_resolved",
          "_toolkit_connection_entry", "governed_refusal_of", "_DeferredProbe", "_ProbeBatch")
 ASSIGNED = ("NOT_CHECKED", "_PROBE_BATCH", "PROBE_BATCH_SIZE")

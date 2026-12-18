@@ -951,9 +951,11 @@ class RPC:
             user_id = resolve_request_user_id()
 
         try:
-            # (#7228 follow-up) under enforce the participants are prefetched, so admission decides each with the chat
+            # The participants are prefetched whatever the governance mode: under enforce admission decides each with the
+            # chat (#7228 follow-up), and in every mode the stored logins of the credentials nested in them (a pipeline
+            # participant's own Dataverse toolkit) can only get their access tokens from the prefetched toolkits
             payload: dict = generate_predict_payload(parsed, user_id=user_id, sid=sid, is_system_user=is_system_user, skip_expansion=skip_expansion, return_chat_history=return_chat_history, chat_skills=chat_skills, invoked_skills=invoked_skills, project_skills=project_skills,
-                                                     prefetch_participants=is_governed(self))
+                                                     prefetch_participants=True)
             if routing_projection is not None:
                 payload['routing_projection'] = routing_projection
             if output_schema:

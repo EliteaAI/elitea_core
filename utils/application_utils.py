@@ -1124,6 +1124,30 @@ def _governed_connection_error(config: dict, project_id, user_id) -> dict | None
     return _connection_error_of(config, answer if isinstance(answer, dict) else {})
 
 
+def _inject_saved_login_token(config_data: dict, config_type: str, project_id: int, user_id: int) -> dict:
+    """
+    A credential with a saved login reaches the check without its refresh token (expansion keeps it in Main and only
+    flags ``saved_login``), so no browser token means the check would always ask for a new sign-in. Main redeems the
+    saved login for an access token, as the credential check API does (#7917/#7918). The credential is left as it
+    was when the browser sent a token, there is no saved login, or the login cannot be redeemed.
+    """
+    if not config_data.get('saved_login') or config_data.get('access_token'):
+        return config_data
+    configuration_uuid = config_data.get('configuration_uuid')
+    if not configuration_uuid:
+        return config_data
+    try:
+        # The current project, not the credential's own: the lookup only reaches what expansion could reach
+        token = this.module.stored_login_access_token_for_check(
+            project_id, user_id, str(configuration_uuid), config_type)
+    except Exception as ex:  # pylint: disable=W0703
+        log.warning(f"Saved login of {config_type} credential not redeemed for the check: {type(ex).__name__}")
+        return config_data
+    if not token:
+        return config_data
+    return {**config_data, 'access_token': token}
+
+
 def _check_configurations_connection_from_expanded_settings(
     expanded_settings: dict,
     mcp_tokens: dict = None,
@@ -1196,6 +1220,7 @@ def _check_configurations_connection_from_expanded_settings(
 
         # Inject OAuth tokens for configurations that need them
         config_data = _inject_oauth_tokens(config_data, mcp_tokens)
+        config_data = _inject_saved_login_token(config_data, config_type, project_id, user_id)
         try:
             # Call check_connection via RPC to indexer
             result = context.rpc_manager.timeout(30).applications_configuration_check_connection(
