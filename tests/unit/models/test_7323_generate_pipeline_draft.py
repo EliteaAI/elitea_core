@@ -240,3 +240,60 @@ class TestSuggestedResources:
     def test_suggested_mcp_null_list_becomes_empty(self, pd_module):
         r = _valid_response(pd_module, {"suggested_mcp": None})
         assert r.suggested_mcp == []
+
+
+# ---------------------------------------------------------------------------
+# Welcome message and conversation starters (EL-7985)
+# ---------------------------------------------------------------------------
+
+def _validate_with_context(pd_module, extra, context=None):
+    from utils.pipeline_validator import PipelineValidationResult
+    base = {
+        "name": "My Pipeline",
+        "description": "Does things",
+        "pipeline_yaml": "nodes:\n  - id: s1\n    type: llm\n    transition: END\n",
+        "validation_result": PipelineValidationResult(valid=True).model_dump(),
+        **extra,
+    }
+    return pd_module.GeneratePipelineDraftResponse.model_validate(base, context=context)
+
+
+class TestWelcomeMessageAndStarters:
+    def test_both_optional(self, pd_module):
+        r = _valid_response(pd_module)
+        assert r.welcome_message is None
+        assert r.conversation_starters is None
+
+    def test_welcome_message_accepted(self, pd_module):
+        r = _valid_response(pd_module, {"welcome_message": "Hi! Paste a PR link."})
+        assert r.welcome_message == "Hi! Paste a PR link."
+
+    def test_welcome_message_too_long_rejected(self, pd_module):
+        from pydantic import ValidationError
+        with pytest.raises(ValidationError):
+            _valid_response(pd_module, {"welcome_message": "x" * 769})
+
+    def test_starters_trimmed_and_blanks_dropped(self, pd_module):
+        r = _valid_response(pd_module, {"conversation_starters": ["  Review PR 1  ", "", "   ", "Review PR 2"]})
+        assert r.conversation_starters == ["Review PR 1", "Review PR 2"]
+
+    def test_starters_limited_to_default_without_context(self, pd_module):
+        r = _valid_response(pd_module, {"conversation_starters": [f"s{i}" for i in range(7)]})
+        assert r.conversation_starters == ["s0", "s1", "s2", "s3"]
+
+    def test_starters_limited_by_context(self, pd_module):
+        r = _validate_with_context(
+            pd_module,
+            {"conversation_starters": [f"s{i}" for i in range(7)]},
+            context={"max_conversation_starters": 6},
+        )
+        assert len(r.conversation_starters) == 6
+
+    def test_starter_longer_than_limit_is_cut(self, pd_module):
+        r = _valid_response(pd_module, {"conversation_starters": ["x" * 800]})
+        assert len(r.conversation_starters[0]) == 768
+
+    def test_fields_present_in_dump_when_set_and_absent_when_none(self, pd_module):
+        dumped = _valid_response(pd_module, {"welcome_message": "Hi"}).model_dump(exclude_none=True)
+        assert dumped["welcome_message"] == "Hi"
+        assert "conversation_starters" not in dumped
