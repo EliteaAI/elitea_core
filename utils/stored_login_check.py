@@ -2,7 +2,7 @@
 
 from typing import Callable, Optional
 
-CHECKED_TYPES = frozenset({"sharepoint", "outlook", "teams", "ms_graph", "dataverse", "jira"})
+CHECKED_TYPES = frozenset({"sharepoint", "outlook", "teams", "ms_graph", "dataverse", "jira", "confluence"})
 
 
 def access_token_for_check(module, project_id: int, user_id, configuration_uuid: str, credential_type: str,

@@ -88,3 +88,15 @@ def test_7920_a_jira_check_redeems_the_atlassian_login_in_main(check):
     token = check.access_token_for_check(_module(redis), 3, 7, "uuid-j", "jira",
                                          load_fn=store.load, refresh_fn=refresh, save_fn=store.save)
     assert token == "at-1" and refresh.calls[0]["refresh_token_value"] == "rt-j"
+
+
+def test_7921_a_confluence_check_redeems_the_atlassian_login_in_main(check):
+    # Confluence joined the checked types with #7921, same path as Jira
+    from .test_7915_generic_stored_login import Refresh, jira_tool
+    tool = jira_tool()
+    tool["type"], tool["settings"] = "confluence", {"confluence_configuration": {
+        **tool["settings"]["jira_configuration"], "type": "confluence"}}
+    store, refresh, redis = Store(tool, "confluence"), Refresh(), Redis()
+    token = check.access_token_for_check(_module(redis), 3, 7, "uuid-j", "confluence",
+                                         load_fn=store.load, refresh_fn=refresh, save_fn=store.save)
+    assert token == "at-1" and refresh.calls[0]["refresh_token_value"] == "rt-j"
