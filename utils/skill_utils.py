@@ -158,6 +158,19 @@ class SkillPublishedError(SkillError):
         self.skill_id = skill_id
 
 
+class SkillUsedByPublishedAgentsError(SkillError):
+    """Raised when deleting a skill that published or embedded agent versions still use."""
+    http_status = 409
+
+    def __init__(self, skill_id: int, agent_versions: List[str]):
+        super().__init__(
+            f"Cannot delete a skill used by published agent versions: {', '.join(agent_versions)}. "
+            "Unpublish them first."
+        )
+        self.skill_id = skill_id
+        self.agent_versions = agent_versions
+
+
 class SkillLimitExceededError(SkillError):
     http_status = 400
 
@@ -1139,6 +1152,8 @@ def delete_skill(
         if published_version:
             raise SkillPublishedError(skill_id)
 
+        validate_skill_not_used_by_published_agents(s, skill_id)
+
         skill_name = skill.name
         released_hashes = list_version_file_hashes(s, [version.id for version in skill.versions])
 
@@ -1154,6 +1169,41 @@ def delete_skill(
         {'id': skill_id, 'name': skill_name, 'project_id': project_id, 'owner_id': project_id}
     )
     return None
+
+
+def validate_skill_not_used_by_published_agents(session, skill_id: int) -> None:
+    """Refuse a skill delete that would change a published or embedded agent version."""
+    locked_agent_versions = (
+        session.query(Application.name, ApplicationVersion.name)
+        .join(ApplicationVersion, ApplicationVersion.application_id == Application.id)
+        .join(EntitySkillMapping, EntitySkillMapping.entity_version_id == ApplicationVersion.id)
+        .filter(
+            EntitySkillMapping.skill_id == skill_id,
+            EntitySkillMapping.entity_type == SkillEntityTypes.agent,
+            ApplicationVersion.status.in_((PublishStatus.published, PublishStatus.embedded)),
+        )
+        .order_by(Application.name, ApplicationVersion.name)
+        .all()
+    )
+    if locked_agent_versions:
+        raise SkillUsedByPublishedAgentsError(
+            skill_id,
+            [f'{agent_name} ({version_name})' for agent_name, version_name in locked_agent_versions],
+        )
+
+
+def published_agent_skill_ids(session) -> set:
+    """Ids of the skills that published or embedded agent versions use, whose delete is refused."""
+    return {
+        row[0] for row in session.query(EntitySkillMapping.skill_id)
+        .join(ApplicationVersion, ApplicationVersion.id == EntitySkillMapping.entity_version_id)
+        .filter(
+            EntitySkillMapping.entity_type == SkillEntityTypes.agent,
+            ApplicationVersion.status.in_((PublishStatus.published, PublishStatus.embedded)),
+        )
+        .distinct()
+        .all()
+    }
 
 
 def create_skill_version(
