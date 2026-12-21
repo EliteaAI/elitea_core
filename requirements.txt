@@ -1,5 +1,5 @@
 croniter==7.0.0
-psycopg[binary]==3.3.9
+psycopg[binary]==3.3.10
 pgvector==0.5.1
 mcp[cli]>=1.28.1,<2.0.0
 anyio>=4.5,<4.15
