@@ -1124,6 +1124,22 @@ def _governed_connection_error(config: dict, project_id, user_id) -> dict | None
     return _connection_error_of(config, answer if isinstance(answer, dict) else {})
 
 
+def _with_saved_login_token(config_data: dict, config_type: str, project_id, user_id) -> dict:
+    """Expanded settings carry only `saved_login: True`; the check needs the access token Main redeems (#7923)."""
+    if not config_data.get('saved_login') or config_data.get('access_token'):
+        return config_data
+    from .stored_login_check import CHECKED_TYPES, access_token_for_check  # pylint: disable=C0415
+    if config_type not in CHECKED_TYPES:
+        return config_data
+    try:
+        token = access_token_for_check(this.module, config_data.get('configuration_project_id') or project_id,
+                                       user_id, config_data.get('configuration_uuid'), config_type)
+    except Exception as ex:  # pylint: disable=W0703
+        log.warning(f"Saved login token not resolved for {config_type}: {type(ex).__name__}")
+        return config_data
+    return {**config_data, 'access_token': token} if token else config_data
+
+
 def _check_configurations_connection_from_expanded_settings(
     expanded_settings: dict,
     mcp_tokens: dict = None,
@@ -1195,7 +1211,8 @@ def _check_configurations_connection_from_expanded_settings(
             continue
 
         # Inject OAuth tokens for configurations that need them
-        config_data = _inject_oauth_tokens(config_data, mcp_tokens)
+        config_data = _with_saved_login_token(_inject_oauth_tokens(config_data, mcp_tokens), config_type,
+                                              project_id, user_id)
         try:
             # Call check_connection via RPC to indexer
             result = context.rpc_manager.timeout(30).applications_configuration_check_connection(

@@ -220,7 +220,8 @@ def test_a_failed_registry_read_still_knows_the_types(sign_in):
     def boom():
         raise TimeoutError('rpc')
     assert exchange.is_server_saved('outlook', login_types=boom) is True
-    assert exchange.is_server_saved('github', login_types=boom) is False
+    assert exchange.is_server_saved('github', login_types=boom) is True  # #7923
+    assert exchange.is_server_saved('gitlab', login_types=boom) is False
 
 
 def test_a_browser_only_exchange_still_returns_its_token(sign_in):
@@ -308,3 +309,47 @@ def test_cloud_sign_in_without_id_token_saves_the_looked_up_account(sign_in, mon
     assert result == ({'account': 'jane@acme', 'saved': True}, 200) and _no_tokens(result)
     assert sign_in.rpc.saved[0]['login_meta'] == {'account': 'jane@acme', 'cloud_id': 'cloud-1'}
     assert looked[0][0] == 'atlassian_cloud_me'
+
+
+# --- #7923: GitHub account comes from /user on the app's own API host ------------------------------------------------
+
+def test_github_account_is_the_login_read_at_the_app_api_host(sign_in):
+    calls = []
+    get = lambda url, **kw: (calls.append(url), _Reply({'login': 'octocat', 'name': 'Mona'}))[1]
+    assert _exchange().lookup_account('github_user', 'ghu', 'github', {}, {'provider': 'github'}, get) == 'octocat'
+    ghes = {'provider': 'github_enterprise', 'instance_url': 'https://ghe.corp.test/'}
+    assert _exchange().lookup_account('github_user', 'ghu', 'github', {}, ghes, get) == 'octocat'
+    assert calls == ['https://api.github.com/user', 'https://ghe.corp.test/api/v3/user']
+    # An Enterprise app without an instance never guesses a host
+    assert _exchange().lookup_account('github_user', 'ghu', 'github', {}, {'provider': 'github_enterprise'}, get) is None
+
+
+# --- #7923 D12: a GitHub OAuth App token has no refresh token; it is kept, never sent back ---------------------------
+
+def _github_target(refresh_optional=True):
+    return {'id': 7, 'uuid': 'u-gh', 'type': 'github', 'project_id': 5, 'data': {'base_url': 'https://api.github.com'},
+            'app': {'provider': 'github', 'client_id': 'c', 'client_secret': 's', 'refresh_optional': refresh_optional,
+                    'token_endpoint': 'https://github.com/login/oauth/access_token', 'account_lookup': None}}
+
+
+def test_github_oauth_app_token_without_refresh_is_saved_as_an_access_kind(sign_in):
+    sign_in.rpc = Rpc(_github_target())
+    result = _exchange().save_signed_in_login(5, sign_in.rpc.target, {'access_token': 'gho_x', 'login': 'octo'}, None)
+    assert result == {'account': None, 'saved': True}
+    saved = sign_in.rpc.saved[0]
+    assert saved['fields'] == {'refresh_token': 'gho_x'} and saved['login_meta']['token_kind'] == 'access'
+
+
+def test_a_refreshing_login_is_saved_as_before(sign_in):
+    sign_in.rpc = Rpc(_github_target())
+    _exchange().save_signed_in_login(5, sign_in.rpc.target, {'access_token': 'ghu', 'refresh_token': 'ghr', 'login': 'o'},
+                                     None)
+    saved = sign_in.rpc.saved[0]
+    assert saved['fields'] == {'refresh_token': 'ghr'} and saved['login_meta'].get('token_kind') is None
+
+
+def test_no_refresh_token_is_still_refused_where_the_provider_needs_one(sign_in):
+    sign_in.rpc = Rpc(_github_target(refresh_optional=False))
+    with pytest.raises(_exchange().SavedLoginRefused):
+        _exchange().save_signed_in_login(5, sign_in.rpc.target, {'access_token': 'ghu', 'login': 'o'}, None)
+    assert sign_in.rpc.saved == []

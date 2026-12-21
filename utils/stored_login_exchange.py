@@ -13,6 +13,7 @@ from .mcp_saved_login import (
 ATLASSIAN_RESOURCES_URL = "https://api.atlassian.com/oauth/token/accessible-resources"
 NO_REFRESH_TOKEN_TEXT = ("The sign-in returned no refresh token, so runs without you cannot use it. "
                          "Check that the app grants offline access.")
+ACCESS_TOKEN_KIND = "access"
 SITE_BASE_KEYS = ("base_url", "url")
 
 
@@ -49,18 +50,23 @@ _ATLASSIAN_MYSELF = {
                            "confluence": "/ex/confluence/{cloud_id}/wiki/rest/api/user/current"},
     "atlassian_dc_myself": {"jira": "/rest/api/2/myself", "confluence": "/rest/api/user/current"},
 }
-_ACCOUNT_KEYS = ("emailAddress", "email", "displayName", "publicName", "name", "username")
+# GitHub's /user answers with login; github.com uses its API host, Enterprise Server <instance>/api/v3 (#7923)
+_GITHUB_USER_BASE = {"github": "https://api.github.com", "github_app": "https://api.github.com"}
+_ACCOUNT_KEYS = ("login", "emailAddress", "email", "displayName", "publicName", "name", "username")
 
 
 def lookup_account(name: Optional[str], access_token: str, credential_type: str, facts: dict,
                    app: Optional[dict], get: Callable = None) -> Optional[str]:
     """Display name of the signed-in account; display only, so any failure just leaves it empty."""
-    paths = _ATLASSIAN_MYSELF.get(name or "")
-    path = (paths or {}).get(credential_type)
+    if name == "github_user":
+        instance = str((app or {}).get("instance_url") or "").rstrip("/")
+        path, base = "/user", _GITHUB_USER_BASE.get((app or {}).get("provider")) or (instance and f"{instance}/api/v3")
+    else:
+        path = (_ATLASSIAN_MYSELF.get(name or "") or {}).get(credential_type)
+        # The token's own host: Cloud's fixed API host, or the DC app's pinned instance (never the credential URL)
+        base = ATLASSIAN_API if name == "atlassian_cloud_me" else str((app or {}).get("instance_url") or "").rstrip("/")
     if not path or not access_token:
         return None
-    # The token's own host: Cloud's fixed API host, or the DC app's pinned instance (never the credential URL)
-    base = ATLASSIAN_API if name == "atlassian_cloud_me" else str((app or {}).get("instance_url") or "").rstrip("/")
     if not base or ("{cloud_id}" in path and not facts.get("cloud_id")):
         return None
     if get is None:
@@ -137,7 +143,10 @@ def sign_in_client(target: dict, browser_endpoint: Optional[str]) -> dict:
 def save_signed_in_login(project_id: int, target: dict, token_data: dict, post_login: Optional[str],
                          account_lookup: Optional[str] = None) -> dict:
     """Run the provider's post-login step, save the login and drop cached tokens; return no token at all."""
-    refresh = token_data.get("refresh_token")
+    refresh, kind = token_data.get("refresh_token"), None
+    if not refresh and (target.get("app") or {}).get("refresh_optional") and token_data.get("access_token"):
+        # GitHub OAuth App token: never expires, no refresh token (D12); kept in the same hidden slot
+        refresh, kind = token_data["access_token"], ACCESS_TOKEN_KIND
     if not refresh:
         raise SavedLoginRefused("no_refresh_token", NO_REFRESH_TOKEN_TEXT, 422)
     facts = run_post_login(post_login, token_data.get("access_token") or "", target.get("data") or {})
@@ -145,7 +154,7 @@ def save_signed_in_login(project_id: int, target: dict, token_data: dict, post_l
         account_lookup, token_data.get("access_token") or "", target["type"], facts, target.get("app"))
     saved = _rpc().configurations_save_stored_login(
         project_id=target["project_id"], configuration_uuid=target["uuid"], expected_type=target["type"],
-        fields={"refresh_token": refresh}, login_meta={"account": account, **facts})
+        fields={"refresh_token": refresh}, login_meta={"account": account, **facts, **({"token_kind": kind} if kind else {})})
     if not saved:
         raise SavedLoginRefused("conflict", "The credential changed meanwhile; try the sign-in again", 409)
     forget_cached_tokens(target["uuid"])
@@ -155,7 +164,7 @@ def save_signed_in_login(project_id: int, target: dict, token_data: dict, post_l
 
 # Known types, used when the registry cannot be read; a failed read must not refuse every sign-in
 KNOWN_SERVER_SAVED_TYPES = frozenset({MCP_LOGIN_TYPE, "dataverse", "teams", "outlook", "sharepoint", "ms_graph",
-                                      "jira", "confluence"})
+                                      "jira", "confluence", "github"})
 
 
 def is_server_saved(credential_type: Optional[str], login_types: Callable = None) -> bool:
