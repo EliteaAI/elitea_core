@@ -32,7 +32,7 @@ from pylon.core.tools import log
 
 class PromptLibAPI(api_tools.APIModeHandler):
     @register_openapi(
-        mcp_tool=True,
+        mcp_tool=False,  # a model must not make the server open a connection to any URL (SSRF); needs a URL check first (#8049)
         name="MCP Sync Tools",
         description="Discover and sync available tools from a remote MCP server. Supports async mode via Socket.IO.",
         tags=["elitea_core/mcp"],

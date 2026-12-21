@@ -1,280 +1,370 @@
 {
- "generated": "2026-10-26 from the local stack: tools/list of every internal MCP tag (run token), names matched to /shared/openapi/?all=true paths with the registry's naming rule | 2026-11-27 (#7228 after #7383, live stack): post_elitea_core_folder also registered under its item path; post_elitea_core_validate_pipeline added",
- "tools_per_tag": {
-  "artifacts": [
-   "get_artifacts_artifact",
-   "get_artifacts_artifacts",
-   "post_artifacts_artifacts",
-   "delete_artifacts_artifacts",
-   "get_artifacts_buckets",
-   "post_artifacts_buckets",
-   "put_artifacts_buckets",
-   "patch_artifacts_buckets",
-   "get_artifacts_s3_credentials",
-   "post_artifacts_s3_credentials",
-   "put_artifacts_s3_credentials"
+  "generated": "2026-10-26 from the local stack: tools/list of every internal MCP tag (run token), names matched to /shared/openapi/?all=true paths with the registry's naming rule | 2026-11-27 (#7228 after #7383, live stack): post_elitea_core_folder also registered under its item path; post_elitea_core_validate_pipeline added",
+  "tools_per_tag": {
+    "artifacts": [
+      "get_artifacts_artifact",
+      "get_artifacts_artifacts",
+      "post_artifacts_artifacts",
+      "delete_artifacts_artifacts",
+      "get_artifacts_buckets",
+      "post_artifacts_buckets",
+      "put_artifacts_buckets",
+      "patch_artifacts_buckets",
+      "get_artifacts_s3_credentials",
+      "post_artifacts_s3_credentials",
+      "put_artifacts_s3_credentials"
+    ],
+    "auth": [
+      "get_auth_user"
+    ],
+    "configurations": [
+      "get_configurations_available",
+      "get_configurations_configuration",
+      "put_configurations_configuration",
+      "get_configurations_configurations",
+      "post_configurations_configurations",
+      "get_configurations_models",
+      "post_configurations_models",
+      "get_configurations_types"
+    ],
+    "elitea_core/analytics": [
+      "get_elitea_core_analytics",
+      "get_elitea_core_project_user_activity"
+    ],
+    "elitea_core/applications": [
+      "get_elitea_core_application",
+      "patch_elitea_core_application_relation",
+      "get_elitea_core_applications",
+      "post_elitea_core_applications",
+      "get_elitea_core_version",
+      "put_elitea_core_version",
+      "post_elitea_core_version_instruction_patch",
+      "post_elitea_core_versions",
+      "post_elitea_core_validate_pipeline",
+      "patch_elitea_core_default_version",
+      "patch_elitea_core_version_tags",
+      "post_elitea_core_predict",
+      "post_elitea_core_pipeline_run"
+    ],
+    "elitea_core/chat": [
+      "post_elitea_core_continue_predict",
+      "get_elitea_core_conversation",
+      "put_elitea_core_conversation",
+      "get_elitea_core_conversations",
+      "post_elitea_core_conversations",
+      "patch_elitea_core_entity_settings",
+      "get_elitea_core_folder",
+      "post_elitea_core_folder",
+      "put_elitea_core_folder",
+      "post_elitea_core_messages",
+      "get_elitea_core_participant",
+      "delete_elitea_core_participant",
+      "post_elitea_core_participants",
+      "patch_elitea_core_message",
+      "post_elitea_core_regenerate"
+    ],
+    "elitea_core/discovery": [
+      "get_elitea_core_search_options",
+      "get_elitea_core_tags"
+    ],
+    "elitea_core/project_context": [
+      "post_elitea_core_generate_project_context_draft",
+      "get_project_context_project-context",
+      "put_project_context_project-context",
+      "delete_project_context_project-context"
+    ],
+    "elitea_core/skills": [
+      "get_elitea_core_application_skills",
+      "post_elitea_core_generate_skill_draft",
+      "post_elitea_core_public_skill_predict",
+      "get_elitea_core_skill",
+      "put_elitea_core_skill",
+      "patch_elitea_core_skill",
+      "post_elitea_core_skill_predict",
+      "get_elitea_core_skills",
+      "post_elitea_core_skills",
+      "post_elitea_core_skill",
+      "patch_elitea_core_skill_default_version",
+      "patch_elitea_core_skill_file",
+      "post_elitea_core_attach_public_skill",
+      "patch_elitea_core_skill_version_tags"
+    ],
+    "elitea_core/toolkits": [
+      "put_elitea_core_tool",
+      "patch_elitea_core_tool",
+      "get_elitea_core_toolkit_available_tools",
+      "get_elitea_core_toolkits",
+      "get_elitea_core_tools",
+      "post_elitea_core_tools"
+    ],
+    "notifications": [
+      "get_notifications_notification",
+      "put_notifications_notification",
+      "get_notifications_notifications"
+    ],
+    "projects": [
+      "get_projects_project"
+    ],
+    "secrets": [
+      "put_secrets_secret",
+      "get_secrets_secrets",
+      "post_secrets_secrets"
+    ],
+    "social": [
+      "put_social_folder",
+      "get_social_folder_items",
+      "get_social_folders",
+      "post_social_folders",
+      "put_social_move_to_folder"
+    ],
+    "usage/analytics": [
+      "get_usage_analytics",
+      "get_usage_analytics_activity",
+      "get_usage_analytics_agent_detail",
+      "get_usage_analytics_agents",
+      "get_usage_analytics_costs",
+      "get_usage_analytics_tool_detail",
+      "get_usage_analytics_tools",
+      "get_usage_analytics_user_detail",
+      "get_usage_analytics_users"
+    ],
+    "elitea_core/builder": [
+      "post_elitea_core_builder_find",
+      "post_elitea_core_builder_read",
+      "post_elitea_core_builder_propose",
+      "post_elitea_core_builder_apply",
+      "post_elitea_core_builder_ref"
+    ]
+  },
+  "write_tools": {
+    "delete_artifacts_artifacts": [
+      "DELETE artifacts/artifacts/{mode}/{project_id}/{bucket}"
+    ],
+    "delete_elitea_core_participant": [
+      "DELETE elitea_core/participant/{mode}/{project_id}/{conversation_id}/{participant_id}"
+    ],
+    "delete_project_context_project-context": [
+      "DELETE elitea_core/project_context/{mode}/{project_id}/project-context"
+    ],
+    "patch_artifacts_buckets": [
+      "PATCH artifacts/buckets/{mode}/{project_id}"
+    ],
+    "patch_elitea_core_application_relation": [
+      "PATCH elitea_core/application_relation/{mode}/{project_id}/{application_id}/{version_id}"
+    ],
+    "patch_elitea_core_entity_settings": [
+      "PATCH elitea_core/entity_settings/{mode}/{project_id}/{conversation_id}/{participant_id}"
+    ],
+    "patch_elitea_core_skill": [
+      "PATCH elitea_core/skill/{mode}/{project_id}/{skill_id}"
+    ],
+    "patch_elitea_core_tool": [
+      "PATCH elitea_core/tool/{mode}/{project_id}/{tool_id}"
+    ],
+    "post_artifacts_artifacts": [
+      "POST artifacts/artifacts/{mode}/{project_id}/{bucket}"
+    ],
+    "post_artifacts_buckets": [
+      "POST artifacts/buckets/{mode}/{project_id}"
+    ],
+    "post_artifacts_s3_credentials": [
+      "POST artifacts/s3_credentials/{mode}/{project_id}"
+    ],
+    "post_configurations_configurations": [
+      "POST configurations/configurations/{project_id}"
+    ],
+    "post_configurations_models": [
+      "POST configurations/models/{project_id}"
+    ],
+    "post_elitea_core_applications": [
+      "POST elitea_core/applications/{mode}/{project_id}"
+    ],
+    "post_elitea_core_continue_predict": [
+      "POST elitea_core/continue_predict/{mode}/{project_id}/{conversation_uuid}"
+    ],
+    "post_elitea_core_conversations": [
+      "POST elitea_core/conversations/{mode}/{project_id}"
+    ],
+    "post_elitea_core_folder": [
+      "POST elitea_core/folder/{mode}/{project_id}",
+      "POST elitea_core/folder/{mode}/{project_id}/{folder_id}"
+    ],
+    "post_elitea_core_generate_project_context_draft": [
+      "POST elitea_core/generate_project_context_draft/{mode}/{project_id}"
+    ],
+    "post_elitea_core_generate_skill_draft": [
+      "POST elitea_core/generate_skill_draft/{mode}/{project_id}"
+    ],
+    "post_elitea_core_messages": [
+      "POST elitea_core/messages/{mode}/{project_id}/{conversation_uuid}"
+    ],
+    "post_elitea_core_participants": [
+      "POST elitea_core/participants/{mode}/{project_id}/{conversation_id}"
+    ],
+    "post_elitea_core_public_skill_predict": [
+      "POST elitea_core/public_skill_predict/{mode}/{project_id}/{public_skill_id}"
+    ],
+    "post_elitea_core_skill_predict": [
+      "POST elitea_core/skill_predict/{mode}/{project_id}/{skill_id}"
+    ],
+    "post_elitea_core_skills": [
+      "POST elitea_core/skills/{mode}/{project_id}"
+    ],
+    "post_elitea_core_tools": [
+      "POST elitea_core/tools/{mode}/{project_id}"
+    ],
+    "post_elitea_core_version_instruction_patch": [
+      "POST elitea_core/version_instruction_patch/{mode}/{project_id}/{application_id}/{version_id}"
+    ],
+    "post_elitea_core_versions": [
+      "POST elitea_core/versions/{mode}/{project_id}/{application_id}"
+    ],
+    "post_secrets_secrets": [
+      "POST secrets/secrets/{mode}/{project_id}"
+    ],
+    "post_social_folders": [
+      "POST social/folders/{mode}/{project_id}"
+    ],
+    "put_artifacts_buckets": [
+      "PUT artifacts/buckets/{mode}/{project_id}"
+    ],
+    "put_artifacts_s3_credentials": [
+      "PUT artifacts/s3_credentials/{mode}/{project_id}/{access_key_id}"
+    ],
+    "put_configurations_configuration": [
+      "PUT configurations/configuration/{project_id}/{config_id}"
+    ],
+    "put_elitea_core_conversation": [
+      "PUT elitea_core/conversation/{mode}/{project_id}/{conversation_id}"
+    ],
+    "put_elitea_core_folder": [
+      "PUT elitea_core/folder/{mode}/{project_id}/{folder_id}"
+    ],
+    "put_elitea_core_skill": [
+      "PUT elitea_core/skill/{mode}/{project_id}/{skill_id}"
+    ],
+    "put_elitea_core_tool": [
+      "PUT elitea_core/tool/{mode}/{project_id}/{tool_id}"
+    ],
+    "put_elitea_core_version": [
+      "PUT elitea_core/version/{mode}/{project_id}/{application_id}/{version_id}"
+    ],
+    "put_notifications_notification": [
+      "PUT notifications/notification/{mode}/{project_id}/{notification_id}"
+    ],
+    "put_project_context_project-context": [
+      "PUT elitea_core/project_context/{mode}/{project_id}/project-context"
+    ],
+    "put_secrets_secret": [
+      "PUT secrets/secret/{mode}/{project_id}/{secret}"
+    ],
+    "put_social_folder": [
+      "PUT social/folder/{mode}/{project_id}/{folder_id}"
+    ],
+    "put_social_move_to_folder": [
+      "PUT social/move_to_folder/{mode}/{project_id}"
+    ],
+    "post_elitea_core_builder_find": [
+      "POST elitea_core/builder_find/{mode}/{project_id}"
+    ],
+    "post_elitea_core_builder_read": [
+      "POST elitea_core/builder_read/{mode}/{project_id}"
+    ],
+    "post_elitea_core_builder_propose": [
+      "POST elitea_core/builder_propose/{mode}/{project_id}"
+    ],
+    "post_elitea_core_builder_apply": [
+      "POST elitea_core/builder_apply/{mode}/{project_id}"
+    ],
+    "post_elitea_core_builder_ref": [
+      "POST elitea_core/builder_ref/{mode}/{project_id}"
+    ],
+    "post_elitea_core_validate_pipeline": [
+      "POST elitea_core/validate_pipeline/{mode}/{project_id}"
+    ],
+    "post_elitea_core_skill": [
+      "POST elitea_core/skill/{mode}/{project_id}/{skill_id}"
+    ],
+    "patch_elitea_core_skill_default_version": [
+      "PATCH elitea_core/skill_default_version/{mode}/{project_id}/{skill_id}"
+    ],
+    "patch_elitea_core_skill_file": [
+      "PATCH elitea_core/skill_file/{mode}/{project_id}/{skill_id}/{version_id}/{path}"
+    ],
+    "post_elitea_core_attach_public_skill": [
+      "POST elitea_core/attach_public_skill/{mode}/{project_id}"
+    ],
+    "patch_elitea_core_default_version": [
+      "PATCH elitea_core/default_version/{mode}/{project_id}/{application_id}"
+    ],
+    "patch_elitea_core_version_tags": [
+      "PATCH elitea_core/version_tags/{mode}/{project_id}/{application_id}/{version_id}"
+    ],
+    "patch_elitea_core_skill_version_tags": [
+      "PATCH elitea_core/skill_version_tags/{mode}/{project_id}/{skill_id}/{version_id}"
+    ],
+    "patch_elitea_core_message": [
+      "PATCH elitea_core/message/{mode}/{project_id}/{message_group_uid}"
+    ],
+    "post_elitea_core_predict": [
+      "POST elitea_core/predict/{mode}/{project_id}/{version_id}"
+    ],
+    "post_elitea_core_pipeline_run": [
+      "POST elitea_core/pipeline_run/{mode}/{project_id}"
+    ],
+    "post_elitea_core_regenerate": [
+      "POST elitea_core/regenerate/{mode}/{project_id}/{message_group_uuid}"
+    ]
+  },
+  "builder_dispatched_writes": [
+    "DELETE elitea_core/application/{mode}/{project_id}/{application_id}",
+    "PUT elitea_core/application/{mode}/{project_id}/{application_id}",
+    "DELETE elitea_core/skill/{mode}/{project_id}/{skill_id}"
   ],
-  "auth": [
-   "get_auth_user"
-  ],
-  "configurations": [
-   "get_configurations_available",
-   "get_configurations_configuration",
-   "put_configurations_configuration",
-   "get_configurations_configurations",
-   "post_configurations_configurations",
-   "get_configurations_models",
-   "post_configurations_models",
-   "get_configurations_types"
-  ],
-  "elitea_core/analytics": [
-   "get_elitea_core_analytics",
-   "get_elitea_core_project_user_activity"
-  ],
-  "elitea_core/applications": [
-   "get_elitea_core_application",
-   "patch_elitea_core_application_relation",
-   "get_elitea_core_applications",
-   "post_elitea_core_applications",
-   "get_elitea_core_version",
-   "put_elitea_core_version",
-   "post_elitea_core_version_instruction_patch",
-   "post_elitea_core_versions",
-   "post_elitea_core_validate_pipeline"
-  ],
-  "elitea_core/chat": [
-   "post_elitea_core_continue_predict",
-   "get_elitea_core_conversation",
-   "put_elitea_core_conversation",
-   "get_elitea_core_conversations",
-   "post_elitea_core_conversations",
-   "patch_elitea_core_entity_settings",
-   "get_elitea_core_folder",
-   "post_elitea_core_folder",
-   "put_elitea_core_folder",
-   "post_elitea_core_messages",
-   "get_elitea_core_participant",
-   "delete_elitea_core_participant",
-   "post_elitea_core_participants"
-  ],
-  "elitea_core/discovery": [
-   "get_elitea_core_search_options",
-   "get_elitea_core_tags"
-  ],
-  "elitea_core/project_context": [
-   "post_elitea_core_generate_project_context_draft",
-   "get_project_context_project-context",
-   "put_project_context_project-context",
-   "delete_project_context_project-context"
-  ],
-  "elitea_core/skills": [
-   "get_elitea_core_application_skills",
-   "post_elitea_core_generate_skill_draft",
-   "post_elitea_core_public_skill_predict",
-   "get_elitea_core_skill",
-   "put_elitea_core_skill",
-   "patch_elitea_core_skill",
-   "post_elitea_core_skill_predict",
-   "get_elitea_core_skills",
-   "post_elitea_core_skills"
-  ],
-  "elitea_core/toolkits": [
-   "put_elitea_core_tool",
-   "patch_elitea_core_tool",
-   "get_elitea_core_toolkit_available_tools",
-   "get_elitea_core_toolkits",
-   "get_elitea_core_tools",
-   "post_elitea_core_tools"
-  ],
-  "notifications": [
-   "get_notifications_notification",
-   "put_notifications_notification",
-   "get_notifications_notifications"
-  ],
-  "projects": [
-   "get_projects_project"
-  ],
-  "secrets": [
-   "put_secrets_secret",
-   "get_secrets_secrets",
-   "post_secrets_secrets"
-  ],
-  "social": [
-   "put_social_folder",
-   "get_social_folder_items",
-   "get_social_folders",
-   "post_social_folders",
-   "put_social_move_to_folder"
-  ],
-  "usage/analytics": [
-   "get_usage_analytics",
-   "get_usage_analytics_activity",
-   "get_usage_analytics_agent_detail",
-   "get_usage_analytics_agents",
-   "get_usage_analytics_costs",
-   "get_usage_analytics_tool_detail",
-   "get_usage_analytics_tools",
-   "get_usage_analytics_user_detail",
-   "get_usage_analytics_users"
-  ],
-  "elitea_core/builder": [
-   "post_elitea_core_builder_find",
-   "post_elitea_core_builder_read",
-   "post_elitea_core_builder_propose",
-   "post_elitea_core_builder_apply",
-   "post_elitea_core_builder_ref"
+  "hand_added": "2026-12-21 (#8044): the 11 tools in write_tools after patch_elitea_core_message... were added by hand from the route definitions, NOT from a live stack; regenerate from a running platform when one is available.",
+  "refused_for_runs": {
+    "delete_elitea_core_skill": [
+      "DELETE elitea_core/skill/{mode}/{project_id}/{skill_id}"
+    ],
+    "delete_elitea_core_version": [
+      "DELETE elitea_core/version/{mode}/{project_id}/{application_id}/{version_id}"
+    ],
+    "delete_elitea_core_tool": [
+      "DELETE elitea_core/tool/{mode}/{project_id}/{tool_id}"
+    ],
+    "delete_elitea_core_message": [
+      "DELETE elitea_core/message/{mode}/{project_id}/{message_group_uid}"
+    ],
+    "delete_elitea_core_conversation": [
+      "DELETE elitea_core/conversation/{mode}/{project_id}/{conversation_id}"
+    ],
+    "delete_elitea_core_task": [
+      "DELETE elitea_core/task/{mode}/{project_id}/{message_group_uuid}"
+    ],
+    "post_elitea_core_publish": [
+      "POST elitea_core/publish/{mode}/{project_id}/{version_id}"
+    ],
+    "post_elitea_core_unpublish": [
+      "POST elitea_core/unpublish/{mode}/{project_id}/{version_id}"
+    ],
+    "post_elitea_core_publish_validate": [
+      "POST elitea_core/publish_validate/{mode}/{project_id}/{version_id}"
+    ],
+    "post_elitea_core_publish_skill": [
+      "POST elitea_core/publish_skill/{mode}/{project_id}/{skill_id}/{version_id}"
+    ],
+    "post_elitea_core_unpublish_skill": [
+      "POST elitea_core/unpublish_skill/{mode}/{project_id}/{skill_id}/{version_id}"
+    ],
+    "post_elitea_core_publish_skill_validate": [
+      "POST elitea_core/publish_skill_validate/{mode}/{project_id}/{skill_id}/{version_id}"
+    ]
+  },
+  "tools_per_tag_refused_for_runs": [
+    "elitea_core/applications",
+    "elitea_core/chat",
+    "elitea_core/runtime",
+    "elitea_core/skills",
+    "elitea_core/toolkits"
   ]
- },
- "write_tools": {
-  "delete_artifacts_artifacts": [
-   "DELETE artifacts/artifacts/{mode}/{project_id}/{bucket}"
-  ],
-  "delete_elitea_core_participant": [
-   "DELETE elitea_core/participant/{mode}/{project_id}/{conversation_id}/{participant_id}"
-  ],
-  "delete_project_context_project-context": [
-   "DELETE elitea_core/project_context/{mode}/{project_id}/project-context"
-  ],
-  "patch_artifacts_buckets": [
-   "PATCH artifacts/buckets/{mode}/{project_id}"
-  ],
-  "patch_elitea_core_application_relation": [
-   "PATCH elitea_core/application_relation/{mode}/{project_id}/{application_id}/{version_id}"
-  ],
-  "patch_elitea_core_entity_settings": [
-   "PATCH elitea_core/entity_settings/{mode}/{project_id}/{conversation_id}/{participant_id}"
-  ],
-  "patch_elitea_core_skill": [
-   "PATCH elitea_core/skill/{mode}/{project_id}/{skill_id}"
-  ],
-  "patch_elitea_core_tool": [
-   "PATCH elitea_core/tool/{mode}/{project_id}/{tool_id}"
-  ],
-  "post_artifacts_artifacts": [
-   "POST artifacts/artifacts/{mode}/{project_id}/{bucket}"
-  ],
-  "post_artifacts_buckets": [
-   "POST artifacts/buckets/{mode}/{project_id}"
-  ],
-  "post_artifacts_s3_credentials": [
-   "POST artifacts/s3_credentials/{mode}/{project_id}"
-  ],
-  "post_configurations_configurations": [
-   "POST configurations/configurations/{project_id}"
-  ],
-  "post_configurations_models": [
-   "POST configurations/models/{project_id}"
-  ],
-  "post_elitea_core_applications": [
-   "POST elitea_core/applications/{mode}/{project_id}"
-  ],
-  "post_elitea_core_continue_predict": [
-   "POST elitea_core/continue_predict/{mode}/{project_id}/{conversation_uuid}"
-  ],
-  "post_elitea_core_conversations": [
-   "POST elitea_core/conversations/{mode}/{project_id}"
-  ],
-  "post_elitea_core_folder": [
-   "POST elitea_core/folder/{mode}/{project_id}",
-   "POST elitea_core/folder/{mode}/{project_id}/{folder_id}"
-  ],
-  "post_elitea_core_generate_project_context_draft": [
-   "POST elitea_core/generate_project_context_draft/{mode}/{project_id}"
-  ],
-  "post_elitea_core_generate_skill_draft": [
-   "POST elitea_core/generate_skill_draft/{mode}/{project_id}"
-  ],
-  "post_elitea_core_messages": [
-   "POST elitea_core/messages/{mode}/{project_id}/{conversation_uuid}"
-  ],
-  "post_elitea_core_participants": [
-   "POST elitea_core/participants/{mode}/{project_id}/{conversation_id}"
-  ],
-  "post_elitea_core_public_skill_predict": [
-   "POST elitea_core/public_skill_predict/{mode}/{project_id}/{public_skill_id}"
-  ],
-  "post_elitea_core_skill_predict": [
-   "POST elitea_core/skill_predict/{mode}/{project_id}/{skill_id}"
-  ],
-  "post_elitea_core_skills": [
-   "POST elitea_core/skills/{mode}/{project_id}"
-  ],
-  "post_elitea_core_tools": [
-   "POST elitea_core/tools/{mode}/{project_id}"
-  ],
-  "post_elitea_core_version_instruction_patch": [
-   "POST elitea_core/version_instruction_patch/{mode}/{project_id}/{application_id}/{version_id}"
-  ],
-  "post_elitea_core_versions": [
-   "POST elitea_core/versions/{mode}/{project_id}/{application_id}"
-  ],
-  "post_secrets_secrets": [
-   "POST secrets/secrets/{mode}/{project_id}"
-  ],
-  "post_social_folders": [
-   "POST social/folders/{mode}/{project_id}"
-  ],
-  "put_artifacts_buckets": [
-   "PUT artifacts/buckets/{mode}/{project_id}"
-  ],
-  "put_artifacts_s3_credentials": [
-   "PUT artifacts/s3_credentials/{mode}/{project_id}/{access_key_id}"
-  ],
-  "put_configurations_configuration": [
-   "PUT configurations/configuration/{project_id}/{config_id}"
-  ],
-  "put_elitea_core_conversation": [
-   "PUT elitea_core/conversation/{mode}/{project_id}/{conversation_id}"
-  ],
-  "put_elitea_core_folder": [
-   "PUT elitea_core/folder/{mode}/{project_id}/{folder_id}"
-  ],
-  "put_elitea_core_skill": [
-   "PUT elitea_core/skill/{mode}/{project_id}/{skill_id}"
-  ],
-  "put_elitea_core_tool": [
-   "PUT elitea_core/tool/{mode}/{project_id}/{tool_id}"
-  ],
-  "put_elitea_core_version": [
-   "PUT elitea_core/version/{mode}/{project_id}/{application_id}/{version_id}"
-  ],
-  "put_notifications_notification": [
-   "PUT notifications/notification/{mode}/{project_id}/{notification_id}"
-  ],
-  "put_project_context_project-context": [
-   "PUT elitea_core/project_context/{mode}/{project_id}/project-context"
-  ],
-  "put_secrets_secret": [
-   "PUT secrets/secret/{mode}/{project_id}/{secret}"
-  ],
-  "put_social_folder": [
-   "PUT social/folder/{mode}/{project_id}/{folder_id}"
-  ],
-  "put_social_move_to_folder": [
-   "PUT social/move_to_folder/{mode}/{project_id}"
-  ],
-  "post_elitea_core_builder_find": [
-   "POST elitea_core/builder_find/{mode}/{project_id}"
-  ],
-  "post_elitea_core_builder_read": [
-   "POST elitea_core/builder_read/{mode}/{project_id}"
-  ],
-  "post_elitea_core_builder_propose": [
-   "POST elitea_core/builder_propose/{mode}/{project_id}"
-  ],
-  "post_elitea_core_builder_apply": [
-   "POST elitea_core/builder_apply/{mode}/{project_id}"
-  ],
-  "post_elitea_core_builder_ref": [
-   "POST elitea_core/builder_ref/{mode}/{project_id}"
-  ],
-  "post_elitea_core_validate_pipeline": [
-   "POST elitea_core/validate_pipeline/{mode}/{project_id}"
-  ]
- },
- "builder_dispatched_writes": [
-  "DELETE elitea_core/application/{mode}/{project_id}/{application_id}",
-  "PUT elitea_core/application/{mode}/{project_id}/{application_id}",
-  "DELETE elitea_core/skill/{mode}/{project_id}/{skill_id}"
- ]
 }

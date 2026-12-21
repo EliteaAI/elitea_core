@@ -28,10 +28,16 @@ def clean_names(names: Iterable[str], field: str) -> List[str]:
     return result
 
 
-def plan(current: Iterable[str], add: Iterable[str], remove: Iterable[str]) -> Tuple[List[str], List[str], List[str]]:
+def plan(current: Iterable[str], add: Iterable[str], remove: Iterable[str],
+         reserved: Iterable[str] = ()) -> Tuple[List[str], List[str], List[str]]:
     """(final names, added, removed). A tag in both lists is refused, not guessed. Absent removals are ignored,
-    names already on the version are not added twice."""
+    names already on the version are not added twice. A ``reserved`` name (a category: a version has exactly one,
+    set when publishing) is refused in either list."""
     add, remove = clean_names(add, 'add'), clean_names(remove, 'remove')
+    reserved = {r.lower() for r in reserved}
+    for name in add + remove:
+        if name.lower() in reserved:
+            raise TagEditError(f"'{name}' is a category, not a free tag; a version's category is set when publishing")
     if not add and not remove:
         raise TagEditError("give at least one tag in 'add' or 'remove'")
     both = set(add) & set(remove)

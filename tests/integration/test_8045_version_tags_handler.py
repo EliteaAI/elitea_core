@@ -55,6 +55,7 @@ def mod(monkeypatch):
     stub('models.enums.all', PublishStatus=types.SimpleNamespace(published='published', embedded='embedded'))
     stub('utils.constants', PROMPT_LIB_MODE='prompt_lib')
     stub('utils.folder_access', require_folder_access=ident, APPLICATION_ENTITY_TYPES=['agent'])
+    stub('utils.category_utils', get_active_categories=lambda: ['Finance', 'Other'])
     for name, path in (('plugins.elitea_core.utils.tag_edit', ROOT / 'utils' / 'tag_edit.py'),
                        ('plugins.elitea_core.api.v2.version_tags', ROOT / 'api' / 'v2' / 'version_tags.py')):
         spec = importlib.util.spec_from_file_location(name, path)
@@ -77,17 +78,31 @@ def run(mod, v, body, known=None):
 
 def test_add_one_leaves_other_fields_and_tags(mod):
     v = version(['a'])
-    (payload, status), session = run(mod, v, {'add': ['b']})
+    (payload, status), session = run(mod, v, {'add': ['b']}, {'b': FakeTag('b', id=9)})
     assert status == 200 and [t['name'] for t in payload['tags']] == ['a', 'b']
     assert payload['added'] == ['b'] and v.other == 'keep' and session.commits == 1
 
 
-def test_unknown_tag_is_created_known_one_is_reused(mod):
+def test_only_existing_tags_are_added(mod):
     known = FakeTag('shared', id=55)
     v = version([])
-    (payload, _), session = run(mod, v, {'add': ['shared', 'brand-new']}, {'shared': known})
-    assert [t.name for t in session.added] == ['brand-new']
-    assert known in v.tags
+    (payload, status), session = run(mod, v, {'add': ['shared']}, {'shared': known})
+    assert status == 200 and known in v.tags and session.added == []
+
+
+def test_an_unknown_tag_is_refused_and_creates_nothing(mod):
+    v = version(['a'])
+    (payload, status), session = run(mod, v, {'add': ['brand-new']})
+    assert status == 400 and 'brand-new' in payload['error']
+    assert session.added == [] and [t.name for t in v.tags] == ['a'] and session.commits == 0
+
+
+def test_a_category_is_refused_and_the_version_keeps_its_one(mod):
+    v = version(['Finance'])
+    session = FakeSession({t.name: t for t in v.tags})
+    payload, status = mod.apply_tag_edit(session, v, {'remove': ['Finance']}, reserved=['Finance', 'Other'])
+    assert status == 400 and 'category' in payload['error']
+    assert [t.name for t in v.tags] == ['Finance'] and session.commits == 0
 
 
 def test_duplicate_add_and_absent_remove_change_nothing_and_do_not_commit(mod):

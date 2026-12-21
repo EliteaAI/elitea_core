@@ -17,11 +17,12 @@ EXPOSED = {
     'application': ['put', 'delete'], 'version_tags': ['patch'], 'skill_version_tags': ['patch'], 'default_version': ['patch'], 'tool': ['delete'],
     'messages': ['get'], 'message': ['get', 'patch', 'delete'], 'conversation': ['delete'],
     'regenerate': ['post'], 'pipeline_run': ['post'], 'predict': ['post'], 'task': ['delete'],
-    'run_history_facets': ['get'], 'mcp_sync_tools': ['post'],
+    'run_history_facets': ['get'],
 }
 # raw bytes, multipart upload, secrets or admin-only: see #8044
 KEPT_OFF = {'skill_import': ['post'], 'credential_form': ['post'], 'mcp_exposed_versions': ['get'],
-            'index_config': ['put'], 'skill_file': ['get']}
+            'index_config': ['put'], 'skill_file': ['get'],
+            'mcp_sync_tools': ['post']}   # SSRF: the server would open a connection to a URL the model chose
 
 
 def _flag(module, method):

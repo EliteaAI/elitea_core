@@ -55,3 +55,15 @@ def test_names_are_trimmed_and_length_limited():
 def test_too_many_tags_in_one_call_are_refused():
     with pytest.raises(te.TagEditError, match="at most"):
         te.plan([], [f't{i}' for i in range(te.MAX_TAGS_PER_CALL + 1)], [])
+
+
+@pytest.mark.parametrize('field', ['add', 'remove'])
+def test_a_category_name_is_refused_in_either_list_whatever_its_case(field):
+    kwargs = {'add': [], 'remove': []}
+    kwargs[field] = ['finance']
+    with pytest.raises(te.TagEditError, match="category"):
+        te.plan(['Finance'], kwargs['add'], kwargs['remove'], reserved=['Finance', 'Other'])
+
+
+def test_a_free_tag_passes_when_categories_are_reserved():
+    assert te.plan([], ['qa'], [], reserved=['Finance'])[0] == ['qa']

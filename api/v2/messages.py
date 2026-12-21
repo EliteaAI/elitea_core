@@ -24,6 +24,7 @@ from ...models.enums.all import SELF_MODELLED_PARTICIPANTS
 from ...utils.sio_utils import get_chat_room
 
 from ...utils.constants import PROMPT_LIB_MODE
+from ...utils.conversation_access import check_read_access
 from ...utils.context_analytics import update_conversation_meta
 from ...utils.sio_utils import SioEvents, SioValidationError
 from ...utils.exceptions import PoolSaturationError, BudgetDoorClosedError, InputGuardrailBlockedError
@@ -70,6 +71,13 @@ class PromptLibAPI(api_tools.APIModeHandler):
     @api_tools.endpoint_metrics
     def get(self, project_id: int, conversation_id: int, **kwargs):
         with db.get_session(project_id) as session:
+            # A private chat is for its author and the people it was shared with; anyone else learns nothing (#8044)
+            conversation = session.query(Conversation).options(
+                selectinload(Conversation.participants)
+            ).filter(Conversation.id == conversation_id).first()
+            denied = check_read_access(project_id, conversation, auth.current_user().get('id'))
+            if denied:
+                return denied
             q = request.args.get('query')
             limit = request.args.get('limit', default=10, type=int)
             offset = request.args.get('offset', default=0, type=int)

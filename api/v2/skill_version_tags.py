@@ -5,6 +5,7 @@ from tools import api_tools, config as c, db, auth, register_openapi
 from ...models.skill import SkillVersion
 from ...utils.constants import PROMPT_LIB_MODE
 from ...utils.folder_access import require_folder_access
+from ...utils.skill_category_utils import get_active_skill_categories
 from .version_tags import TagEditModel, apply_tag_edit
 
 
@@ -13,9 +14,9 @@ class PromptLibAPI(api_tools.APIModeHandler):
         name="Add or remove tags on a skill version",
         description=(
             "Changes only the tags of one skill version; no other field is touched. Body: {add: [names], remove: [names]}. "
-            "A name that does not exist in the project is created. Adding a tag already on the version, or removing one "
-            "that is not on it, changes nothing. The same name in both lists is refused. A published or embedded "
-            "version is refused. Returns the version's tags after the change."
+            "Only tags that already exist in the project can be added (see the tags list); category names are refused. "
+            "Adding a tag already on the version, or removing one that is not on it, changes nothing. The same name in "
+            "both lists is refused. A published or embedded version is refused. Returns the version's tags after the change."
         ),
         request_body=TagEditModel,
         tags=["elitea_core/skills"],
@@ -38,7 +39,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
             ).first()
             if not version:
                 return {'error': f'Version {version_id} not found or does not belong to skill {skill_id}'}, 404
-            return apply_tag_edit(session, version, request.get_json(silent=True))
+            return apply_tag_edit(session, version, request.get_json(silent=True), get_active_skill_categories())
 
 
 class API(api_tools.APIBase):

@@ -1,6 +1,5 @@
 from flask import request
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy.exc import IntegrityError
 
 from tools import api_tools, config as c, db, auth, register_openapi
 
@@ -8,19 +7,21 @@ from ...models.all import Tag, ApplicationVersion
 from ...models.enums.all import PublishStatus
 from ...utils.constants import PROMPT_LIB_MODE
 from ...utils.folder_access import require_folder_access, APPLICATION_ENTITY_TYPES
+from ...utils.category_utils import get_active_categories
 from ...utils.tag_edit import plan, TagEditError
 
 
 class TagEditModel(BaseModel):
-    add: list[str] = Field(default_factory=list, description="Tag names to add. A name that does not exist yet is created.")
+    add: list[str] = Field(default_factory=list, description="Tag names to add. Each must already exist in the project.")
     remove: list[str] = Field(default_factory=list, description="Tag names to remove. A name not on the version is ignored.")
 
 
-def apply_tag_edit(session, version, body: dict):
-    """Change only the tags of `version`. Returns (payload, status)."""
+def apply_tag_edit(session, version, body: dict, reserved=()):
+    """Change only the tags of `version`. Returns (payload, status). Only tags that already exist in the project are
+    used (a model does not create tenant-wide tags); `reserved` names (categories) are refused."""
     try:
         edit = TagEditModel.model_validate(body or {})
-        names, added, removed = plan([t.name for t in version.tags], edit.add, edit.remove)
+        names, added, removed = plan([t.name for t in version.tags], edit.add, edit.remove, reserved)
     except ValidationError as e:
         return e.errors(include_url=False, include_context=False, include_input=False), 400
     except TagEditError as e:
@@ -30,17 +31,10 @@ def apply_tag_edit(session, version, body: dict):
 
     if added or removed:
         existing = {t.name: t for t in session.query(Tag).filter(Tag.name.in_(names)).all()}
-        for name in added:
-            if name not in existing:
-                tag = Tag(name=name)
-                session.add(tag)
-                existing[name] = tag
-        try:
-            session.flush()
-        except IntegrityError:
-            # shortcut: two callers creating the same new tag at once; the loser gets a 409 and retries by hand
-            session.rollback()
-            return {'error': 'Another request created the same tag at the same time. Try again.'}, 409
+        unknown = [n for n in added if n not in existing]
+        if unknown:
+            return {'error': f"Unknown tag(s): {', '.join(unknown)}. Only tags that already exist can be added; "
+                             "list them with the tags tool."}, 400
         version.tags[:] = [existing[n] for n in names]
         session.commit()
     return {
@@ -56,9 +50,9 @@ class PromptLibAPI(api_tools.APIModeHandler):
         name="Add or remove tags on an agent or pipeline version",
         description=(
             "Changes only the tags of one version; no other field is touched. Body: {add: [names], remove: [names]}. "
-            "A name that does not exist in the project is created. Adding a tag already on the version, or removing one "
-            "that is not on it, changes nothing. The same name in both lists is refused. A published or embedded "
-            "version is refused. Returns the version's tags after the change."
+            "Only tags that already exist in the project can be added (see the tags list); category names are refused. "
+            "Adding a tag already on the version, or removing one that is not on it, changes nothing. The same name in "
+            "both lists is refused. A published or embedded version is refused. Returns the version's tags after the change."
         ),
         request_body=TagEditModel,
         tags=["elitea_core/applications"],
@@ -81,7 +75,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
             ).first()
             if not version:
                 return {'error': f'Version {version_id} not found or does not belong to application {application_id}'}, 404
-            return apply_tag_edit(session, version, request.get_json(silent=True))
+            return apply_tag_edit(session, version, request.get_json(silent=True), get_active_categories())
 
 
 class API(api_tools.APIBase):

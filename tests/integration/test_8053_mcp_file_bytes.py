@@ -38,11 +38,9 @@ def _headers(name, mimetype):
 @pytest.mark.parametrize('data,name,mimetype', [
     (PNG, 'logo.png', 'image/png'),
     (ZIP, 'bundle.zip', 'application/zip'),
-    (JSON_FORMATTED, 'data.json', 'application/json'),
-    (UTF8, 'note.txt', 'text/plain'),
     (EMPTY, 'empty.bin', 'application/octet-stream'),
 ])
-def test_bytes_round_trip_through_the_mcp_content(raw, data, name, mimetype):
+def test_binary_files_round_trip_as_a_base64_resource(raw, data, name, mimetype):
     path = f'/api/v2/artifacts/artifacts/default/1/bucket/dir/{name}'
     assert raw.is_file_response(_headers(name, mimetype))
     file = raw.file_from_response(_headers(name, mimetype), data, path)
@@ -53,14 +51,53 @@ def test_bytes_round_trip_through_the_mcp_content(raw, data, name, mimetype):
     assert f'{len(data)} bytes' in text.text
 
 
+REAL_SEND_FILE_HEADERS = [      # what Flask's send_file sets, measured with Flask 3.1 (inline; filename=...)
+    ('a.txt', 'text/plain'), ('a.md', 'text/markdown'), ('a.json', 'application/json'), ('a.csv', 'text/csv'),
+    ('a.log', 'text/plain'), ('a.xml', 'application/xml'), ('a.py', 'text/x-python'), ('a.html', 'text/html'),
+]
+
+
+@pytest.mark.parametrize('name,mimetype', REAL_SEND_FILE_HEADERS)
+def test_a_text_file_reaches_an_agent_as_one_plain_text_block(raw, name, mimetype):
+    data = UTF8 if mimetype.startswith('text/') else JSON_FORMATTED
+    file = raw.file_from_response(_headers(name, mimetype), data, f'/api/v2/artifacts/artifacts/default/1/b/{name}')
+    content = raw.to_content(file)
+    assert len(content) == 1 and content[0].type == 'text'
+    assert content[0].text.encode() == data                        # original characters, nothing added, not parsed
+
+
+def test_formatted_json_keeps_its_formatting_as_text(raw):
+    file = raw.file_from_response(_headers('d.json', 'application/json'), JSON_FORMATTED, '/x/d.json')
+    assert raw.to_content(file)[0].text == JSON_FORMATTED.decode()
+
+
+@pytest.mark.parametrize('name,mimetype', [('a.yaml', 'application/octet-stream'), ('noext', 'application/octet-stream')])
+def test_a_generic_type_is_binary_the_safe_side(raw, name, mimetype):
+    file = raw.file_from_response(_headers(name, mimetype), b'a: 1\n', f'/x/{name}')
+    assert [c.type for c in raw.to_content(file)] == ['text', 'resource']
+
+
+def test_a_text_type_that_is_not_utf8_still_travels_as_bytes(raw):
+    latin1 = 'caf\xe9'.encode('latin-1')
+    file = raw.file_from_response(_headers('a.txt', 'text/plain'), latin1, '/x/a.txt')
+    content = raw.to_content(file)
+    assert [c.type for c in content] == ['text', 'resource']
+    assert base64.b64decode(content[1].resource.blob) == latin1
+
+
+def test_a_zero_byte_text_file_is_an_empty_text_block(raw):
+    file = raw.file_from_response(_headers('e.txt', 'text/plain'), b'', '/x/e.txt')
+    assert raw.to_content(file)[0].text == ''
+
+
 def test_a_json_api_answer_is_not_a_file(raw):
     assert not raw.is_file_response([('Content-Type', 'application/json')])
 
 
 def test_nested_key_with_spaces_and_unicode_keeps_its_name_and_uri(raw):
-    path = '/api/v2/artifacts/artifacts/default/1/bucket/отчёт 2026/final report ü.txt'
-    file = raw.file_from_response(_headers('x', 'text/plain'), b'x', path)
-    assert file.name == 'final report ü.txt'
+    path = '/api/v2/artifacts/artifacts/default/1/bucket/отчёт 2026/final report ü.zip'
+    file = raw.file_from_response(_headers('x', 'application/zip'), b'PK\xff', path)
+    assert file.name == 'final report ü.zip'
     _, resource = raw.to_content(file)
     assert str(resource.resource.uri).startswith('elitea-file:///')
     assert ' ' not in str(resource.resource.uri)                       # percent-encoded, still the same object
@@ -152,6 +189,33 @@ def test_an_error_response_with_a_disposition_header_stays_text(monkeypatch):
     svc = _load_service(monkeypatch, _wsgi_app('400 Bad Request', _headers('x', 'application/json'), b'{"error": "File was not found"}'))
     status, body = svc.McpApiToolExecutor._execute_wsgi_request({'PATH_INFO': '/api/v2/x'})
     assert svc.McpApiToolExecutor._parse_response(status, body) == {'error': 'File was not found'}
+
+
+def test_under_a_run_token_a_file_takes_the_text_path_so_it_is_redacted(monkeypatch):
+    svc = _load_service(monkeypatch, _wsgi_app('200 OK', _headers('d.json', 'application/json'), b'{"a": 1}'))
+    svc._run_token_claims = lambda: {'uid': 1}
+    status, body = svc.McpApiToolExecutor._execute_wsgi_request({'PATH_INFO': '/api/v2/x/d.json'})
+    assert body == '{"a": 1}'                                     # str: redact_for_run reads it as JSON, as before
+
+
+def test_tools_call_returns_a_text_file_as_one_text_block(monkeypatch):
+    svc = _load_service(monkeypatch, _wsgi_app('200 OK', _headers('n.txt', 'text/plain'), UTF8))
+    dispatched = []
+    service = svc.McpService.__new__(svc.McpService)
+    service.session = types.SimpleNamespace(project_id=1, tags=[], entity_category=None, scope_project_id=None,
+                                            dispatch_message=dispatched.append)
+    service._McpService__get_exposed_version_by_tool_name = lambda n: None
+    service._McpService__is_dispatched_to_agent_first = lambda e: False
+    service._McpService__get_toolkit_by_name = lambda n: None
+    service._McpService__get_api_tool_by_name = lambda n: {'method': 'get', 'path': '/api/v2/a/b/n.txt', 'parameters': [], 'label': 'dl'}
+    service._McpService__session_default_path_params = lambda: {}
+    service._McpService__session_scoped_path_params = lambda: {}
+    svc.McpApiToolExecutor._build_wsgi_environ = staticmethod(lambda m, u, q, b: {'PATH_INFO': u})
+    service._McpService__handle_call_tool_request(types.SimpleNamespace(id=1, params=types.SimpleNamespace(name='dl', arguments={})))
+    result = json.loads(dispatched[0])['result']
+    assert result['isError'] is False
+    assert [c['type'] for c in result['content']] == ['text']
+    assert result['content'][0]['text'].encode() == UTF8
 
 
 def test_tools_call_returns_the_resource_and_marks_no_error(monkeypatch):
