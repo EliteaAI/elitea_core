@@ -319,4 +319,4 @@ def test_the_participant_mark_admission_reads_is_set_by_the_payload_builder():
     builder = text[text.index("def generate_toolkit_payload("):text.index("def process_attachment_message_items(")]
     assert '"participant_id": app_participant.id' in builder
     llm = (PLUGIN_ROOT / "rpc" / "application.py").read_text()
-    assert "prefetch_participants=is_governed(self)" in llm[llm.index("def predict_sio_llm("):]
+    assert "prefetch_participants=True" in llm[llm.index("def predict_sio_llm("):]
