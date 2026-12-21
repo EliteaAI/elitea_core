@@ -51,7 +51,7 @@ def _find_existing_toolkit(project_id: int, toolkit_type: str, toolkit_name: str
 
         existing = query.first()
         if existing:
-            return ToolDetails.from_orm(existing).model_dump()
+            return ToolDetails.from_orm(existing).model_dump(mode='json')
         return None
 
 
