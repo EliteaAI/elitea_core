@@ -306,7 +306,9 @@ def skill_modules(isolated_sys_modules):
                list_version_manifest=lambda session, version_id: [])
     _auto_stub(f'{PACKAGE}.models.skill', Skill=_model('Skill'), SkillVersion=_model('SkillVersion'),
                EntitySkillMapping=_model('EntitySkillMapping'), SkillVersionFile=_model('SkillVersionFile'))
-    for name in ('all', 'pd.collection_base', 'pd.skill_publish', 'pd.skill_run_settings'):
+    _auto_stub(f'{PACKAGE}.models.all', Application=_model('Application'),
+               ApplicationVersion=_model('ApplicationVersion'))
+    for name in ('pd.collection_base', 'pd.skill_publish', 'pd.skill_run_settings'):
         _auto_stub(f'{PACKAGE}.models.{name}')
 
     _load('utils/skill_frontmatter.py', f'{PACKAGE}.utils.skill_frontmatter')
@@ -434,11 +436,13 @@ class TestSkillDeletedEvent:
         skill = FakeSkillRow('Gone', {})
 
         class DeleteSession:
-            def query(self, model):
-                return types.SimpleNamespace(
-                    filter=lambda *a: types.SimpleNamespace(first=lambda: None if model is not skill_modules.skill_utils.Skill else skill,
-                                                            delete=lambda **k: 0, all=lambda: []),
+            def query(self, model, *more_columns):
+                rows = types.SimpleNamespace(
+                    first=lambda: None if model is not skill_modules.skill_utils.Skill else skill,
+                    delete=lambda **k: 0, all=lambda: [],
                 )
+                rows.filter = rows.join = rows.order_by = lambda *a: rows
+                return rows
 
             def delete(self, row):
                 pass
