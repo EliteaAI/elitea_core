@@ -1124,20 +1124,29 @@ def _governed_connection_error(config: dict, project_id, user_id) -> dict | None
     return _connection_error_of(config, answer if isinstance(answer, dict) else {})
 
 
-def _with_saved_login_token(config_data: dict, config_type: str, project_id, user_id) -> dict:
-    """Expanded settings carry only `saved_login: True`; the check needs the access token Main redeems (#7923)."""
+def _inject_saved_login_token(config_data: dict, config_type: str, project_id: int, user_id: int) -> dict:
+    """
+    A credential with a saved login reaches the check without its refresh token (expansion keeps it in Main and only
+    flags ``saved_login``), so no browser token means the check would always ask for a new sign-in. Main redeems the
+    saved login for an access token, as the credential check API does (#7917/#7918). It matters for a credential that
+    the delegated-OAuth skip in the caller does not catch, such as Dataverse. The credential is left as it was when the
+    browser sent a token, there is no saved login, or the login cannot be redeemed.
+    """
     if not config_data.get('saved_login') or config_data.get('access_token'):
         return config_data
-    from .stored_login_check import CHECKED_TYPES, access_token_for_check  # pylint: disable=C0415
-    if config_type not in CHECKED_TYPES:
+    configuration_uuid = config_data.get('configuration_uuid')
+    if not configuration_uuid:
         return config_data
     try:
-        token = access_token_for_check(this.module, config_data.get('configuration_project_id') or project_id,
-                                       user_id, config_data.get('configuration_uuid'), config_type)
+        # The current project, not the credential's own: the lookup only reaches what expansion could reach
+        token = this.module.stored_login_access_token_for_check(
+            project_id, user_id, str(configuration_uuid), config_type)
     except Exception as ex:  # pylint: disable=W0703
-        log.warning(f"Saved login token not resolved for {config_type}: {type(ex).__name__}")
+        log.warning(f"Saved login of {config_type} credential not redeemed for the check: {type(ex).__name__}")
         return config_data
-    return {**config_data, 'access_token': token} if token else config_data
+    if not token:
+        return config_data
+    return {**config_data, 'access_token': token}
 
 
 def _check_configurations_connection_from_expanded_settings(
@@ -1195,7 +1204,9 @@ def _check_configurations_connection_from_expanded_settings(
         # Skip delegated OAuth configurations (e.g. SharePoint with oauth_discovery_endpoint):
         # an access token is not available at validation time, so connection check would always
         # fail with McpAuthorizationRequired — same skip pattern as MCP toolkits.
-        # A stored login (refresh_token) lets the check run: the SDK exchanges it itself.
+        # Expansion hides the refresh token of a saved login, so these are skipped even when signed in. A credential
+        # without an oauth_discovery_endpoint (Dataverse) is not skipped: its saved login is redeemed for the check
+        # below (_inject_saved_login_token).
         if (config_data.get('oauth_discovery_endpoint') and not config_data.get('access_token')
                 and not config_data.get('refresh_token')):
             log.debug(
@@ -1211,8 +1222,8 @@ def _check_configurations_connection_from_expanded_settings(
             continue
 
         # Inject OAuth tokens for configurations that need them
-        config_data = _with_saved_login_token(_inject_oauth_tokens(config_data, mcp_tokens), config_type,
-                                              project_id, user_id)
+        config_data = _inject_oauth_tokens(config_data, mcp_tokens)
+        config_data = _inject_saved_login_token(config_data, config_type, project_id, user_id)
         try:
             # Call check_connection via RPC to indexer
             result = context.rpc_manager.timeout(30).applications_configuration_check_connection(
