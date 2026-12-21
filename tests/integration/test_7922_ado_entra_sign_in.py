@@ -71,6 +71,14 @@ def test_an_ado_sign_in_is_saved_in_main_and_returns_no_token(sign_in):
     assert sign_in.rpc.saved[0]["fields"] == {"refresh_token": "rt-secret"}
 
 
+def test_an_ado_sign_in_asks_for_a_refresh_token_even_without_auto_refresh(sign_in):
+    target = ado_target()
+    target["app"]["auto_refresh_token"] = False
+    sign_in.rpc = Rpc(target)
+    _post(sign_in, token_endpoint=ENTRA, credential_type="ado", configuration_uuid="u-ado")
+    assert sign_in.proxy.posted[0][1]["scope"].split() == ["offline_access", ADO_SCOPE]
+
+
 def test_a_viewer_cannot_sign_in_on_a_team_ado_credential(sign_in):
     sign_in.rpc = Rpc(ado_target(), can_manage=False)
     result = _post(sign_in, token_endpoint=ENTRA, credential_type="ado", configuration_uuid="u-ado")

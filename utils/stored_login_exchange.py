@@ -121,7 +121,9 @@ def sign_in_client(target: dict, browser_endpoint: Optional[str]) -> dict:
     data, app = target.get("data") or {}, target.get("app")
     if app:
         scopes = [s for s in app.get("scopes") or [] if s != "offline_access"]
-        if app.get("auto_refresh_token", True) and app.get("provider") == "microsoft_entra":
+        # Azure DevOps keeps its login in Main, so it needs a refresh token even with auto refresh off (#7922)
+        keep = app.get("auto_refresh_token", True) or target.get("type") == "ado"
+        if keep and app.get("provider") == "microsoft_entra":
             scopes = ["offline_access", *scopes]
         endpoint = app.get("token_endpoint")
         if not is_same_endpoint(endpoint or "", browser_endpoint):
