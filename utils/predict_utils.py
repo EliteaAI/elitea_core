@@ -368,8 +368,9 @@ def generate_predict_payload(
 ) -> dict:
     """
     :param artifact_files: the run may offer the model the built-in Artifact Files tool, if the platform allows it
-    :param prefetch_participants: (#7228 follow-up) a plain chat under enforce: its participants are prefetched as an
-        agent's sub-agents are, so admission decides each with the run and leaves out one that cannot run
+    :param prefetch_participants: a plain chat: its participants are prefetched as an agent's sub-agents are, so
+        admission decides each with the run and leaves out one that cannot run (#7228 follow-up), and the stored logins
+        of the credentials nested in them get their access tokens
     :param mandate_run: the run is admitted under an autonomous mandate (its ticket was taken): under enforce no token
         of its owner is looked up or put on the payload; the run token is its identity
     :param parsed: payload
