@@ -1128,8 +1128,9 @@ def _inject_saved_login_token(config_data: dict, config_type: str, project_id: i
     """
     A credential with a saved login reaches the check without its refresh token (expansion keeps it in Main and only
     flags ``saved_login``), so no browser token means the check would always ask for a new sign-in. Main redeems the
-    saved login for an access token, as the credential check API does (#7917/#7918). The credential is left as it
-    was when the browser sent a token, there is no saved login, or the login cannot be redeemed.
+    saved login for an access token, as the credential check API does (#7917/#7918). It matters for a credential that
+    the delegated-OAuth skip in the caller does not catch, such as Dataverse. The credential is left as it was when the
+    browser sent a token, there is no saved login, or the login cannot be redeemed.
     """
     if not config_data.get('saved_login') or config_data.get('access_token'):
         return config_data
@@ -1203,7 +1204,9 @@ def _check_configurations_connection_from_expanded_settings(
         # Skip delegated OAuth configurations (e.g. SharePoint with oauth_discovery_endpoint):
         # an access token is not available at validation time, so connection check would always
         # fail with McpAuthorizationRequired — same skip pattern as MCP toolkits.
-        # A stored login (refresh_token) lets the check run: the SDK exchanges it itself.
+        # Expansion hides the refresh token of a saved login, so these are skipped even when signed in. A credential
+        # without an oauth_discovery_endpoint (Dataverse) is not skipped: its saved login is redeemed for the check
+        # below (_inject_saved_login_token).
         if (config_data.get('oauth_discovery_endpoint') and not config_data.get('access_token')
                 and not config_data.get('refresh_token')):
             log.debug(

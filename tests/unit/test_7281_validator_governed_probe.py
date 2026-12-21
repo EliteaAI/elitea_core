@@ -45,6 +45,11 @@ class Module:
         self.governance_profile = types.SimpleNamespace(enabled=enabled)
         self.answer, self.probes = answer if answer is not None else {"success": True}, []
         self.batches = []
+        self.redeemed = []
+
+    def stored_login_access_token_for_check(self, project_id, user_id, configuration_uuid, credential_type):
+        self.redeemed.append((project_id, user_id, configuration_uuid, credential_type))
+        return "redeemed-token"
 
     def governed_check_connection(self, project_id, configuration_uuid, config_type, user_id, reuse=False):
         assert reuse is True   # the validators may be answered from a kept outcome
@@ -63,7 +68,8 @@ def load(module, rpc):
     def entry(section):
         return types.SimpleNamespace(section=section, check_connection_func="rpc", model=None)
 
-    registry.CONFIG_TYPE_REGISTRY = {"github": entry("credentials"), "pgvector": entry("vectorstorage")}
+    registry.CONFIG_TYPE_REGISTRY = {"github": entry("credentials"), "pgvector": entry("vectorstorage"),
+                                     "dataverse": entry("credentials"), "sharepoint": entry("credentials")}
     sys.modules["plugins.configurations.models.pd.registry"] = registry
     namespace = {"this": types.SimpleNamespace(module=module), "context": types.SimpleNamespace(rpc_manager=rpc),
                  "log": types.SimpleNamespace(debug=lambda *a, **k: None, warning=lambda *a, **k: None),
@@ -349,3 +355,43 @@ def test_a_refused_batch_answer_is_the_toolkits_validation_error():
         validate(5, 7, 70, 9, _visited=set())
     [entry] = err.value.errors()
     assert entry["loc"] == ("tools", 2, "__root__") and "DENIED_GRANT" in entry["msg"]
+
+
+# --- a saved login is redeemed for the validator's connection check (Dataverse) -----------------------------------
+
+def dataverse_settings(**extra):
+    """What expansion leaves of a signed-in Dataverse credential: the login flagged, never the refresh token."""
+    return {"dataverse_configuration": {"configuration_type": "dataverse", "elitea_title": "dv", "configuration_uuid": CFG,
+                                        "configuration_project_id": 2, "saved_login": True,
+                                        "url": "https://org.crm4.dynamics.com", **extra}}
+
+
+def test_a_saved_dataverse_login_is_redeemed_and_its_token_reaches_the_check():
+    module, rpc = Module(enabled=False), Rpc()
+    assert load(module, rpc)(dataverse_settings(), {}, project_id=5, user_id=9) is None
+    assert module.redeemed == [(5, 9, CFG, "dataverse")]
+    [(type_, sent)] = rpc.calls
+    assert type_ == "dataverse" and sent["access_token"] == "redeemed-token"
+
+
+def test_a_browser_token_wins_over_the_saved_login():
+    module, rpc = Module(enabled=False), Rpc()
+    load(module, rpc)(dataverse_settings(access_token="from-the-browser"), {}, 5, 9)
+    assert module.redeemed == []
+    assert rpc.calls[0][1]["access_token"] == "from-the-browser"
+
+
+def test_a_delegated_credential_with_no_visible_login_is_still_skipped_and_never_redeemed():
+    """SharePoint and the other delegated Microsoft credentials keep their behaviour: skipped, nothing redeemed."""
+    module, rpc = Module(enabled=False), Rpc()
+    settings = {"sharepoint_configuration": {"configuration_type": "sharepoint", "elitea_title": "sp",
+                                             "configuration_uuid": CFG, "saved_login": True,
+                                             "oauth_discovery_endpoint": "https://login.microsoftonline.com/t"}}
+    assert load(module, rpc)(settings, {}, 5, 9) is None
+    assert module.redeemed == [] and rpc.calls == []
+
+
+def test_under_enforce_nothing_is_redeemed_for_the_validator():
+    module, rpc = Module(enabled=True), Rpc()
+    load(module, rpc)(dataverse_settings(), {}, 5, 9)
+    assert module.redeemed == [] and rpc.calls == []   # the governed probe answers instead

@@ -1,7 +1,7 @@
 """The toolkit validator's connection check redeems a credential's saved login (``saved_login``) for an access token.
 
 Expansion keeps the refresh token in Main and only flags ``saved_login: True``, so without this the check of a
-signed-in credential (Dataverse, SharePoint, ...) always asks for a new sign-in. The helper is lifted out of the
+signed-in Dataverse credential always asks for a new sign-in. The helper is lifted out of the
 module with ``ast`` (the module itself cannot be imported without Pylon). Every value below is made up.
 """
 import ast
