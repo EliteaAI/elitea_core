@@ -75,3 +75,10 @@ def test_both_handlers_check_access_before_they_read_a_message(file, fn, marker)
     body = src[start:src.index('    @register_openapi', start)] if '    @register_openapi' in src[start:] else src[start:]
     assert 'check_read_access(' in body
     assert body.index('check_read_access(') < body.index(marker)
+
+
+def test_sort_by_is_an_allow_list_not_getattr_on_what_the_caller_sent():
+    src = (ROOT / 'api' / 'v2' / 'messages.py').read_text()
+    assert "MESSAGE_SORT_FIELDS = ('created_at', 'updated_at', 'id')" in src
+    body = src[src.index('    def get(self, project_id: int, conversation_id: int'):]
+    assert body.index('not in MESSAGE_SORT_FIELDS') < body.index('getattr(ConversationMessageGroup, sort_by)')

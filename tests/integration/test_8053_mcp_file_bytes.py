@@ -191,6 +191,30 @@ def test_an_error_response_with_a_disposition_header_stays_text(monkeypatch):
     assert svc.McpApiToolExecutor._parse_response(status, body) == {'error': 'File was not found'}
 
 
+def test_text_types_are_defined_once_and_application_csv_is_text():
+    src = RAW.read_text()
+    assert src.count('TEXT_TYPES = (') == 1 and src.count('def is_text_type') == 1
+
+
+def test_application_csv_is_text(raw):
+    assert raw.is_text_type('application/csv')
+
+
+def test_a_binary_file_under_a_run_token_is_a_readable_refusal_not_a_crash(monkeypatch):
+    svc = _load_service(monkeypatch, _wsgi_app('200 OK', _headers('logo.png', 'image/png'), PNG))
+    svc._run_token_claims = lambda: {'uid': 1}
+    status, body = svc.McpApiToolExecutor._execute_wsgi_request({'PATH_INFO': '/api/v2/x/logo.png'})
+    assert status == 415 and 'binary' in body
+    assert svc.McpApiToolExecutor._parse_response(status, body)['error'].startswith('This file is binary')
+
+
+def test_a_non_utf8_answer_that_is_not_a_file_still_raises_as_before(monkeypatch):
+    svc = _load_service(monkeypatch, _wsgi_app('200 OK', [('Content-Type', 'application/json')], b'\xff\xfe'))
+    svc._run_token_claims = lambda: {'uid': 1}
+    with pytest.raises(UnicodeDecodeError):
+        svc.McpApiToolExecutor._execute_wsgi_request({'PATH_INFO': '/api/v2/x'})
+
+
 def test_under_a_run_token_a_file_takes_the_text_path_so_it_is_redacted(monkeypatch):
     svc = _load_service(monkeypatch, _wsgi_app('200 OK', _headers('d.json', 'application/json'), b'{"a": 1}'))
     svc._run_token_claims = lambda: {'uid': 1}

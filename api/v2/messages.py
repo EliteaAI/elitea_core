@@ -31,6 +31,9 @@ from ...utils.exceptions import PoolSaturationError, BudgetDoorClosedError, Inpu
 from ...utils.model_defaults import chat_request_default
 
 
+MESSAGE_SORT_FIELDS = ('created_at', 'updated_at', 'id')   # a model can send any name; getattr(...) on it was a 500
+
+
 class PromptLibAPI(api_tools.APIModeHandler):
     @register_openapi(
         mcp_tool=True,
@@ -82,6 +85,8 @@ class PromptLibAPI(api_tools.APIModeHandler):
             limit = request.args.get('limit', default=10, type=int)
             offset = request.args.get('offset', default=0, type=int)
             sort_by = request.args.get('sort_by', default='created_at')
+            if sort_by not in MESSAGE_SORT_FIELDS:
+                return {'error': f"sort_by must be one of: {', '.join(MESSAGE_SORT_FIELDS)}"}, 400
             sorting_by = getattr(ConversationMessageGroup, sort_by)
             sort_order = request.args.get('sort_order', default='desc')
             sorting = desc if sort_order == 'desc' else asc

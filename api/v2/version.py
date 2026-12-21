@@ -282,6 +282,10 @@ class PromptLibAPI(api_tools.APIModeHandler):
             except (ValueError, TypeError):
                 return {"ok": False, "error": "Invalid replacement_version_id"}, 400
 
+        if request.environ.get(INTERNAL_MCP_ENVIRON_KEY):
+            from ...utils.mcp_delete_guard import version_delete_refusal  # pylint: disable=C0415
+            if reason := version_delete_refusal(project_id, version_id, bool(replacement_version_id)):
+                return {"ok": False, "error": reason}, 409
         result = self.module.delete_application_version(
             project_id, version_id, replacement_version_id=replacement_version_id
         )

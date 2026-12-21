@@ -32,4 +32,4 @@ def test_handler_applies_the_guard_only_to_mcp_calls():
     src = (pathlib.Path(__file__).resolve().parents[2] / 'api' / 'v2' / 'tool.py').read_text()
     body = src[src.index('    def delete(self, project_id, tool_id):'):]
     body = body[:body.index('return {"ok": False, "error": "Tool is not found"}')]
-    assert body.index('INTERNAL_MCP_ENVIRON_KEY') < body.index('mcp_delete_refusal') < body.index('delete_toolkit(')
+    assert body.index('INTERNAL_MCP_ENVIRON_KEY') < body.index('toolkit_delete_refusal(') < body.index('delete_toolkit(')

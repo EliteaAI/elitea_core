@@ -399,7 +399,14 @@ class McpApiToolExecutor:
         if 200 <= status_code < 300 and mcp_raw_file.is_file_response(response_headers) \
                 and _run_token_claims() is None:
             return status_code, mcp_raw_file.file_from_response(response_headers, raw_body, environ['PATH_INFO'])
-        body_data = raw_body.decode('utf-8')
+        try:
+            body_data = raw_body.decode('utf-8')
+        except UnicodeDecodeError:
+            if 200 <= status_code < 300 and mcp_raw_file.is_file_response(response_headers):
+                # a binary file under a run token: not returned (redaction reads text); a readable refusal, not a crash
+                return 415, ("This file is binary, so it is not returned to a governed run. "
+                             "Download it outside the run.")
+            raise
 
         return status_code, body_data
 

@@ -541,7 +541,11 @@ class PromptLibAPI(api_tools.APIModeHandler):
 
             return '', 204
 
-        # Delete the entire skill.
+        # Delete the entire skill. A model may not detach it from agents by deleting it (#8044).
+        if request.environ.get(INTERNAL_MCP_ENVIRON_KEY):
+            from ...utils.mcp_delete_guard import skill_delete_refusal  # pylint: disable=C0415
+            if reason := skill_delete_refusal(project_id, skill_id):
+                return {"error": reason}, 409
         try:
             delete_skill(
                 project_id=project_id,

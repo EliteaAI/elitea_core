@@ -35,7 +35,8 @@ TEXT_TYPES = ('application/json', 'application/xml', 'application/yaml', 'applic
 
 
 def is_text_type(mimetype: str) -> bool:
-    """Types a model reads as text: ``text/*``, JSON/XML/YAML and the ``+json`` / ``+xml`` families."""
+    """Types a model reads as text: ``text/*``, JSON/XML/YAML and the ``+json`` / ``+xml`` families. A missing or
+    generic type (``application/octet-stream``, which Flask gives ``.yaml``) is not text: bytes are the safe side."""
     mimetype = (mimetype or '').lower()
     return mimetype.startswith('text/') or mimetype in TEXT_TYPES or mimetype.endswith(('+json', '+xml'))
 
@@ -48,17 +49,6 @@ def is_file_response(headers) -> bool:
 def file_from_response(headers, body: bytes, path_info: str) -> RawFile:
     mimetype = next((str(v).split(';')[0].strip() for k, v in headers if str(k).lower() == 'content-type'), '')
     return RawFile(body, mimetype or DEFAULT_MIMETYPE, path_info.rstrip('/').rsplit('/', 1)[-1], path_info)
-
-
-TEXT_TYPES = ('application/json', 'application/xml', 'application/yaml', 'application/x-yaml', 'application/javascript',
-              'application/x-sh', 'application/toml', 'application/sql')
-
-
-def is_text_type(mimetype: str) -> bool:
-    """``text/*``, JSON, XML, YAML and the ``+json`` / ``+xml`` families. A missing or generic type
-    (``application/octet-stream``, which Flask gives ``.yaml``) is not text: bytes are the safe side."""
-    mimetype = (mimetype or '').lower()
-    return mimetype.startswith('text/') or mimetype in TEXT_TYPES or mimetype.endswith(('+json', '+xml'))
 
 
 def too_large_error(raw: RawFile):
