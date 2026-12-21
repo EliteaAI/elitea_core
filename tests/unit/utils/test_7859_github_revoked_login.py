@@ -224,3 +224,20 @@ def test_a_fresh_check_probes_github_and_a_401_is_revoked(tokens, monkeypatch):
             assert tokens._non_expiring_token(config, None, True, get) == "gho_x"
     assert seen[0] == "https://ghe.corp.test/api/v3/user"
     assert tokens._non_expiring_token(config, None, False, lambda *a, **k: pytest.fail("no probe")) == "gho_x"
+
+
+# --- #7923 review: a schedule's pre-run check probes a non-expiring token, so a revoke switches the trigger off --------
+
+@pytest.mark.parametrize("status,state", [(401, "expired"), (200, "ok")])
+def test_the_pre_run_check_probes_a_non_expiring_github_token(env, monkeypatch, status, state):
+    probes = []
+    monkeypatch.setitem(sys.modules, "requests", SimpleNamespace(
+        get=lambda url, **k: probes.append(url) or SimpleNamespace(status_code=status)))
+    env.stored["uuid-g"] = {"configuration_uuid": "uuid-g", "refresh_token": "gho_x", "token_kind": "access",
+                            "oauth_app_id": "app-1", "client_id": "c", "base_url": "https://api.github.com",
+                            "oauth": {"token_endpoint": "https://github.com/login/oauth/access_token"}}
+    tokens = sys.modules[f"{UTILS}.stored_oauth_tokens"]
+    monkeypatch.setitem(tokens._provider_types, "types", frozenset({"github_configuration"}))
+    monkeypatch.setitem(tokens._provider_types, "at", float("inf"))
+    assert env.prerun.check_stored_login(34, OWNER, "github_configuration", "uuid-g") == state
+    assert probes == ["https://api.github.com/user"]
