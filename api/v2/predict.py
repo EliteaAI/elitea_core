@@ -37,6 +37,7 @@ class PromptLibAPI(api_tools.APIModeHandler):  # pylint: disable=R0903
     """ API """
 
     @register_openapi(
+        mcp_tool=True,
         name="Execute a specific version of an agent or pipeline with user input — supports synchronous and asynchronous modes, returns prediction result",
         description="Execute a specific version of an agent or pipeline with user input — supports synchronous and asynchronous modes, returns prediction result. Sync responses carry the final answer as text in 'output_text' (text only, no images or other non-text content). Set 'return_chat_history': true to also get the full 'chat_history' (larger payload).",
         mcp_description="""

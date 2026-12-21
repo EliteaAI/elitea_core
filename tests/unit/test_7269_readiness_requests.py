@@ -1172,4 +1172,10 @@ def test_every_build_write_on_a_toolkit_or_a_version_is_covered(ns):
              and any(part in key[1] for part in ("elitea_core/tool", "elitea_core/version", "application",
                                                  "elitea_core/applications"))}
     covered = set(ns.governance_requests.CREATIONS) | set(ns.governance_requests.UPDATES)
-    assert build - covered == set()
+    # (#8044) a tag edit and a default-version switch change no toolkit or version definition, so readiness cannot
+    # change: filing requests for them would only re-file what was already missing
+    leaves_the_definition_alone = {
+        ("PATCH", "elitea_core/version_tags/{mode}/{project_id}/{application_id}/{version_id}"),
+        ("PATCH", "elitea_core/default_version/{mode}/{project_id}/{application_id}"),
+    }
+    assert build - covered - leaves_the_definition_alone == set()

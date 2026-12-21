@@ -178,6 +178,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
         return result.get('conversation'), 200
 
     @register_openapi(
+        mcp_tool=True,
         name="Delete Conversation",
         description="Delete a conversation by ID.",
         tags=["elitea_core/chat"],

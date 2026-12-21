@@ -178,6 +178,20 @@ ENDPOINT_OPERATIONS = {
     ("POST", "elitea_core/builder_apply/{mode}/{project_id}"): "build",
     # (#7222) the Builder's pipeline validator: checks a YAML, writes nothing
     ("POST", "elitea_core/validate_pipeline/{mode}/{project_id}"): "read",
+    # (#8044) the MCP tools added for agents and skills; a plain edit is `build`, starting a model is `run`.
+    # Deletes, publish/unpublish and their validators are NOT here on purpose: a run token is refused them until
+    # the platform decides how destructive and tenant-visible operations are classified.
+    ("POST", "elitea_core/skill/{mode}/{project_id}/{skill_id}"): "build",
+    ("PATCH", "elitea_core/skill_default_version/{mode}/{project_id}/{skill_id}"): "build",
+    ("PATCH", "elitea_core/skill_file/{mode}/{project_id}/{skill_id}/{version_id}/{path}"): "build",
+    ("POST", "elitea_core/attach_public_skill/{mode}/{project_id}"): "build",
+    ("PATCH", "elitea_core/default_version/{mode}/{project_id}/{application_id}"): "build",
+    ("PATCH", "elitea_core/version_tags/{mode}/{project_id}/{application_id}/{version_id}"): "build",
+    ("PATCH", "elitea_core/skill_version_tags/{mode}/{project_id}/{skill_id}/{version_id}"): "build",
+    ("PATCH", "elitea_core/message/{mode}/{project_id}/{message_group_uid}"): "build",
+    ("POST", "elitea_core/predict/{mode}/{project_id}/{version_id}"): "run",
+    ("POST", "elitea_core/pipeline_run/{mode}/{project_id}"): "run",
+    ("POST", "elitea_core/regenerate/{mode}/{project_id}/{message_group_uuid}"): "run",
 }
 # Credential material on the model path (#7228, C9-SEC-21). Every MCP-exposed route is ``material_in`` (its request
 # carries a secret value), ``material_out`` (its answer returns one) or ``none``. Derived from the OpenAPI registry: a

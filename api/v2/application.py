@@ -18,6 +18,12 @@ from pylon.core.tools import log
 from ...utils.folder_access import require_folder_access, APPLICATION_ENTITY_TYPES
 
 
+def _is_mcp_call() -> bool:
+    """The call came through the internal MCP executor (imported here: a module loading this handler alone needs no stub)."""
+    from ...utils.mcp_versioning import INTERNAL_MCP_ENVIRON_KEY  # pylint: disable=C0415
+    return bool(request.environ.get(INTERNAL_MCP_ENVIRON_KEY))
+
+
 class PromptLibAPI(api_tools.APIModeHandler):
     @register_openapi(
         name="Retrieve full metadata and active-version configuration of a specific agent or pipeline by name-based version lookup",
@@ -74,6 +80,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
         return result['data'], 200
 
     @register_openapi(
+        mcp_tool=True,
         name="Delete an agent or pipeline",
         description=(
             "Deletes a specific agent or pipeline version when version_name is provided, "
@@ -108,10 +115,18 @@ class PromptLibAPI(api_tools.APIModeHandler):
                 if not version:
                     return {"ok": False, "error": f"Version '{version_name}' not found"}, 404
                 version_id = version.id
+            if _is_mcp_call():
+                from ...utils.mcp_delete_guard import version_delete_refusal  # pylint: disable=C0415
+                if reason := version_delete_refusal(project_id, version_id):
+                    return {"ok": False, "error": reason}, 409
             result = self.module.delete_application_version(project_id, version_id)
             if isinstance(result, dict) and 'error' in result:
                 return {"ok": False, "error": result['error']}, 400
             return '', 204
+        if _is_mcp_call():
+            from ...utils.mcp_delete_guard import application_delete_refusal  # pylint: disable=C0415
+            if reason := application_delete_refusal(project_id, application_id):
+                return {"ok": False, "error": reason}, 409
         result = self.module.delete_application(project_id, application_id)
         if isinstance(result, dict) and 'error' in result:
             return {"ok": False, "error": result['error']}, 400
@@ -120,6 +135,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
         return {"ok": False, "error": "Application is not found"}, 400
 
     @register_openapi(
+        mcp_tool=True,
         name="Update an agent's or pipeline's top-level metadata and optionally its active version configuration in a single atomic operation",
         description="Updates the agent or pipeline metadata and its active version in a single request. The version referenced in the request body must match the agent or pipeline in the path.",
         mcp_description="""

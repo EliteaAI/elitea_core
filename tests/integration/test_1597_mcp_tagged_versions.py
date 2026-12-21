@@ -94,6 +94,12 @@ def mcp_service_module(monkeypatch):
     pipeline_execution.TriggerType = types.SimpleNamespace(MCP="mcp", API="api")   # imported by mcp_service (agent calls)
     monkeypatch.setitem(sys.modules, pipeline_execution.__name__, pipeline_execution)
 
+    raw_spec = importlib.util.spec_from_file_location(
+        "plugins.elitea_core.utils.mcp_raw_file", PLUGIN_ROOT / "utils" / "mcp_raw_file.py")
+    raw_module = importlib.util.module_from_spec(raw_spec)
+    monkeypatch.setitem(sys.modules, raw_spec.name, raw_module)
+    raw_spec.loader.exec_module(raw_module)
+
     spec = importlib.util.spec_from_file_location(
         "plugins.elitea_core.utils.mcp_service",
         PLUGIN_ROOT / "utils" / "mcp_service.py",

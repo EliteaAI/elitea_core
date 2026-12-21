@@ -78,6 +78,7 @@ def service(isolated_sys_modules):
     _module(f'{PKG}.utils.pipeline_execution', TriggerType=types.SimpleNamespace(MCP='mcp'))
     for name in ('toolkit_meta', 'toolkit_security', 'toolkits_utils'):
         _load(f'{PKG}.utils.{name}', f'utils/{name}.py')
+    _load(f'{PKG}.utils.mcp_raw_file', 'utils/mcp_raw_file.py')
     module = _load(f'{PKG}.utils.mcp_service', 'utils/mcp_service.py')
     rows = [
         {'id': 1, 'name': 'local', 'type': 'jira', 'description': '',

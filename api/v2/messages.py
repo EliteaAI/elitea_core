@@ -24,14 +24,19 @@ from ...models.enums.all import SELF_MODELLED_PARTICIPANTS
 from ...utils.sio_utils import get_chat_room
 
 from ...utils.constants import PROMPT_LIB_MODE
+from ...utils.conversation_access import check_read_access
 from ...utils.context_analytics import update_conversation_meta
 from ...utils.sio_utils import SioEvents, SioValidationError
 from ...utils.exceptions import PoolSaturationError, BudgetDoorClosedError, InputGuardrailBlockedError
 from ...utils.model_defaults import chat_request_default
 
 
+MESSAGE_SORT_FIELDS = ('created_at', 'updated_at', 'id')   # a model can send any name; getattr(...) on it was a 500
+
+
 class PromptLibAPI(api_tools.APIModeHandler):
     @register_openapi(
+        mcp_tool=True,
         name="Get Messages",
         description="Retrieve a paginated list of message groups from a conversation with optional full-text search",
         mcp_description="""
@@ -69,10 +74,19 @@ class PromptLibAPI(api_tools.APIModeHandler):
     @api_tools.endpoint_metrics
     def get(self, project_id: int, conversation_id: int, **kwargs):
         with db.get_session(project_id) as session:
+            # A private chat is for its author and the people it was shared with; anyone else learns nothing (#8044)
+            conversation = session.query(Conversation).options(
+                selectinload(Conversation.participants)
+            ).filter(Conversation.id == conversation_id).first()
+            denied = check_read_access(project_id, conversation, auth.current_user().get('id'))
+            if denied:
+                return denied
             q = request.args.get('query')
             limit = request.args.get('limit', default=10, type=int)
             offset = request.args.get('offset', default=0, type=int)
             sort_by = request.args.get('sort_by', default='created_at')
+            if sort_by not in MESSAGE_SORT_FIELDS:
+                return {'error': f"sort_by must be one of: {', '.join(MESSAGE_SORT_FIELDS)}"}, 400
             sorting_by = getattr(ConversationMessageGroup, sort_by)
             sort_order = request.args.get('sort_order', default='desc')
             sorting = desc if sort_order == 'desc' else asc

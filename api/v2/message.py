@@ -1,10 +1,12 @@
 from flask import request
 from sqlalchemy import or_
+from sqlalchemy.orm import selectinload
 
 from tools import api_tools, auth, db, config as c, MinioClient, serialize, register_openapi
 from pylon.core.tools import log
 
 from ...models.enums.all import ParticipantTypes
+from ...models.conversation import Conversation
 from ...models.message_group import ConversationMessageGroup
 from ...models.participants import Participant
 from ...models.pd.message import MessageGroupDetail, MessageGroupMetaPatch, MessageGroupEditPatch
@@ -16,7 +18,9 @@ from ...utils.constants import PROMPT_LIB_MODE
 from ...utils.sio_utils import SioEvents
 from ...models.message_items.attachment import AttachmentMessageItem
 from ...rpc.chat_all import process_attachment_message_items
-from ...utils.conversation_access import check_mentions, check_post_access, newly_mentioned_user_ids
+from ...utils.conversation_access import (
+    check_mentions, check_post_access, check_read_access, newly_mentioned_user_ids,
+)
 from ...utils.exceptions import InputGuardrailBlockedError
 from ...utils.input_guardrail import check_chat_input, participant_entity
 from ...utils.participant_utils import (
@@ -50,6 +54,7 @@ def update_message_attachments(session, project_id, message_group, attachments_i
 
 class PromptLibAPI(api_tools.APIModeHandler):
     @register_openapi(
+        mcp_tool=True,
         name="Get Message",
         description="Retrieve the full details of a single message group by its string UUID — includes all message items (text, canvases, attachments)",
         mcp_description="""
@@ -87,6 +92,15 @@ class PromptLibAPI(api_tools.APIModeHandler):
                 ).all()
                 if not rows:
                     return {"error": "Message group was not found"}, 400
+                # The group's chat decides who may read it; a private chat answers 404 to everyone else (#8044)
+                conversation = session.query(Conversation).options(
+                    selectinload(Conversation.participants)
+                ).join(
+                    ConversationMessageGroup, ConversationMessageGroup.conversation_id == Conversation.id
+                ).filter(ConversationMessageGroup.id == rows[0].id).first()
+                denied = check_read_access(project_id, conversation, auth.current_user().get('id'))
+                if denied:
+                    return denied
                 group_dicts = fetch_guarded_message_groups(
                     session, rows, log_label=f'message_group {message_group_uid}')
                 result = serialize(MessageGroupDetail.model_validate(group_dicts[0]))
@@ -98,6 +112,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
             return result, 200
 
     @register_openapi(
+        mcp_tool=True,
         name="Update Message",
         description=(
             "Edit a user message with no later AI answer, or patch its `created_entities` metadata. "
@@ -268,6 +283,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
         return result, 200
 
     @register_openapi(
+        mcp_tool=True,
         name="Delete Message",
         description="Delete a single message by UUID.",
         tags=["elitea_core/chat"],

@@ -97,6 +97,13 @@ class PromptLibAPI(api_tools.APIModeHandler):
 
             return tool_data, 200
 
+    @register_openapi(
+        name="Delete a toolkit",
+        description="Permanently deletes one toolkit instance from the project. This is separate from unlinking it from an agent version, which keeps the toolkit. Cannot be undone.",
+        tags=["elitea_core/toolkits"],
+        mcp_tool=True,
+        available_to_users=True,
+    )
     @auth.decorators.check_api({
         "permissions": ["models.applications.tool.delete"],
         "recommended_roles": {
@@ -108,6 +115,19 @@ class PromptLibAPI(api_tools.APIModeHandler):
     def delete(self, project_id, tool_id):
         with db.with_project_schema_session(project_id) as session:
             if tool := session.query(EliteATool).get(tool_id):
+                # MCP only (#8051): a model may delete an unused toolkit, never a shared or linked one.
+                # The HTTP/UI delete keeps its behaviour. Imported here so a module that loads this handler alone
+                # needs no stub for the guard.
+                from ...utils.mcp_versioning import INTERNAL_MCP_ENVIRON_KEY  # pylint: disable=C0415
+                if request.environ.get(INTERNAL_MCP_ENVIRON_KEY):
+                    from ...utils.mcp_delete_guard import toolkit_delete_refusal  # pylint: disable=C0415
+                    try:
+                        refusal = toolkit_delete_refusal(session, tool)
+                    except Exception:  # pylint: disable=W0703
+                        log.exception("toolkit %s: delete eligibility could not be checked", tool_id)
+                        refusal = "Could not verify that the toolkit is unused, so it was not deleted."
+                    if refusal:
+                        return {"ok": False, "error": refusal}, 409
                 toolkit_data = delete_toolkit(session, project_id, tool)
                 self.module.context.event_manager.fire_event(
                     ApplicationEvents.toolkit_deleted.value, toolkit_data
