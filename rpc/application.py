@@ -61,7 +61,8 @@ from ..utils.project_capabilities import ranking_offer_of, registry_of
 from ..utils.publish_utils import get_default_agent_validation_rules
 from ..utils.conversation_starters_utils import import_starters_errors
 from ..utils.skill_utils import (
-    detach_skills_for_entity_versions, delete_skill, SkillNotFoundError, SkillPublishedError,
+    detach_skills_for_entity_versions, delete_skill, published_agent_skill_ids, SkillNotFoundError,
+    SkillPublishedError, SkillUsedByPublishedAgentsError,
 )
 from ..models.skill import Skill, SkillVersion
 from ..utils.predict_utils import generate_predict_payload, PredictPayloadError, get_predict_base_url, \
@@ -1484,7 +1485,7 @@ class RPC:
                 row[0] for row in session.query(SkillVersion.skill_id).filter(
                     SkillVersion.status.in_((PublishStatus.published, PublishStatus.embedded))
                 ).distinct().all()
-            }
+            } | published_agent_skill_ids(session)
             counts['skills'] = {
                 'count': len(skill_ids),
                 'blocked': sum(1 for skill_id in skill_ids if skill_id in blocked_skills),
@@ -1503,7 +1504,7 @@ class RPC:
 
     @web.rpc("skills_delete_all")
     def skills_delete_all(self, project_id: int, time_budget: float = None) -> dict:
-        """Bulk project data delete (#7242): every skill of the project; published or embedded ones are skipped.
+        """Bulk project data delete (#7242): every skill; those published or used by published agents are skipped.
 
         Stops once time_budget seconds have passed; the ones not reached are returned as remaining.
         """
@@ -1518,7 +1519,7 @@ class RPC:
             try:
                 delete_skill(project_id, skill_id)
                 deleted += 1
-            except SkillPublishedError:
+            except (SkillPublishedError, SkillUsedByPublishedAgentsError):
                 skipped += 1
             except SkillNotFoundError:
                 continue

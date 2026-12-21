@@ -492,7 +492,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
 
     @register_openapi(
         name="Delete a skill or a specific skill version",
-        description="Without a version_id, permanently deletes the skill and all of its versions (agent attachments cascade-removed). With a version_id, deletes that specific version (cannot delete the only version or a version still attached to agents). Irreversible.",
+        description="Without a version_id, permanently deletes the skill and all of its versions and detaches it from draft agent versions; refused while a published or embedded agent version uses it. With a version_id, deletes that specific version (cannot delete the only version or a version still attached to agents). Irreversible.",
         parameters=[
             {"name": "project_id", "in": "path", "schema": {"type": "integer"}},
             {"name": "skill_id", "in": "path", "schema": {"type": "integer"}},

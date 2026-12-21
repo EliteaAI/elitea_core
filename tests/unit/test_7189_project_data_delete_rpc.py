@@ -22,7 +22,7 @@ APPLICATION_RPC = PLUGIN_ROOT / 'rpc' / 'application.py'
 APPLICATION_TOOLS = PLUGIN_ROOT / 'utils' / 'application_tools.py'
 
 HELPERS = ('_delete_application', '_application_ids_of_kind', '_blocked_application_ids')
-RPC_METHODS = ('applications_delete_by_kind', 'project_data_counts', 'toolkits_delete_by_kind')
+RPC_METHODS = ('applications_delete_by_kind', 'project_data_counts', 'toolkits_delete_by_kind', 'skills_delete_all')
 
 
 class Expr:
@@ -167,6 +167,26 @@ class FakeSession:
         return False
 
 
+class SkillPublishedError(Exception):
+    pass
+
+
+class SkillUsedByPublishedAgentsError(Exception):
+    pass
+
+
+class SkillNotFoundError(Exception):
+    pass
+
+
+def _delete_skill(state, skill_id):
+    if SKILLS[skill_id] == 'published':
+        raise SkillPublishedError(skill_id)
+    if skill_id in state.published_agent_skills:
+        raise SkillUsedByPublishedAgentsError(skill_id)
+    state.deleted_skills.append(skill_id)
+
+
 def _toolkit_kind():
     tree = ast.parse(APPLICATION_TOOLS.read_text())
     node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'toolkit_kind')
@@ -194,7 +214,9 @@ def harness():
         methods[name].decorator_list = []
         nodes.append(methods[name])
 
-    state = SimpleNamespace(session=FakeSession(APPS), events=[], fail_events=set(), clock=[0.0])
+    state = SimpleNamespace(
+        session=FakeSession(APPS), events=[], fail_events=set(), clock=[0.0], published_agent_skills=set(),
+    )
     detail = MagicMock()
     detail.from_orm.side_effect = lambda app: SimpleNamespace(model_dump=lambda **_: {'id': app.id})
     namespace = {
@@ -210,6 +232,11 @@ def harness():
         'drop_secrets_of': lambda session, project_id, uuids: None,
         'toolkit_kind': _toolkit_kind(),
         'delete_toolkit': lambda session, project_id, tool_id: {'id': tool_id},
+        'published_agent_skill_ids': lambda session: state.published_agent_skills,
+        'delete_skill': lambda project_id, skill_id: _delete_skill(state, skill_id),
+        'SkillPublishedError': SkillPublishedError,
+        'SkillUsedByPublishedAgentsError': SkillUsedByPublishedAgentsError,
+        'SkillNotFoundError': SkillNotFoundError,
         'time': SimpleNamespace(monotonic=lambda: state.clock[0]),
         'db': SimpleNamespace(get_session=lambda project_id: state.session),
         'log': MagicMock(),
@@ -222,6 +249,7 @@ def harness():
             raise RuntimeError('handler failed')
 
     state.payloads = []
+    state.deleted_skills = []
     module = SimpleNamespace(context=SimpleNamespace(event_manager=SimpleNamespace(fire_event=fire_event)))
     state.ns = namespace
     state.module = module
@@ -304,6 +332,21 @@ def test_counts_every_type_with_what_will_be_skipped(harness):
         'toolkits': {'count': 2, 'blocked': 0},
         'mcps': {'count': 2, 'blocked': 0},
     }
+
+
+def test_counts_a_skill_a_published_agent_uses_as_blocked(harness):
+    harness.published_agent_skills = {3}
+
+    assert harness.ns['project_data_counts'](harness.module, 7)['skills'] == {'count': 3, 'blocked': 2}
+
+
+def test_skills_delete_skips_a_skill_a_published_agent_uses(harness):
+    harness.published_agent_skills = {3}
+
+    result = harness.ns['skills_delete_all'](harness.module, 7)
+
+    assert result == {'deleted': 1, 'failed': 0, 'skipped': 2, 'remaining': 0}
+    assert harness.deleted_skills == [1]
 
 
 # ---------- review of #604: time budget, event handlers, payload ----------
