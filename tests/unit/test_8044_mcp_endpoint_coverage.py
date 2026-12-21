@@ -14,7 +14,7 @@ EXPOSED = {
     'skill_categories': ['get'], 'versions': ['get'], 'version': ['delete'], 'attach_public_skill': ['post'],
     'agents_with_skill': ['get'], 'publish': ['post'], 'unpublish': ['post'], 'publish_validate': ['post'],
     'publish_skill': ['post'], 'unpublish_skill': ['post'], 'publish_skill_validate': ['post'],
-    'application': ['put', 'delete'], 'default_version': ['patch'], 'tool': ['delete'],
+    'application': ['put', 'delete'], 'version_tags': ['patch'], 'skill_version_tags': ['patch'], 'default_version': ['patch'], 'tool': ['delete'],
     'messages': ['get'], 'message': ['get', 'patch', 'delete'], 'conversation': ['delete'],
     'regenerate': ['post'], 'pipeline_run': ['post'], 'predict': ['post'], 'task': ['delete'],
     'run_history_facets': ['get'], 'mcp_sync_tools': ['post'],
