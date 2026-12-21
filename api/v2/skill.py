@@ -216,6 +216,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
         return result['data'], 200
 
     @register_openapi(
+        mcp_tool=True,
         name="Create a new version for an existing skill",
         description="Creates a new (non-base) version for the skill. Version name must be unique within the skill and must not be 'base'.",
         request_body=SkillVersionCreateModel,
@@ -491,6 +492,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
         return {'ok': True}, 200
 
     @register_openapi(
+        mcp_tool=True,
         name="Delete a skill or a specific skill version",
         description="Without a version_id, permanently deletes the skill and all of its versions and detaches it from draft agent versions; refused while a published or embedded agent version uses it. With a version_id, deletes that specific version (cannot delete the only version or a version still attached to agents). Irreversible.",
         parameters=[

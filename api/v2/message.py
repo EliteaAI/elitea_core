@@ -50,6 +50,7 @@ def update_message_attachments(session, project_id, message_group, attachments_i
 
 class PromptLibAPI(api_tools.APIModeHandler):
     @register_openapi(
+        mcp_tool=True,
         name="Get Message",
         description="Retrieve the full details of a single message group by its string UUID — includes all message items (text, canvases, attachments)",
         mcp_description="""
@@ -98,6 +99,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
             return result, 200
 
     @register_openapi(
+        mcp_tool=True,
         name="Update Message",
         description=(
             "Edit a user message with no later AI answer, or patch its `created_entities` metadata. "
@@ -268,6 +270,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
         return result, 200
 
     @register_openapi(
+        mcp_tool=True,
         name="Delete Message",
         description="Delete a single message by UUID.",
         tags=["elitea_core/chat"],

@@ -32,6 +32,7 @@ from pylon.core.tools import log
 
 class PromptLibAPI(api_tools.APIModeHandler):
     @register_openapi(
+        mcp_tool=True,
         name="MCP Sync Tools",
         description="Discover and sync available tools from a remote MCP server. Supports async mode via Socket.IO.",
         tags=["elitea_core/mcp"],

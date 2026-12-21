@@ -97,6 +97,13 @@ class PromptLibAPI(api_tools.APIModeHandler):
 
             return tool_data, 200
 
+    @register_openapi(
+        name="Delete a toolkit",
+        description="Permanently deletes one toolkit instance from the project. This is separate from unlinking it from an agent version, which keeps the toolkit. Cannot be undone.",
+        tags=["elitea_core/toolkits"],
+        mcp_tool=True,
+        available_to_users=True,
+    )
     @auth.decorators.check_api({
         "permissions": ["models.applications.tool.delete"],
         "recommended_roles": {

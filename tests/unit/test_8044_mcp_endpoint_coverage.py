@@ -1,0 +1,42 @@
+"""#8044: the handlers listed here must stay exposed as MCP tools, and the ones deliberately left off must stay off.
+
+Static check on the decorator source, so it needs no running platform.
+"""
+import pathlib
+import re
+
+import pytest
+
+API = pathlib.Path(__file__).resolve().parents[2] / 'api' / 'v2'
+
+EXPOSED = {
+    'skill': ['post', 'delete'], 'skill_default_version': ['patch'], 'skill_file': ['patch'],
+    'skill_categories': ['get'], 'versions': ['get'], 'version': ['delete'], 'attach_public_skill': ['post'],
+    'agents_with_skill': ['get'], 'publish': ['post'], 'unpublish': ['post'], 'publish_validate': ['post'],
+    'publish_skill': ['post'], 'unpublish_skill': ['post'], 'publish_skill_validate': ['post'],
+    'application': ['put', 'delete'], 'default_version': ['patch'], 'tool': ['delete'],
+    'messages': ['get'], 'message': ['get', 'patch', 'delete'], 'conversation': ['delete'],
+    'regenerate': ['post'], 'pipeline_run': ['post'], 'predict': ['post'], 'task': ['delete'],
+    'run_history_facets': ['get'], 'mcp_sync_tools': ['post'],
+}
+# raw bytes, multipart upload, secrets or admin-only: see #8044
+KEPT_OFF = {'skill_import': ['post'], 'credential_form': ['post'], 'mcp_exposed_versions': ['get'],
+            'index_config': ['put'], 'skill_file': ['get']}
+
+
+def _flag(module, method):
+    lines = (API / f'{module}.py').read_text().split('\n')
+    i = next(k for k, l in enumerate(lines) if re.match(rf'    def {method}\(', l))
+    start = next(n for n in range(i - 1, max(0, i - 80), -1) if '@register_openapi(' in lines[n])
+    block = '\n'.join(lines[start:i])
+    return bool(re.search(r'mcp_tool\s*=\s*True', block))
+
+
+@pytest.mark.parametrize('module,method', [(m, x) for m, ms in EXPOSED.items() for x in ms])
+def test_exposed(module, method):
+    assert _flag(module, method)
+
+
+@pytest.mark.parametrize('module,method', [(m, x) for m, ms in KEPT_OFF.items() for x in ms])
+def test_kept_off(module, method):
+    assert not _flag(module, method)

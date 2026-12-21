@@ -2,7 +2,7 @@ from traceback import format_exc
 
 from flask import request
 
-from tools import api_tools, config as c, db, auth
+from tools import api_tools, config as c, db, auth, register_openapi
 
 from ...models.enums.all import SkillEntityTypes
 from ...utils.skill_utils import attach_public_skill_to_agents
@@ -13,6 +13,22 @@ from pylon.core.tools import log
 
 
 class PromptLibAPI(api_tools.APIModeHandler):
+    @register_openapi(
+        name="Attach a public skill to agent versions",
+        description="Attaches a public skill version to one or more agent or pipeline versions. Attaching a skill that is already attached does not create a second link. Partial success is reported per agent version in 'results'.",
+        request_body={"required": True, "content": {"application/json": {"schema": {
+            "type": "object",
+            "required": ["public_skill_id", "public_version_id", "agent_version_ids"],
+            "properties": {
+                "public_skill_id": {"type": "integer"},
+                "public_version_id": {"type": "integer"},
+                "agent_version_ids": {"type": "array", "items": {"type": "integer"}},
+                "entity_type": {"type": "string", "default": "agent"},
+            }}}}},
+        tags=["elitea_core/skills"],
+        mcp_tool=True,
+        available_to_users=True,
+    )
     @auth.decorators.check_api(
         {
             "permissions": ["models.applications.fork.post"],

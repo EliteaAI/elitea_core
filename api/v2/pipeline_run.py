@@ -13,6 +13,7 @@ from ...utils.predict_utils import PredictPayloadError
 class PromptLibAPI(api_tools.APIModeHandler):
 
     @register_openapi(
+        mcp_tool=True,
         name="Run Pipeline",
         description="Execute pipeline with optional async mode and callback URL.",
         tags=["elitea_core/applications"],

@@ -74,6 +74,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
         return result['data'], 200
 
     @register_openapi(
+        mcp_tool=True,
         name="Delete an agent or pipeline",
         description=(
             "Deletes a specific agent or pipeline version when version_name is provided, "
@@ -120,6 +121,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
         return {"ok": False, "error": "Application is not found"}, 400
 
     @register_openapi(
+        mcp_tool=True,
         name="Update an agent's or pipeline's top-level metadata and optionally its active version configuration in a single atomic operation",
         description="Updates the agent or pipeline metadata and its active version in a single request. The version referenced in the request body must match the agent or pipeline in the path.",
         mcp_description="""

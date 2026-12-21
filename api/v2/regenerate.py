@@ -36,6 +36,7 @@ from ...utils.sio_utils import get_chat_room
 
 class PromptLibAPI(api_tools.APIModeHandler):
     @register_openapi(
+        mcp_tool=True,
         name="Regenerate Message",
         description="Regenerate assistant response for a message group.",
         tags=["elitea_core/chat"],

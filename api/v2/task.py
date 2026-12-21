@@ -7,6 +7,7 @@ from pylon.core.tools import log
 
 class PromptLibAPI(api_tools.APIModeHandler):
     @register_openapi(
+        mcp_tool=True,
         name="Stop Task",
         description="Stop a running chat task for a message group.",
         tags=["elitea_core/runtime"],

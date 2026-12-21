@@ -246,6 +246,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
         return res['data'], 201
 
     @register_openapi(
+        mcp_tool=True,
         name="Delete a specific agent or pipeline version by numeric version ID — optionally reassign dependents to a replacement version",
         description="Deletes a specific agent or pipeline version. If the version is referenced by other entities, provide a replacement_version_id to reassign dependents before deletion.",
         mcp_description="""

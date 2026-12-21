@@ -32,6 +32,7 @@ from ...utils.model_defaults import chat_request_default
 
 class PromptLibAPI(api_tools.APIModeHandler):
     @register_openapi(
+        mcp_tool=True,
         name="Get Messages",
         description="Retrieve a paginated list of message groups from a conversation with optional full-text search",
         mcp_description="""
