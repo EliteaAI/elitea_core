@@ -402,7 +402,8 @@ def check_stored_login(project_id: int, owner_id: int, settings_key: str, config
         from .mcp_saved_login import discovered_token_endpoints  # pylint: disable=C0415
         token = get_access_token(this.module.get_redis_client(), login_data, login, refresh_token,
                                  save_fn=make_rotation_saver(rpc_tools.RpcMixin().rpc.timeout(5)),
-                                 discover_fn=discovered_token_endpoints, fresh=fresh)
+                                 discover_fn=discovered_token_endpoints,
+                                 fresh=fresh or login_data.get('token_kind') == 'access')
     except StoredLoginExpired:
         if settings_key == 'mcp_login_configuration':
             _drop_dead_login(project_id, configuration_uuid, credential_type, login_data['refresh_token'])

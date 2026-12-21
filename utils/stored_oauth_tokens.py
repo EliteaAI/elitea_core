@@ -189,11 +189,38 @@ def _mcp_endpoint_trusted(redis, login: dict, server_url: str, discover: Callabl
     return trusted
 
 
+def _non_expiring_token(config: dict, rejected_fp: Optional[str], fresh: bool = False,
+                        get: Optional[Callable] = None) -> str:
+    # Nothing to refresh: the provider rejecting this very token means it was revoked
+    token = config["refresh_token"]
+    # Same fingerprint as stored_login_grant.token_fp, which the SDK sends for a rejected token
+    if rejected_fp is not None and hashlib.sha256(token.encode()).hexdigest()[:16] == rejected_fp:
+        raise StoredLoginExpired(config["configuration_uuid"], "revoked")
+    if fresh and _revoked_at_github(config, token, get):
+        raise StoredLoginExpired(config["configuration_uuid"], "revoked")
+    return token
+
+
+def _revoked_at_github(config: dict, token: str, get: Optional[Callable]) -> bool:
+    """A fresh check (pre-run) asks GitHub once; only a 401 counts, any other failure is transient."""
+    base = str(config.get("base_url") or "https://api.github.com").strip().rstrip("/")
+    if get is None:
+        import requests  # pylint: disable=C0415
+        get = requests.get
+    try:
+        reply = get(f"{base}/user", headers={"Authorization": f"Bearer {token}"}, timeout=10)
+    except Exception:  # pylint: disable=W0703
+        return False
+    return getattr(reply, "status_code", None) == 401
+
+
 def get_access_token(redis, config: dict, login: dict, refresh_fn: Callable, sleep: Callable = time.sleep,
                      save_fn: Optional[Callable] = None, discover_fn: Optional[Callable] = None,
                      fresh: bool = False, rejected_fp: Optional[str] = None) -> Optional[str]:
     """Cached access token for the stored login, refreshed at most once per lifetime; None on a transient error.
     `fresh` (#7859) skips the cache; `rejected_fp` (#7916) serves a cached token other than the rejected one."""
+    if config.get("token_kind") == "access":
+        return _non_expiring_token(config, rejected_fp, fresh)
     suffix = f"{config['configuration_uuid']}:{_login_fingerprint(config, login)}"
     cache_key, lock_key = f"{CACHE_PREFIX}{suffix}", f"{LOCK_PREFIX}{suffix}"
     if rejected_fp is not None:

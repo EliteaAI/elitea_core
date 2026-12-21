@@ -173,3 +173,71 @@ def test_7920_an_oauth_error_code_still_wins_over_a_message(oauth):
     with pytest.raises(oauth.module.TokenRefreshError) as raised:
         oauth.refresh()
     assert raised.value.error == "invalid_grant"
+
+
+# --- #7923: a refused code exchange (HTTP 200 + error) is a failure, never a saved login ------------------------------
+
+def test_a_github_200_error_on_code_exchange_raises(oauth):
+    oauth.response = Response(200, {"error": "bad_verification_code", "error_description": "The code is incorrect"})
+    with pytest.raises(ValueError, match="code is incorrect"):
+        oauth.module.exchange_token(token_endpoint="https://github.com/login/oauth/access_token", code="c",
+                                    redirect_uri="https://x/cb", client_id="c", client_secret="s")
+
+
+def test_a_github_code_exchange_with_a_token_is_returned(oauth):
+    oauth.response = Response(200, {"access_token": "ghu_x", "refresh_token": "ghr_x"})
+    assert oauth.module.exchange_token(token_endpoint="https://github.com/login/oauth/access_token", code="c",
+                                       redirect_uri="https://x/cb", client_id="c", client_secret="s")["access_token"]
+
+
+# --- #7923 D12: a non-expiring OAuth App token is served as is; its own rejection means revoked ----------------------
+
+def test_a_non_expiring_token_is_served_without_any_refresh(tokens):
+    config = {"configuration_uuid": "uuid-g", "refresh_token": "gho_x", "token_kind": "access"}
+    no_refresh = lambda **k: pytest.fail("a non-expiring token is never refreshed")
+    assert tokens.get_access_token(FakeRedis(), config, {}, no_refresh) == "gho_x"
+    other_fp = "0" * 16
+    assert tokens.get_access_token(FakeRedis(), config, {}, no_refresh, rejected_fp=other_fp) == "gho_x"
+
+
+def test_a_rejected_non_expiring_token_is_a_revoked_login(tokens):
+    import hashlib
+    config = {"configuration_uuid": "uuid-g", "refresh_token": "gho_x", "token_kind": "access"}
+    fp = hashlib.sha256(b"gho_x").hexdigest()[:16]
+    with pytest.raises(tokens.StoredLoginExpired):
+        tokens.get_access_token(FakeRedis(), config, {}, lambda **k: pytest.fail("no refresh"), rejected_fp=fp)
+
+
+def test_a_fresh_check_probes_github_and_a_401_is_revoked(tokens, monkeypatch):
+    # Pre-run (fresh) of a classic token: one GET /user; 401 = revoked, anything else = keep the token
+    config = {"configuration_uuid": "uuid-g", "refresh_token": "gho_x", "token_kind": "access",
+              "base_url": "https://ghe.corp.test/api/v3"}
+    seen = []
+    for status, revoked in ((401, True), (200, False), (502, False)):
+        monkeypatch.setattr(tokens, "_revoked_at_github", tokens._revoked_at_github)
+        reply = SimpleNamespace(status_code=status)
+        get = lambda url, **kw: (seen.append(url), reply)[1]
+        if revoked:
+            with pytest.raises(tokens.StoredLoginExpired):
+                tokens._non_expiring_token(config, None, True, get)
+        else:
+            assert tokens._non_expiring_token(config, None, True, get) == "gho_x"
+    assert seen[0] == "https://ghe.corp.test/api/v3/user"
+    assert tokens._non_expiring_token(config, None, False, lambda *a, **k: pytest.fail("no probe")) == "gho_x"
+
+
+# --- #7923 review: a schedule's pre-run check probes a non-expiring token, so a revoke switches the trigger off --------
+
+@pytest.mark.parametrize("status,state", [(401, "expired"), (200, "ok")])
+def test_the_pre_run_check_probes_a_non_expiring_github_token(env, monkeypatch, status, state):
+    probes = []
+    monkeypatch.setitem(sys.modules, "requests", SimpleNamespace(
+        get=lambda url, **k: probes.append(url) or SimpleNamespace(status_code=status)))
+    env.stored["uuid-g"] = {"configuration_uuid": "uuid-g", "refresh_token": "gho_x", "token_kind": "access",
+                            "oauth_app_id": "app-1", "client_id": "c", "base_url": "https://api.github.com",
+                            "oauth": {"token_endpoint": "https://github.com/login/oauth/access_token"}}
+    tokens = sys.modules[f"{UTILS}.stored_oauth_tokens"]
+    monkeypatch.setitem(tokens._provider_types, "types", frozenset({"github_configuration"}))
+    monkeypatch.setitem(tokens._provider_types, "at", float("inf"))
+    assert env.prerun.check_stored_login(34, OWNER, "github_configuration", "uuid-g") == state
+    assert probes == ["https://api.github.com/user"]
