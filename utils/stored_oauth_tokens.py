@@ -88,8 +88,10 @@ def _provider_login(config: dict) -> Optional[dict]:
     endpoint = (oauth.get("token_endpoint") or "").strip() if isinstance(oauth, dict) else ""
     if not endpoint.startswith(("https://", "http://")):
         return None
+    # An Entra login names its resource on refresh, or Entra returns a Graph token (#7922)
+    scopes = [s for s in (oauth.get("scopes") or []) if s and s != "offline_access"]
     return {"authority": endpoint, "token_endpoint": endpoint, "token_key": oauth.get("provider") or endpoint,
-            "scope": None, "expired_errors": tuple(oauth.get("expired_errors") or ())}
+            "scope": " ".join(["offline_access", *scopes]) if scopes else None, "expired_errors": tuple(oauth.get("expired_errors") or ())}
 
 
 STATIC_LOGIN_RESOLVERS = {**{key: _graph_login for key in GRAPH_CONFIGURATION_KEYS},

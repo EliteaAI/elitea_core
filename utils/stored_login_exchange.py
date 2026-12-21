@@ -164,7 +164,7 @@ def save_signed_in_login(project_id: int, target: dict, token_data: dict, post_l
 
 # Known types, used when the registry cannot be read; a failed read must not refuse every sign-in
 KNOWN_SERVER_SAVED_TYPES = frozenset({MCP_LOGIN_TYPE, "dataverse", "teams", "outlook", "sharepoint", "ms_graph",
-                                      "jira", "confluence", "github"})
+                                      "jira", "confluence", "github", "ado"})
 
 
 def is_server_saved(credential_type: Optional[str], login_types: Callable = None) -> bool:
