@@ -15,6 +15,7 @@ from ..utils.exceptions import AdmissionDenied, InputGuardrailBlockedError, Pool
 from .internal_tools import MCP_CURRENT_PROJECT_SUFFIXES, MCP_PROJECT_SCOPED_SUFFIXES
 from .mcp_session import SseSession
 from .mcp_versioning import INTERNAL_MCP_ENVIRON_KEY
+from . import mcp_raw_file
 from .pipeline_execution import TriggerType
 
 
@@ -174,7 +175,8 @@ class McpApiToolExecutor:
 
             parsed = McpApiToolExecutor._parse_response(status_code, body_data)
             claims = _run_token_claims()
-            if claims is not None and method in ("GET", "HEAD") and "result" in parsed:
+            if claims is not None and method in ("GET", "HEAD") and "result" in parsed \
+                    and not isinstance(parsed["result"], mcp_raw_file.RawFile):
                 # (#7228) a stored toolkit secret never reaches a run token's read: redacted, the read itself served
                 from .internal_obo import redact_for_run  # pylint: disable=C0415
                 parsed["result"] = redact_for_run(parsed["result"], path_params.get("project_id"), claims.get("uid"))
@@ -375,10 +377,12 @@ class McpApiToolExecutor:
             raise RuntimeError("API app not found in context")
 
         response_status = [None]
+        response_headers = []
         response_body = []
 
-        def start_response(status, _headers, _exc_info=None):
+        def start_response(status, headers, _exc_info=None):
             response_status[0] = status
+            response_headers[:] = headers
             return response_body.append
 
         app_iter = api_app(environ, start_response)
@@ -390,13 +394,19 @@ class McpApiToolExecutor:
                 app_iter.close()
 
         status_code = int(response_status[0].split()[0]) if response_status[0] else 500
-        body_data = b''.join(response_body).decode('utf-8')
+        raw_body = b''.join(response_body)
+        # (#8053) a file keeps its bytes; only an answer that is not a file is text
+        if 200 <= status_code < 300 and mcp_raw_file.is_file_response(response_headers):
+            return status_code, mcp_raw_file.file_from_response(response_headers, raw_body, environ['PATH_INFO'])
+        body_data = raw_body.decode('utf-8', errors='replace')
 
         return status_code, body_data
 
     @staticmethod
-    def _parse_response(status_code: int, body_data: str) -> dict:
+    def _parse_response(status_code: int, body_data) -> dict:
         """Parse API response body and return result or error dict."""
+        if isinstance(body_data, mcp_raw_file.RawFile):
+            return {"result": body_data}
         if 200 <= status_code < 300:
             try:
                 result_data = json.loads(body_data) if body_data else {}
@@ -447,6 +457,7 @@ class McpService:
 
     def __handle_call_tool_request(self, request: types.CallToolRequest):
         response_content = ""
+        file_content = None
         try:
             exposed = self.__get_exposed_version_by_tool_name(request.params.name)
             toolkit_claim = None if self.__is_dispatched_to_agent_first(exposed) \
@@ -502,7 +513,14 @@ class McpService:
                     self.__session_scoped_path_params()
                 )
                 if "error" not in result:
-                    response_content = json.dumps(_with_governance(result))
+                    answer = result.get("result")
+                    if isinstance(answer, mcp_raw_file.RawFile):
+                        if refusal := mcp_raw_file.too_large_error(answer):
+                            result = {"error": refusal}
+                        else:
+                            file_content = mcp_raw_file.to_content(answer)
+                    else:
+                        response_content = json.dumps(_with_governance(result))
             else:
                 result = {"error": f"Version matching failure for {request.params.name}"}
         except _RunTokenRefusal as e:
@@ -534,7 +552,8 @@ class McpService:
         #
         # Without isError the client cannot tell a failure from output (#6401).
         call_tool_result = _jrpc_server_response(request.id, types.CallToolResult(
-            content=[types.TextContent(type="text", text=response_content)],
+            content=file_content if file_content is not None and not is_error
+            else [types.TextContent(type="text", text=response_content)],
             isError=is_error,
         ))
         #

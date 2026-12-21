@@ -14,6 +14,8 @@ from ...models.pd.tool import ToolDetails, ToolAPIUpdateModel, ToolUpdateRelatio
 
 from ...utils.constants import PROMPT_LIB_MODE
 from ...utils.discovery_switch import with_stored_discovery_switch
+from ...utils.mcp_versioning import INTERNAL_MCP_ENVIRON_KEY
+from ...utils.toolkit_delete_guard import delete_refusal
 from ...models.enums.all import ToolEntityTypes
 from ...models.enums.all import AgentTypes
 
@@ -29,6 +31,14 @@ from ...utils.application_tools import (
 )
 from ...utils.folder_access import require_folder_access, entity_access_error, TOOLKIT_ENTITY_TYPES
 from ...utils.permissions import ProjectPermissionChecker
+
+
+def mcp_delete_refusal(session, tool) -> str | None:
+    linked = session.query(EntityToolMapping).filter(EntityToolMapping.tool_id == tool.id).count()
+    attached = session.query(ApplicationVersion).filter(
+        ApplicationVersion.meta['attachment_toolkit_id'].astext == str(tool.id)
+    ).count()
+    return delete_refusal(bool((tool.meta or {}).get('shared')), linked, attached)
 
 
 class PromptLibAPI(api_tools.APIModeHandler):
@@ -115,6 +125,16 @@ class PromptLibAPI(api_tools.APIModeHandler):
     def delete(self, project_id, tool_id):
         with db.with_project_schema_session(project_id) as session:
             if tool := session.query(EliteATool).get(tool_id):
+                # MCP only (#8051): a model may delete an unused toolkit, never a shared or linked one.
+                # The HTTP/UI delete keeps its behaviour.
+                if request.environ.get(INTERNAL_MCP_ENVIRON_KEY):
+                    try:
+                        refusal = mcp_delete_refusal(session, tool)
+                    except Exception:  # pylint: disable=W0703
+                        log.exception("toolkit %s: delete eligibility could not be checked", tool_id)
+                        refusal = "Could not verify that the toolkit is unused, so it was not deleted."
+                    if refusal:
+                        return {"ok": False, "error": refusal}, 409
                 toolkit_data = delete_toolkit(session, project_id, tool)
                 self.module.context.event_manager.fire_event(
                     ApplicationEvents.toolkit_deleted.value, toolkit_data
