@@ -63,6 +63,7 @@ def wizard():
     _module(f'{PKG}.models.pd.import_wizard', IMPORT_MODEL_ENTITY_MAPPER={}, DEPRECATED_ENTITIES=())
     _module(f'{PKG}.models.pd.skill', SkillImportResultModel=None)
     _module(f'{PKG}.models.pd.tool', local_mcp_claim_holds=lambda *args: False)
+    _module(f'{PKG}.utils.application_tools', wrap_provider_hub_secret_fields=None)
     _module(f'{PKG}.utils.toolkit_meta', is_local_mcp=lambda meta: False, with_local_mcp=lambda meta, local_mcp: dict(meta or {}))
     _module(
         f'{PKG}.utils.skill_utils', attach_skill_to_agent=attach_skill_to_agent,

@@ -94,6 +94,7 @@ class ApplicationToolImportModel(ToolImportModelBase):
 class OtherToolImportModel(ToolImportModelBase):
     type: str = Field(pattern=r'^(?!application).*')
     settings: dict
+    selected_tools: Optional[list] = None
 
     model_config = ConfigDict(regex_engine='python-re')
 

@@ -6,6 +6,7 @@ from sqlalchemy import Integer
 from ..models.pd.import_wizard import IMPORT_MODEL_ENTITY_MAPPER, DEPRECATED_ENTITIES
 from ..models.pd.skill import SkillImportResultModel
 from ..models.pd.tool import local_mcp_claim_holds
+from ..utils.application_tools import wrap_provider_hub_secret_fields
 from ..utils.toolkit_meta import is_local_mcp, with_local_mcp
 from ..utils.skill_utils import attach_skill_to_agent, SkillError, SkillLimitExceededError
 from ..utils.export_import_utils import (
@@ -139,7 +140,7 @@ def _create_minimal_toolkit(project_id: int, author_id: int, toolkit_type: str, 
     validation (e.g., missing credentials). The toolkit is created as a placeholder
     that users can configure later.
 
-    Returns dict with 'id' of created toolkit.
+    Returns dict with 'id', 'type', 'name' and 'meta' of created toolkit.
     """
     from ..models.all import EliteATool
 
@@ -167,7 +168,7 @@ def _create_minimal_toolkit(project_id: int, author_id: int, toolkit_type: str, 
         session.commit()
 
         log.info(f"[IMPORT] Created minimal toolkit {toolkit_type}/{toolkit_name} with id {toolkit.id} (missing credentials)")
-        return {'id': toolkit.id}
+        return {'id': toolkit.id, 'type': toolkit_type, 'name': toolkit_name, 'meta': toolkit_meta}
 
 
 def _sanitize_credential_settings(settings: dict, project_id: int = None) -> dict:
@@ -219,6 +220,41 @@ def _sanitize_credential_settings(settings: dict, project_id: int = None) -> dic
             sanitized[key] = value
 
     return sanitized
+
+
+def _create_standalone_toolkit(payload: dict, project_id: int, author_id: int) -> dict:
+    """Create a toolkit from its export; one whose credential the project lacks is created to be configured later."""
+    meta = {key: value for key, value in (payload.get('meta') or {}).items()
+            if key not in ('import_incomplete', 'import_note')}
+    settings = _sanitize_credential_settings(payload['settings'])
+    selected_tools = settings.get('selected_tools') or payload.get('selected_tools') or []
+    try:
+        toolkit = rpc_tools.RpcMixin().rpc.call.applications_import_toolkit(
+            payload={**payload, 'settings': settings, 'meta': meta},
+            project_id=project_id,
+            author_id=author_id
+        )
+    except RuntimeError as ex:
+        if 'credential_not_found' not in str(ex):
+            raise
+        wrap_provider_hub_secret_fields(payload['type'], settings, project_id)
+        return _create_minimal_toolkit(
+            project_id=project_id,
+            author_id=author_id,
+            toolkit_type=payload['type'],
+            toolkit_name=payload.get('name') or payload['type'],
+            description=payload.get('description') or '',
+            settings=settings,
+            selected_tools=selected_tools,
+            meta=meta
+        )
+    if selected_tools:
+        _update_toolkit_selected_tools(
+            project_id=project_id,
+            toolkit_id=toolkit['id'],
+            selected_tools=selected_tools
+        )
+    return toolkit
 
 
 def _collect_agent_skill_attachments(item: dict, app_name: str, item_index: int) -> Optional[tuple]:
@@ -741,21 +777,11 @@ class RPC:
                             selected_tools=selected_tools
                         )
                 else:
-                    # Create new toolkit
-                    r = rpc_call.applications_import_toolkit(
+                    r = _create_standalone_toolkit(
                         payload=toolkit.dict_import_uuid_resolved(postponed_id_mapper),
                         project_id=project_id,
                         author_id=author_id
                     )
-
-                    # Update selected_tools for newly created toolkit (not preserved during creation)
-                    selected_tools = toolkit.settings.get('selected_tools', []) if hasattr(toolkit.settings, 'get') else getattr(toolkit.settings, 'selected_tools', [])
-                    if selected_tools:
-                        _update_toolkit_selected_tools(
-                            project_id=project_id,
-                            toolkit_id=r['id'],
-                            selected_tools=selected_tools
-                        )
 
                 result['toolkits'].append(_wrap_import_result(item_index, r))
                 postponed_id_mapper.update(toolkit.map_postponed_ids(imported_entity=r))
