@@ -160,6 +160,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
         Error: HTTP 400 'Version is published' → unpublish first, then update.
         """,
         request_body=ApplicationUpdateModel,
+        path_suffix_override='<string:mode>/<int:project_id>/<int:application_id>',
         tags=["elitea_core/applications"],
         available_to_users=True,
     )

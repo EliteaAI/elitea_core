@@ -272,6 +272,36 @@ def test_a_filename_may_hold_folders_but_no_dot_segment(service):
     assert "plain path segment" in refused["error"] and len(service.sent) == 1
 
 
+def skill_file_tool(method):
+    tool_ = tool(method, "/api/v2/elitea_core/skill_file/{mode}/{project_id}/{skill_id}/{version_id}/{path}")
+    tool_["parameters"] += [{"name": "skill_id", "in": "path", "schema": {"type": "integer"}},
+                            {"name": "version_id", "in": "path", "schema": {"type": "integer"}},
+                            {"name": "path", "in": "path", "schema": {"type": "string"}}]
+    return tool_
+
+
+@pytest.mark.parametrize("under_run_token", [True, False])
+@pytest.mark.parametrize("path", ["NOTES.md", "references/guide.md"])
+@pytest.mark.parametrize("method,body", [("PUT", {"content": "hi"}), ("PATCH", {"new_path": "b.md"}), ("DELETE", {})])
+def test_a_skill_file_write_reaches_its_route_in_any_folder(service, method, body, path, under_run_token):
+    if under_run_token:
+        service.flask.g.internal_obo = dict(CLAIMS)
+    arguments = {"project_id": 1, "skill_id": 2, "version_id": 3, "path": path, **body}
+    assert service.executor.execute(skill_file_tool(method), arguments) == {"result": {}}
+    [environ] = service.sent
+    assert environ["REQUEST_METHOD"] == method
+    assert environ["PATH_INFO"] == f"/api/v2/elitea_core/skill_file/prompt_lib/1/2/3/{path}"
+    assert [check[0] for check in service.checks] == (["build"] if under_run_token else [])
+
+
+@pytest.mark.parametrize("method", ["PUT", "DELETE"])
+def test_a_skill_file_write_without_the_build_operation_is_refused(service, method):
+    service.flask.g.internal_obo = dict(CLAIMS, scope=["read"])
+    result = service.executor.execute(skill_file_tool(method), {
+        "project_id": 1, "skill_id": 2, "version_id": 3, "path": "references/guide.md"})
+    assert result["error"].startswith("INTERNAL_SCOPE_DENIED") and service.sent == []
+
+
 def test_without_a_run_token_nothing_is_checked_or_marked(service):
     result = service.executor.execute(tool("POST", "/api/v2/configurations/configurations/{project_id}"),
                                       {"project_id": 1})
