@@ -4,7 +4,9 @@ admin block list like every listed schema.
 The real ``utils/mcp_service.py`` runs on the real ``utils/toolkits_utils.py``, ``utils/toolkit_security.py`` and
 ``utils/toolkit_meta.py``; the module registry (static, provider hub and local server schemas) is a fake.
 """
+import importlib
 import importlib.util
+import json
 import pathlib
 import sys
 import types
@@ -13,6 +15,7 @@ import pytest
 
 PLUGIN_ROOT = pathlib.Path(__file__).resolve().parents[2]
 PKG = 'plugins_7876_mcp_service'
+PNG = b'\x89PNG'
 
 
 def _module(name, **attrs):
@@ -117,3 +120,51 @@ def test_all_toolkits_expose_each_rows_own_schemas_without_the_blocked_tool(serv
         'local_delete_issue': {},
         'builtin_get_issue': {'title': 'built-in get_issue'},
     }
+
+
+@pytest.fixture
+def mounted_api(service):
+    """The real executor over real Werkzeug routing: a skill file write that reports its path, and a file download."""
+    for name in [name for name in sys.modules if name.split('.')[0] in ('werkzeug', 'markupsafe')]:
+        del sys.modules[name]
+    routing = importlib.import_module('werkzeug.routing')
+    wrappers = importlib.import_module('werkzeug.wrappers')
+    routes = routing.Map([
+        routing.Rule('/api/v2/skill_file/<int:version_id>/<path:path>', endpoint='write'),
+        routing.Rule('/api/v2/artifact/<path:filename>', endpoint='download')])
+    received = []
+
+    def api_app(environ, start_response):
+        endpoint, arguments = routes.bind_to_environ(environ).match()
+        if endpoint == 'write':
+            received.append(arguments['path'])
+            response = wrappers.Response(json.dumps(arguments), mimetype='application/json')
+        else:
+            response = wrappers.Response(PNG, mimetype='image/png', headers={'Content-Disposition': 'attachment'})
+        return response(environ, start_response)
+
+    _module('flask', g=types.SimpleNamespace(), request=types.SimpleNamespace(headers={}, cookies={}),
+            has_request_context=lambda: True)
+    module = sys.modules[f'{PKG}.utils.mcp_service']
+    module.this.module.context = types.SimpleNamespace(app_router=types.SimpleNamespace(map={'/api/': api_app}))
+    return types.SimpleNamespace(execute=module.McpApiToolExecutor.execute, received=received)
+
+
+@pytest.mark.parametrize('path', ['references/guide.md', 'references/é.md', 'references/è.md', 'ссылки/資料.md'])
+def test_a_file_path_reaches_the_route_as_the_model_wrote_it(mounted_api, path):
+    tool = {'method': 'put', 'path': '/api/v2/skill_file/{version_id}/{path}', 'parameters': [
+        {'name': 'version_id', 'in': 'path', 'schema': {'type': 'integer'}},
+        {'name': 'path', 'in': 'path', 'schema': {'type': 'string'}}]}
+
+    assert mounted_api.execute(tool, {'version_id': 3, 'path': path, 'content': 'hi'}) == {
+        'result': {'version_id': 3, 'path': path}}
+    assert mounted_api.received == [path]
+
+
+def test_a_downloaded_file_keeps_its_non_ascii_name(mounted_api):
+    tool = {'method': 'get', 'path': '/api/v2/artifact/{filename}', 'parameters': [
+        {'name': 'filename', 'in': 'path', 'schema': {'type': 'string'}}]}
+
+    downloaded = mounted_api.execute(tool, {'filename': 'отчёт/é.png'})['result']
+
+    assert (downloaded.name, downloaded.data) == ('é.png', PNG)

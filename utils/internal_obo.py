@@ -179,11 +179,10 @@ ENDPOINT_OPERATIONS = {
     # (#7222) the Builder's pipeline validator: checks a YAML, writes nothing
     ("POST", "elitea_core/validate_pipeline/{mode}/{project_id}"): "read",
     # (#8044) the MCP tools added for agents and skills; a plain edit is `build`, starting a model is `run`.
-    # Deletes, publish/unpublish and their validators are NOT here on purpose: a run token is refused them until
-    # the platform decides how destructive and tenant-visible operations are classified.
     ("POST", "elitea_core/skill/{mode}/{project_id}/{skill_id}"): "build",
     ("PATCH", "elitea_core/skill_default_version/{mode}/{project_id}/{skill_id}"): "build",
     ("PATCH", "elitea_core/skill_file/{mode}/{project_id}/{skill_id}/{version_id}/{path}"): "build",
+    ("PUT", "elitea_core/skill_file/{mode}/{project_id}/{skill_id}/{version_id}/{path}"): "build",
     ("POST", "elitea_core/attach_public_skill/{mode}/{project_id}"): "build",
     ("PATCH", "elitea_core/default_version/{mode}/{project_id}/{application_id}"): "build",
     ("PATCH", "elitea_core/version_tags/{mode}/{project_id}/{application_id}/{version_id}"): "build",
@@ -193,6 +192,22 @@ ENDPOINT_OPERATIONS = {
     ("POST", "elitea_core/pipeline_run/{mode}/{project_id}"): "run",
     ("POST", "elitea_core/regenerate/{mode}/{project_id}/{message_group_uuid}"): "run",
 }
+# (#8044) MCP-exposed writes left out of the map on purpose: a run token is refused them until the platform decides how
+# destructive and tenant-visible operations are classified. The startup check does not report them.
+REFUSED_FOR_RUNS = frozenset({
+    ("DELETE", "elitea_core/conversation/{mode}/{project_id}/{conversation_id}"),
+    ("DELETE", "elitea_core/message/{mode}/{project_id}/{message_group_uid}"),
+    ("DELETE", "elitea_core/skill_file/{mode}/{project_id}/{skill_id}/{version_id}/{path}"),
+    ("DELETE", "elitea_core/task/{mode}/{project_id}/{message_group_uuid}"),
+    ("DELETE", "elitea_core/tool/{mode}/{project_id}/{tool_id}"),
+    ("DELETE", "elitea_core/version/{mode}/{project_id}/{application_id}/{version_id}"),
+    ("POST", "elitea_core/publish/{mode}/{project_id}/{version_id}"),
+    ("POST", "elitea_core/publish_validate/{mode}/{project_id}/{version_id}"),
+    ("POST", "elitea_core/unpublish/{mode}/{project_id}/{version_id}"),
+    ("POST", "elitea_core/publish_skill/{mode}/{project_id}/{skill_id}/{version_id}"),
+    ("POST", "elitea_core/publish_skill_validate/{mode}/{project_id}/{skill_id}/{version_id}"),
+    ("POST", "elitea_core/unpublish_skill/{mode}/{project_id}/{skill_id}/{version_id}"),
+})
 # Credential material on the model path (#7228, C9-SEC-21). Every MCP-exposed route is ``material_in`` (its request
 # carries a secret value), ``material_out`` (its answer returns one) or ``none``. Derived from the OpenAPI registry: a
 # request or response schema with a secret-typed field (``format: password`` or ``writeOnly``, what ``SecretStr``
@@ -1167,13 +1182,16 @@ def check_targets(values, target, tool_name) -> None:
 
 
 def unmapped_writes(api_tools) -> list:
-    """The MCP-exposed writes (``openapi_registry.get_mcp_api_tools()``) the operation map does not know: each is
-    refused at run time. Checked at startup so a map that lags the registry shows up in the log, not in a chat."""
+    """The MCP-exposed writes (``openapi_registry.get_mcp_api_tools()``) neither in the operation map nor in
+    ``REFUSED_FOR_RUNS``: each is refused at run time by omission. Checked at startup so a map that lags the registry
+    shows up in the log, not in a chat."""
     missing = []
     for tool in api_tools or []:
-        method = str(tool.get("method", "")).upper()
-        if method and method not in READ_METHODS and operation_of(method, tool.get("path")) is None:
-            missing.append(f"{method} {endpoint_key(tool.get('path'))}")
+        method, key = str(tool.get("method", "")).upper(), endpoint_key(tool.get("path"))
+        if not method or method in READ_METHODS or (method, key) in REFUSED_FOR_RUNS:
+            continue
+        if operation_of(method, key) is None:
+            missing.append(f"{method} {key}")
     return sorted(set(missing))
 
 

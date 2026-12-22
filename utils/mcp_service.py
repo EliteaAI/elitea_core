@@ -21,7 +21,7 @@ from .pipeline_execution import TriggerType
 
 # Path parameters an API declares as ``<path:...>`` (an artifact's ``filename`` in a folder): several segments, each
 # of them checked as one
-MULTI_SEGMENT_PATH_PARAMS = frozenset({"filename"})
+MULTI_SEGMENT_PATH_PARAMS = frozenset({"filename", "path"})
 
 
 def _path_segment(name, value) -> str:
@@ -275,11 +275,7 @@ class McpApiToolExecutor:
         if unresolved:
             raise ValueError(f"Missing required path parameter(s): {', '.join(unresolved)}")
 
-        url_path = path_template
-        for param_name, param_value in path_params.items():
-            url_path = url_path.replace(f"{{{param_name}}}", _path_segment(param_name, param_value))
-
-        return url_path
+        return re.sub(r"{([^}]+)}", lambda found: _path_segment(found[1], path_params[found[1]]), path_template)
 
     @staticmethod
     def _build_wsgi_environ(method: str, url_path: str, query_params: dict, body_params: dict) -> dict:
@@ -294,7 +290,7 @@ class McpApiToolExecutor:
 
         environ = {
             'REQUEST_METHOD': method,
-            'PATH_INFO': url_path,
+            'PATH_INFO': url_path.encode('utf-8').decode('latin-1'),
             # doseq repeats the key for list values ("fname[]=a&fname[]=b"), which is what
             # request.args.getlist() on the receiving endpoint expects.
             'QUERY_STRING': urlencode(query_params, doseq=True) if query_params else '',
@@ -398,7 +394,8 @@ class McpApiToolExecutor:
         # the text path as before: redact_for_run reads it as JSON, and a file must not skip that redaction.
         if 200 <= status_code < 300 and mcp_raw_file.is_file_response(response_headers) \
                 and _run_token_claims() is None:
-            return status_code, mcp_raw_file.file_from_response(response_headers, raw_body, environ['PATH_INFO'])
+            url_path = environ['PATH_INFO'].encode('latin-1').decode('utf-8')
+            return status_code, mcp_raw_file.file_from_response(response_headers, raw_body, url_path)
         try:
             body_data = raw_body.decode('utf-8')
         except UnicodeDecodeError:

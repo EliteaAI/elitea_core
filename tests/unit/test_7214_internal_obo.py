@@ -599,6 +599,7 @@ EXPOSED_WRITES = [
     ("POST", "elitea_core/skill/{mode}/{project_id}/{skill_id}", "build"),
     ("PATCH", "elitea_core/skill_default_version/{mode}/{project_id}/{skill_id}", "build"),
     ("PATCH", "elitea_core/skill_file/{mode}/{project_id}/{skill_id}/{version_id}/{path}", "build"),
+    ("PUT", "elitea_core/skill_file/{mode}/{project_id}/{skill_id}/{version_id}/{path}", "build"),
     ("POST", "elitea_core/attach_public_skill/{mode}/{project_id}", "build"),
     ("PATCH", "elitea_core/default_version/{mode}/{project_id}/{application_id}", "build"),
     ("PATCH", "elitea_core/version_tags/{mode}/{project_id}/{application_id}/{version_id}", "build"),
@@ -935,6 +936,13 @@ def test_the_startup_check_names_unmapped_writes(ns):
              {"method": "get", "path": "/api/v2/x/{project_id}"},
              {"method": "post", "path": "/api/v2/elitea_core/new_thing/{mode}/{project_id}"}]
     assert obo(ns).unmapped_writes(tools) == ["POST elitea_core/new_thing/{mode}/{project_id}"]
+
+
+def test_a_write_refused_on_purpose_is_unknown_to_the_map_and_not_reported_at_startup(ns):
+    refused = {tuple(entry.split(" ", 1)) for entries in REGISTRY["refused_for_runs"].values() for entry in entries}
+    assert obo(ns).REFUSED_FOR_RUNS == refused
+    assert {obo(ns).operation_of(method, path) for method, path in refused} == {None}
+    assert obo(ns).unmapped_writes([{"method": m.lower(), "path": f"/api/v2/{p}"} for m, p in refused]) == []
 
 
 # --- round 2: log volume ------------------------------------------------------------------------------------------

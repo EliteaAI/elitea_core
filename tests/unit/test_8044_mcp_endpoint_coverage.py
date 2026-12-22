@@ -2,6 +2,7 @@
 
 Static check on the decorator source, so it needs no running platform.
 """
+import ast
 import pathlib
 import re
 
@@ -41,3 +42,12 @@ def test_exposed(module, method):
 @pytest.mark.parametrize('module,method', [(m, x) for m, ms in KEPT_OFF.items() for x in ms])
 def test_kept_off(module, method):
     assert not _flag(module, method)
+
+
+def test_reading_updating_and_deleting_an_agent_register_the_same_route():
+    """Without the override the update tool gets the `version_name` route, which its handler rejects, on some starts."""
+    calls = [node for node in ast.walk(ast.parse((API / 'application.py').read_text()))
+             if isinstance(node, ast.Call) and getattr(node.func, 'id', '') == 'register_openapi']
+    routes = [keyword.value.value for call in calls for keyword in call.keywords
+              if keyword.arg == 'path_suffix_override']
+    assert routes == ['<string:mode>/<int:project_id>/<int:application_id>'] * 3 and len(calls) == 3
