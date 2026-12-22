@@ -32,20 +32,18 @@ The two decisions this file owns rather than delegating:
   presented to the user as a complete one.
 """
 
-import json
-
 from flask import request
 from pydantic import ValidationError
 
 from pylon.core.tools import log
-from tools import api_tools, auth, config as c, register_openapi, rpc_tools
+from tools import api_tools, auth, config as c, register_openapi
 
 from ...models.pd.enhance_from_eval import (
     EnhanceFromEvalRequest,
     EnhanceFromEvalResponse,
 )
 from ...utils.constants import PROMPT_LIB_MODE
-from ...utils.draft_llm_utils import extract_answer, llm_schema
+from ...utils.draft_llm_utils import llm_schema
 from ...utils.enhancement_gap_selection import select_gaps
 from ...utils.enhancement_prompt import (
     EnhancePromptTemplateError,
@@ -56,6 +54,7 @@ from ...utils.enhancement_guardrail_utils import (
     get_allowed_eval_fix_kinds,
     is_agent_fixes_enabled,
 )
+from ...utils.enhancement_llm import call_llm_json, resolve_llm_settings
 from ...utils.enhancement_validation import annotate_dimension_tiers, ground_proposal
 from ...utils.enhancement_utils import (
     EvalRunNotFinishedError,
@@ -65,11 +64,9 @@ from ...utils.enhancement_utils import (
 )
 from ...utils.eval_history_redaction import viewer_hidden_case_ids, without_hidden_cases
 from ...utils.evaluation_human_score_utils import EvalRunNotFoundError
-from ...utils.exceptions import PoolSaturationError
-from ...utils.predict_utils import PredictPayloadError
 from ...utils.service_prompt_utils import get_service_prompt
-from ...utils.utils import extract_json_from_text
 
+_LABEL = "enhance_from_eval"
 _SERVICE_PROMPT_KEY = "enhance_agent_from_eval"
 
 # The brief carries full agent instructions plus the gap payload, and the response is two lists of
@@ -164,7 +161,9 @@ class PromptLibAPI(api_tools.APIModeHandler):
                 coverage=coverage,
             ).model_dump(), 200
 
-        llm_settings, error = self._resolve_llm_settings(project_id, req)
+        llm_settings, error = resolve_llm_settings(
+            project_id, req.llm_settings, label=_LABEL, max_tokens=_DEFAULT_MAX_TOKENS,
+        )
         if error:
             return error
 
@@ -192,11 +191,11 @@ class PromptLibAPI(api_tools.APIModeHandler):
             log.exception("enhance_from_eval: %s", exc)
             return {"error": f"Service prompt '{_SERVICE_PROMPT_KEY}' template is malformed"}, 500
 
-        raw_text, error = self._call_llm(project_id, user_id, system_prompt, llm_settings)
-        if error:
-            return error
-
-        parsed, error = self._parse_json(raw_text)
+        parsed, error = call_llm_json(
+            self.module, project_id, user_id, system_prompt, llm_settings, label=_LABEL,
+            output_schema=llm_schema(EnhanceFromEvalResponse, exclude=_SERVER_FIELDS),
+            timeout=_AWAIT_TASK_TIMEOUT, max_tokens=_DEFAULT_MAX_TOKENS,
+        )
         if error:
             return error
 
@@ -253,90 +252,6 @@ class PromptLibAPI(api_tools.APIModeHandler):
         annotate_dimension_tiers(proposal.eval_fixes, run["snapshot"])
 
         return proposal.model_dump(), 200
-
-    # -- helpers ------------------------------------------------------------
-
-    @staticmethod
-    def _resolve_llm_settings(project_id: int, req):
-        if req.llm_settings and req.llm_settings.model_name:
-            return req.llm_settings.model_dump(exclude_none=True), None
-
-        try:
-            llm_settings = rpc_tools.RpcMixin().rpc.timeout(5).configurations_get_default_model(
-                project_id, section="llm"
-            )
-        except Exception:
-            log.exception("enhance_from_eval: failed to get default model")
-            return None, ({"error": "Failed to resolve project default LLM model"}, 400)
-
-        if not llm_settings or not llm_settings.get("model_name"):
-            return None, ({"error": "No default LLM model configured for this project"}, 400)
-        if req.llm_settings:
-            llm_settings.update(
-                req.llm_settings.model_dump(exclude_none=True, exclude={"model_name"})
-            )
-
-        # A low temperature on both paths: this endpoint quotes existing instruction text back as
-        # patch anchors, and a creative paraphrase of an anchor is a patch that cannot apply.
-        llm_settings.setdefault("temperature", 0.2)
-        llm_settings.setdefault("max_tokens", _DEFAULT_MAX_TOKENS)
-        return llm_settings, None
-
-    def _call_llm(self, project_id: int, user_id, system_prompt: str, llm_settings: dict):
-        try:
-            result = self.module.predict_sio_llm(
-                sid=None,
-                data={
-                    "project_id": project_id,
-                    "user_input": "Analyse the gaps above and return the JSON proposal.",
-                    "instructions": system_prompt,
-                    "llm_settings": llm_settings,
-                    "await_task_timeout": _AWAIT_TASK_TIMEOUT,
-                },
-                await_task_timeout=_AWAIT_TASK_TIMEOUT,
-                output_schema=llm_schema(EnhanceFromEvalResponse, exclude=_SERVER_FIELDS),
-                user_id=user_id,
-                is_system_user=True,
-                return_chat_history=True,
-            )
-        except PredictPayloadError as exc:
-            return None, ({"error": str(exc)}, 400)
-        except PoolSaturationError as exc:
-            return None, ({
-                "error": "temporarily_unavailable",
-                "message": "The service is busy. Please try again in a few seconds.",
-                "retry_after": exc.retry_after,
-            }, 503)
-        except Exception:
-            log.exception("enhance_from_eval: LLM call failed")
-            return None, ({"error": "LLM analysis failed"}, 500)
-
-        raw_text = extract_answer(result)
-        if not raw_text:
-            log.warning("enhance_from_eval: empty response, full result=%s", result)
-            return None, ({"error": "LLM returned an empty response"}, 500)
-        return raw_text, None
-
-    @staticmethod
-    def _parse_json(raw_text: str):
-        try:
-            parsed = json.loads(extract_json_from_text(raw_text))
-        except json.JSONDecodeError as exc:
-            log.debug("enhance_from_eval: LLM output is not valid JSON: %s", raw_text[:500])
-            # Unbalanced brackets mean the model ran out of tokens mid-object. Reported distinctly
-            # because the fix is a setting the caller controls, not a retry.
-            if raw_text.count('{') > raw_text.count('}') or raw_text.count('[') > raw_text.count(']'):
-                return None, ({
-                    "error": (
-                        "LLM response was truncated. Increase max_tokens in llm_settings "
-                        f"(recommended: {_DEFAULT_MAX_TOKENS}+)."
-                    )
-                }, 422)
-            return None, ({"error": "LLM returned unparseable output", "parse_error": str(exc)}, 422)
-
-        if not isinstance(parsed, dict):
-            return None, ({"error": "LLM returned a JSON value that is not an object"}, 422)
-        return parsed, None
 
 
 class API(api_tools.APIBase):

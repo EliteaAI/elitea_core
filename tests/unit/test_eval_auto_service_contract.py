@@ -489,7 +489,7 @@ def test_analyze_calls_no_llm_without_results_problems_or_turns_to_cite():
     post = _api_source("analyze_monitoring")
     post = post[post.index("def post("):]
     assert '"code": NO_RESULTS' in post
-    call = post.index("_call_llm(")
+    call = post.index("call_llm_json(")
     assert post.index("NO_RESULTS") < post.index("has_problems(aggr)") < call
     # Only Not Evaluated results: no run to cite, so the reasons are the answer
     assert post.index("if not runs:") < call and "not_evaluated_diagnosis(aggr)" in post
@@ -507,7 +507,7 @@ def test_analyze_validates_each_item_and_logs_no_item_text():
 def test_analyze_grounds_masks_and_dry_runs_every_item():
     post = _api_source("analyze_monitoring")
     post = post[post.index("def post("):]
-    call = post.index("_call_llm(")
+    call = post.index("call_llm_json(")
     assert call < post.index("mask_strings(parsed, _mask)") < post.index("analysis.ground(")
     assert "_patch_applies(_Patch(fix), agent['instructions'])" in post
     assert "for field, (model, cap) in _ITEM_MODELS.items()" in post
