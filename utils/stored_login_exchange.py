@@ -126,7 +126,9 @@ def sign_in_client(target: dict, browser_endpoint: Optional[str]) -> dict:
     data, app = target.get("data") or {}, target.get("app")
     if app:
         scopes = [s for s in app.get("scopes") or [] if s != "offline_access"]
-        if app.get("auto_refresh_token", True) and app.get("provider") == "microsoft_entra":
+        # Azure DevOps keeps its login in Main, so it needs a refresh token even with auto refresh off (#7922)
+        keep = app.get("auto_refresh_token", True) or target.get("type") == "ado"
+        if keep and app.get("provider") == "microsoft_entra":
             scopes = ["offline_access", *scopes]
         endpoint = app.get("token_endpoint")
         if not is_same_endpoint(endpoint or "", browser_endpoint):
@@ -169,7 +171,7 @@ def save_signed_in_login(project_id: int, target: dict, token_data: dict, post_l
 
 # Known types, used when the registry cannot be read; a failed read must not refuse every sign-in
 KNOWN_SERVER_SAVED_TYPES = frozenset({MCP_LOGIN_TYPE, "dataverse", "teams", "outlook", "sharepoint", "ms_graph",
-                                      "jira", "confluence", "github", "gitlab"})
+                                      "jira", "confluence", "github", "gitlab", "ado"})
 
 
 def is_server_saved(credential_type: Optional[str], login_types: Callable = None) -> bool:
