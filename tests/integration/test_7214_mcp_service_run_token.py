@@ -280,9 +280,10 @@ def skill_file_tool(method):
     return tool_
 
 
-@pytest.mark.parametrize("under_run_token", [True, False])
 @pytest.mark.parametrize("path", ["NOTES.md", "references/guide.md"])
-@pytest.mark.parametrize("method,body", [("PUT", {"content": "hi"}), ("PATCH", {"new_path": "b.md"}), ("DELETE", {})])
+@pytest.mark.parametrize("method,body,under_run_token", [
+    ("PUT", {"content": "hi"}, True), ("PUT", {"content": "hi"}, False),
+    ("PATCH", {"new_path": "b.md"}, True), ("PATCH", {"new_path": "b.md"}, False), ("DELETE", {}, False)])
 def test_a_skill_file_write_reaches_its_route_in_any_folder(service, method, body, path, under_run_token):
     if under_run_token:
         service.flask.g.internal_obo = dict(CLAIMS)
@@ -294,10 +295,9 @@ def test_a_skill_file_write_reaches_its_route_in_any_folder(service, method, bod
     assert [check[0] for check in service.checks] == (["build"] if under_run_token else [])
 
 
-@pytest.mark.parametrize("method", ["PUT", "DELETE"])
-def test_a_skill_file_write_without_the_build_operation_is_refused(service, method):
+def test_a_skill_file_write_without_the_build_operation_is_refused(service):
     service.flask.g.internal_obo = dict(CLAIMS, scope=["read"])
-    result = service.executor.execute(skill_file_tool(method), {
+    result = service.executor.execute(skill_file_tool("PUT"), {
         "project_id": 1, "skill_id": 2, "version_id": 3, "path": "references/guide.md"})
     assert result["error"].startswith("INTERNAL_SCOPE_DENIED") and service.sent == []
 

@@ -87,7 +87,6 @@
       "patch_elitea_core_skill_default_version",
       "patch_elitea_core_skill_file",
       "put_elitea_core_skill_file",
-      "delete_elitea_core_skill_file",
       "post_elitea_core_attach_public_skill",
       "patch_elitea_core_skill_version_tags"
     ],
@@ -296,9 +295,6 @@
     "put_elitea_core_skill_file": [
       "PUT elitea_core/skill_file/{mode}/{project_id}/{skill_id}/{version_id}/{path}"
     ],
-    "delete_elitea_core_skill_file": [
-      "DELETE elitea_core/skill_file/{mode}/{project_id}/{skill_id}/{version_id}/{path}"
-    ],
     "post_elitea_core_attach_public_skill": [
       "POST elitea_core/attach_public_skill/{mode}/{project_id}"
     ],
@@ -331,6 +327,9 @@
   ],
   "hand_added": "2026-12-21 (#8044): the 11 tools in write_tools after patch_elitea_core_message... were added by hand from the route definitions, NOT from a live stack; regenerate from a running platform when one is available.",
   "refused_for_runs": {
+    "delete_elitea_core_skill_file": [
+      "DELETE elitea_core/skill_file/{mode}/{project_id}/{skill_id}/{version_id}/{path}"
+    ],
     "delete_elitea_core_version": [
       "DELETE elitea_core/version/{mode}/{project_id}/{application_id}/{version_id}"
     ],

@@ -183,7 +183,6 @@ ENDPOINT_OPERATIONS = {
     ("PATCH", "elitea_core/skill_default_version/{mode}/{project_id}/{skill_id}"): "build",
     ("PATCH", "elitea_core/skill_file/{mode}/{project_id}/{skill_id}/{version_id}/{path}"): "build",
     ("PUT", "elitea_core/skill_file/{mode}/{project_id}/{skill_id}/{version_id}/{path}"): "build",
-    ("DELETE", "elitea_core/skill_file/{mode}/{project_id}/{skill_id}/{version_id}/{path}"): "build",
     ("POST", "elitea_core/attach_public_skill/{mode}/{project_id}"): "build",
     ("PATCH", "elitea_core/default_version/{mode}/{project_id}/{application_id}"): "build",
     ("PATCH", "elitea_core/version_tags/{mode}/{project_id}/{application_id}/{version_id}"): "build",
@@ -198,6 +197,7 @@ ENDPOINT_OPERATIONS = {
 REFUSED_FOR_RUNS = frozenset({
     ("DELETE", "elitea_core/conversation/{mode}/{project_id}/{conversation_id}"),
     ("DELETE", "elitea_core/message/{mode}/{project_id}/{message_group_uid}"),
+    ("DELETE", "elitea_core/skill_file/{mode}/{project_id}/{skill_id}/{version_id}/{path}"),
     ("DELETE", "elitea_core/task/{mode}/{project_id}/{message_group_uuid}"),
     ("DELETE", "elitea_core/tool/{mode}/{project_id}/{tool_id}"),
     ("DELETE", "elitea_core/version/{mode}/{project_id}/{application_id}/{version_id}"),
