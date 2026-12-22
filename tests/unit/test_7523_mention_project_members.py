@@ -178,7 +178,7 @@ def regenerate_mentions(mentions):
         author_participant=types.SimpleNamespace(entity_name='application', entity_meta={}),
     )
     state = types.SimpleNamespace(
-        added=[], notified=[], emitted=[], predicted=[], rollback=False, blocked=False, dispatch_blocked=False,
+        added=[], notified=[], emitted=[], predicted=[], dispatched=[], rollback=False, blocked=False, dispatch_blocked=False,
         dispatch_sio_error=False, denied=False, user_id=SENDER, cleared=[], commits=0,
         fail_add=False, fail_commit=False,
     )
@@ -236,7 +236,8 @@ def regenerate_mentions(mentions):
             raise Blocked()
         return content, None
 
-    def dispatch(*_args, **_kwargs):
+    def dispatch(*args, **_kwargs):
+        state.dispatched.append(args)
         if state.dispatch_blocked:
             raise Blocked()
         if state.dispatch_sio_error:
@@ -283,7 +284,7 @@ def regenerate_mentions(mentions):
         'InputGuardrailBlockedError': Blocked, 'SioValidationError': DispatchError,
         'SioPredictModel': types.SimpleNamespace(model_validate=lambda raw_: state.predicted.append(raw_) or (
             types.SimpleNamespace(attachments_info=None))),
-        'generate_payload': lambda *_args, **_kwargs: {},
+        'generate_payload': lambda *_args, **_kwargs: {'user_input': 'built from the stored message'},
         'PayloadGenerationError': type('PayloadGenerationError', (Exception,), {}),
         'prepare_conversation_history': lambda *_args: ([], [], True),
         'generate_payload_chat_history': lambda *_args, **_kwargs: ([], []),
@@ -335,6 +336,16 @@ def test_regenerate_needs_nothing_but_the_message(regenerate_mentions):
     assert sent['user_input'] == text
     assert sent['question_id'] == str(state.question.uuid)
     assert sent['conversation_uuid'] == str(state.question.conversation.uuid)
+
+
+def test_regenerate_runs_the_whole_question_when_it_has_an_attachment(regenerate_mentions):
+    """The file is the last item of the message; it must not replace the question's text."""
+    state = regenerate_mentions
+    state.question.message_items.append(types.SimpleNamespace(uuid='file', content='file only'))
+    state.raw.clear()
+
+    assert state.run()[1] == 200
+    assert state.dispatched[0][1]['user_input'] == 'built from the stored message'
 
 
 def test_regenerate_accepts_legacy_text_update_without_item_type(regenerate_mentions):

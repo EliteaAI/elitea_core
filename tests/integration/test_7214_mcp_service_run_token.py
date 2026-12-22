@@ -497,6 +497,13 @@ def test_a_build_write_with_a_typed_secret_is_refused_and_nothing_is_written(ser
     assert service.checks[0][0] == "build" and service.checks[0][-1] == "material"
 
 
+def test_a_typed_secret_sent_as_a_json_string_is_refused_too(service):
+    service.flask.g.internal_obo = dict(CLAIMS)
+    result = service.executor.execute(secret_tool("POST", "/api/v2/elitea_core/tools/{mode}/{project_id}"), {
+        "project_id": 1, "type": "github", "name": "gh", "settings": '{"token": "made-up-not-a-secret"}'})
+    assert result["error"].startswith("CREDENTIALS_VIA_FORM") and service.sent == []
+
+
 def test_a_toolkit_selecting_a_stored_credential_is_built_as_before(service):
     service.flask.g.internal_obo = dict(CLAIMS)
     result = service.executor.execute(tool("POST", "/api/v2/elitea_core/tools/{mode}/{project_id}"), {

@@ -153,6 +153,9 @@ class McpApiToolExecutor:
             path_params, query_params, body_params = McpApiToolExecutor._parse_arguments(
                 arguments, parameters, default_path_params, scoped_path_params
             )
+            if method in ("POST", "PUT", "PATCH"):
+                # before the checks below, so they read the same values the endpoint gets
+                body_params = McpApiToolExecutor._decode_json_strings(body_params, api_tool.get("args_schema"))
             url_path = McpApiToolExecutor._build_url_path(path, path_params)
             if _run_token_claims() is not None:
                 from .internal_obo import material_of_call, operation_of  # pylint: disable=C0415
@@ -168,11 +171,7 @@ class McpApiToolExecutor:
 
             log.debug(f"Calling API tool: {method} {url_path} query={query_params} body={body_params}")
 
-            # a field published as text stays text: a JSON file's content must not be decoded into an object
-            properties = (api_tool.get("args_schema") or {}).get("properties") or {}
-            text_fields = {name for name, schema in properties.items() if schema.get("type") == "string"}
-            environ = McpApiToolExecutor._build_wsgi_environ(
-                method, url_path, query_params, body_params, text_fields)
+            environ = McpApiToolExecutor._build_wsgi_environ(method, url_path, query_params, body_params)
 
             status_code, body_data = McpApiToolExecutor._execute_wsgi_request(environ)
             log.debug(f"API tool response status: {status_code}")
@@ -282,8 +281,7 @@ class McpApiToolExecutor:
         return re.sub(r"{([^}]+)}", lambda found: _path_segment(found[1], path_params[found[1]]), path_template)
 
     @staticmethod
-    def _build_wsgi_environ(method: str, url_path: str, query_params: dict, body_params: dict,
-                            text_fields=frozenset()) -> dict:
+    def _build_wsgi_environ(method: str, url_path: str, query_params: dict, body_params: dict) -> dict:
         """
         Build minimal WSGI environ dict for direct Flask request.
 
@@ -318,7 +316,7 @@ class McpApiToolExecutor:
             # the run token this endpoint verified: the API call below is the same request, not validated again (#7214)
             from .internal_obo import VERIFIED_ENVIRON_KEY  # pylint: disable=C0415
             environ[VERIFIED_ENVIRON_KEY] = claims
-        McpApiToolExecutor._add_request_body(environ, method, body_params, text_fields)
+        McpApiToolExecutor._add_request_body(environ, method, body_params)
 
         return environ
 
@@ -346,23 +344,28 @@ class McpApiToolExecutor:
             log.debug(f"Forwarding {len(flask_request.cookies)} cookies for session auth")
 
     @staticmethod
-    def _add_request_body(environ: dict, method: str, body_params: dict, text_fields=frozenset()) -> None:
+    def _decode_json_strings(body_params: dict, args_schema: dict = None) -> dict:
+        """Nested values an MCP client sent as JSON strings, decoded back. A field published as text stays text."""
+        properties = (args_schema or {}).get("properties") or {}
+        decoded = {}
+        for key, value in body_params.items():
+            is_text = (properties.get(key) or {}).get("type") == "string"
+            if not is_text and isinstance(value, str) and len(value) > 1 and value[0] in ('{', '['):
+                try:
+                    value = json.loads(value)
+                except (ValueError, TypeError):
+                    pass
+            decoded[key] = value
+        return decoded
+
+    @staticmethod
+    def _add_request_body(environ: dict, method: str, body_params: dict) -> None:
         """Add request body to WSGI environ for POST/PUT/PATCH requests."""
         from io import BytesIO
 
         # a write without arguments still sends {}: the endpoints read request.json, which refuses a missing body
         if method in ("POST", "PUT", "PATCH"):
-            # MCP clients may send nested objects as JSON strings; decode them back.
-            decoded = {}
-            for k, v in body_params.items():
-                if k not in text_fields and isinstance(v, str) and len(v) > 1 and v[0] in ('{', '['):
-                    try:
-                        decoded[k] = json.loads(v)
-                    except (ValueError, TypeError):
-                        decoded[k] = v
-                else:
-                    decoded[k] = v
-            body_json = json.dumps(decoded)
+            body_json = json.dumps(body_params)
             body_bytes = body_json.encode('utf-8')
             environ['CONTENT_TYPE'] = 'application/json'
             environ['CONTENT_LENGTH'] = str(len(body_bytes))

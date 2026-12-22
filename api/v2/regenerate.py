@@ -231,8 +231,6 @@ class PromptLibAPI(api_tools.APIModeHandler):
             regenerate_payload['message_id'] = str(msg_group.uuid)
             regenerate_payload['project_id'] = msg_entity_meta.get('project_id') or project_id
 
-            if not parsed.payload.get('user_input'):
-                regenerate_payload['user_input'] = reply_msg.message_items[-1].content
             # Fence late partial/pause callbacks from the superseded execution
             # before mutating the reused response row. OF avoids PostgreSQL
             # attempting to lock eagerly joined nullable relationships.

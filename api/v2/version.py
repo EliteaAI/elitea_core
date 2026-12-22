@@ -148,7 +148,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
         DO NOT USE when:
         - Renaming application or changing description → use update_agent
         - Changing agent instructions or pipeline YAML → use the safe instructions patch tool
-        - Version is published or embedded → will fail; unpublish first or use create_version
+        - Version is published or embedded → will fail; create a new version and change that one
         - Creating a new version → use create_version
 
         REQUIRED path params: project_id, application_id, version_id (the numeric version ID).
@@ -167,7 +167,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
         { 'welcome_message': 'Pipeline ready.' }
         → Omit instructions and pipeline_settings to preserve the graph and trigger.
 
-        Error: HTTP 400 'Version is published' → unpublish first, then update.""",
+        Error: HTTP 400 'Version is published' → create a new version and change that one.""",
         tags=["elitea_core/applications"],
         mcp_tool=True,
         available_to_users=True,
@@ -252,7 +252,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
         mcp_description="""
         USE to permanently delete a draft or unpublished agent or pipeline version.
         DO NOT USE when:
-        - You want to archive or unpublish a version → use update_version instead
+        - You want to unpublish a version → not possible through MCP, it is done in the UI
         - The version is currently published or embedded and referenced — provide replacement_version_id to safely reassign dependents
 
         REQUIRED path params: project_id, application_id, version_id (the numeric version ID).

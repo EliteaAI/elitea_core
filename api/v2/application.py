@@ -163,6 +163,9 @@ class PromptLibAPI(api_tools.APIModeHandler):
     @require_folder_access(APPLICATION_ENTITY_TYPES, 'application_id', write=True)
     def put(self, project_id: int, application_id: int):
         payload = dict(request.json)
+        if payload.get('version') is not None and _is_mcp_call():
+            # A client with an older schema still sends it, and its defaults would blank what the model left out
+            return {'error': "'version' is not accepted here: change version settings with put_elitea_core_version"}, 400
 
         payload['project_id'] = project_id
         payload['user_id'] = auth.current_user()['id']
