@@ -111,6 +111,11 @@ def sort_rows(rows: list, sort_by: str, descending: bool) -> list:
     return sorted(rows, key=lambda row: (str(row.get(sort_by) or '').lower(), row['name'].lower()), reverse=descending)
 
 
+def split_filter(value) -> set:
+    """A filter of the page is one word or several joined by commas («toolkit,mcp,skill»)."""
+    return {word.strip() for word in (value or '').split(',') if word.strip()}
+
+
 def build_discoverability_page(project_id: int, user_id, kind=None, check=None, search=None,  # pylint: disable=R0913,R0914
                          sort_by='check', sort_order='asc', limit=20, offset=0) -> dict:
     """The Discoverability page: every entity discovery could offer that the viewer may list and can open, with its
@@ -142,8 +147,9 @@ def build_discoverability_page(project_id: int, user_id, kind=None, check=None, 
     counts = {state: sum(row['check'] == state for row in rows) for state in STATE_ORDER}
     meta['stalled'] = counts[CheckState.PENDING] > 0 and is_stalled(project_id)
     wanted = (search or '').strip().lower()
+    kinds, checks_wanted = split_filter(kind), split_filter(check)
     shown = [row for row in rows
-             if (not kind or row['kind'] == kind) and (not check or row['check'] == check)
+             if (not kinds or row['kind'] in kinds) and (not checks_wanted or row['check'] in checks_wanted)
              and (not wanted or wanted in row['name'].lower())]
     shown = sort_rows(shown, sort_by if sort_by in ('check', 'name', 'kind', 'checked_at') else 'check', sort_order == 'desc')
     return {'rows': shown[offset:offset + limit], 'total': len(shown), 'counts': counts, 'meta': meta}
