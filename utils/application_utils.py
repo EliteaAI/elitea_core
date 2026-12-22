@@ -1806,6 +1806,7 @@ def get_application_version_details_expanded(
     version_id: int,
     user_id: int,
     session=None,
+    llm_project_id: Optional[int] = None,
     **kwargs
 ):
 
@@ -1865,7 +1866,7 @@ def get_application_version_details_expanded(
         # Nested agents receive this response before the SDK's malformed-model
         # guard; a missing stored field is not a missing effective selection.
         result['llm_settings'] = validate_and_resolve_llm_settings(
-            project_id, result.get('llm_settings'),
+            llm_project_id or project_id, result.get('llm_settings'),
             application_id=application_id, version_id=version_id,
             include_openai_compatible=True,
         )

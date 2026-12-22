@@ -2936,6 +2936,7 @@ class RPC:
         application_id: int,
         version_id: int,
         user_id: int,
+        llm_project_id: Optional[int] = None,
         **kwargs
     ) -> dict:
         try:
@@ -2943,7 +2944,8 @@ class RPC:
                 project_id=project_id,
                 application_id=application_id,
                 version_id=version_id,
-                user_id=user_id
+                user_id=user_id,
+                llm_project_id=llm_project_id,
             )
         except (ApplicationVersionNonFoundError, ApplicationToolExpandedError) as e:
             return {'error': str(e)}

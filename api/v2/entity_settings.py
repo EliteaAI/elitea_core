@@ -11,7 +11,7 @@ from ...models.enums.all import ParticipantTypes
 from ...models.participants import Participant, ParticipantMapping
 from ...models.pd.participant import ParticipantBase, ParticipantEntityUser
 from ...models.pd.participant_settings import EntitySettingsLlm, EntitySettingsLlmWrite, EntitySettingsApplication
-from ...utils.entity_settings_utils import coerce_version_id
+from ...utils.entity_settings_utils import coerce_version_id, describe_validation_error
 from ...utils.participant_utils import make_query_filter_for_entity, invalid_llm_settings_for_reasoning_model
 from ...utils.sio_utils import get_chat_room
 from ...utils.skill_participant_utils import SkillParticipantError, pinned_skill_version_id
@@ -72,7 +72,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
                             validated_request = EntitySettingsLlmWrite.model_validate(llm_settings_data)
                             request_llm = validated_request.model_dump(exclude_none=True)
                         except ValidationError as e:
-                            return {"error": f"Invalid LLM settings: {str(e)}"}, 400
+                            return {"error": f"Invalid LLM settings: {describe_validation_error(e)}"}, 400
 
                         version_id = data.get('version_id') or data.get('id')
                         version_llm_raw = {}
@@ -100,7 +100,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
                             validated_settings = EntitySettingsLlmWrite.model_validate(llm_settings_data)
                             data['llm_settings'] = validated_settings.model_dump()
                         except ValidationError as e:
-                            return {"error": f"Invalid LLM settings: {str(e)}"}, 400
+                            return {"error": f"Invalid LLM settings: {describe_validation_error(e)}"}, 400
                         if invalid_llm_settings_for_reasoning_model(project_id, data['llm_settings']):
                             return {"error": INVALID_REASONING_MODEL_LLM_SETTINGS_ERROR}, 400
                 else:
@@ -108,7 +108,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
                         validated_settings = EntitySettingsLlmWrite.model_validate(llm_settings_data)
                         data['llm_settings'] = validated_settings.model_dump()
                     except ValidationError as e:
-                        return {"error": f"Invalid LLM settings: {str(e)}"}, 400
+                        return {"error": f"Invalid LLM settings: {describe_validation_error(e)}"}, 400
                     if invalid_llm_settings_for_reasoning_model(project_id, data['llm_settings']):
                         return {"error": INVALID_REASONING_MODEL_LLM_SETTINGS_ERROR}, 400
 
