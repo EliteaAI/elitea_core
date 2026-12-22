@@ -11,6 +11,7 @@ from pylon.core.tools import log
 ENTRA_AUTHORITY = "https://login.microsoftonline.com/"
 GRAPH_DEFAULT_SCOPE = "https://graph.microsoft.com/.default"
 CACHE_PREFIX = "oauth:stored:at:"
+SCOPE_REFUSED_PREFIX = "oauth:stored:scoperefused:"
 LOCK_PREFIX = "oauth:stored:lock:"
 LOCK_SECONDS = 30
 LOCK_WAIT_SECONDS = 5
@@ -18,6 +19,7 @@ LOCK_POLL_SECONDS = 0.25
 EXPIRY_MARGIN_SECONDS = 120
 GRAPH_CONFIGURATION_KEYS = ("sharepoint_configuration", "outlook_configuration", "teams_configuration",
                             "ms_graph_configuration")
+SAVED_LOGIN_BACKS_BROWSER_TOKEN = frozenset({"sharepoint"})
 # The login can never be refreshed again (revoked, expired, or its app is gone); anything else is transient.
 # GitHub names a revoked or expired refresh token `bad_refresh_token` and a wrong app secret
 # `incorrect_client_credentials`, both with HTTP 200 (#7859)
@@ -31,6 +33,10 @@ class StoredLoginExpired(Exception):
     def __init__(self, configuration_uuid: str, error: str):
         super().__init__(f"stored login of {configuration_uuid} expired: {error}")
         self.configuration_uuid, self.error = configuration_uuid, error
+
+
+class StoredLoginScopeRefused(Exception):
+    """The saved login stands, but the provider refuses it the extra scope its login asked for (#7753)."""
 
 
 def _graph_login(config: dict) -> Optional[dict]:
@@ -223,6 +229,9 @@ def get_access_token(redis, config: dict, login: dict, refresh_fn: Callable, sle
         return _non_expiring_token(config, rejected_fp, fresh)
     suffix = f"{config['configuration_uuid']}:{_login_fingerprint(config, login)}"
     cache_key, lock_key = f"{CACHE_PREFIX}{suffix}", f"{LOCK_PREFIX}{suffix}"
+    refused_key = f"{SCOPE_REFUSED_PREFIX}{suffix}"
+    if login.get("scope_only") and redis.get(refused_key):
+        raise StoredLoginScopeRefused()
     if rejected_fp is not None:
         from .stored_login_grant import token_fp  # pylint: disable=C0415
         cached = redis.get(cache_key)
@@ -278,6 +287,10 @@ def get_access_token(redis, config: dict, login: dict, refresh_fn: Callable, sle
         if getattr(e, "passthrough", False):   # the caller's own refusal (#7916 rate limit), not a provider failure
             raise
         error = getattr(e, "error", None)
+        if login.get("scope_only") and error == "invalid_grant":
+            redis.delete(cache_key)
+            redis.setex(refused_key, 600, "1")
+            raise StoredLoginScopeRefused() from None
         if error in EXPIRED_ERRORS or error in login.get("expired_errors", ()):
             _forget_tokens(redis, cache_key, config["configuration_uuid"])
             raise StoredLoginExpired(config["configuration_uuid"], error) from None
@@ -370,6 +383,9 @@ def inject_stored_oauth_tokens(payload: dict, redis, refresh_fn: Callable, load_
         else:
             token_key = f"{configuration_uuid}:{login['token_key']}"
             if token_key in tokens:
+                if grant_scope is not None and credential_type in SAVED_LOGIN_BACKS_BROWSER_TOKEN:
+                    from .stored_login_grant import mark_grantable  # pylint: disable=C0415
+                    mark_grantable(redis, payload, *grant_scope, configuration_uuid, credential_type)
                 continue
         try:
             token = get_access_token(redis, config, login, refresh_fn, save_fn=save_fn, discover_fn=discover_fn)
