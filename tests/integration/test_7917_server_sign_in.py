@@ -221,7 +221,8 @@ def test_a_failed_registry_read_still_knows_the_types(sign_in):
         raise TimeoutError('rpc')
     assert exchange.is_server_saved('outlook', login_types=boom) is True
     assert exchange.is_server_saved('github', login_types=boom) is True  # #7923
-    assert exchange.is_server_saved('gitlab', login_types=boom) is False
+    assert exchange.is_server_saved('gitlab', login_types=boom) is True  # #7924
+    assert exchange.is_server_saved('bitbucket', login_types=boom) is False
 
 
 def test_a_browser_only_exchange_still_returns_its_token(sign_in):
@@ -322,6 +323,19 @@ def test_github_account_is_the_login_read_at_the_app_api_host(sign_in):
     assert calls == ['https://api.github.com/user', 'https://ghe.corp.test/api/v3/user']
     # An Enterprise app without an instance never guesses a host
     assert _exchange().lookup_account('github_user', 'ghu', 'github', {}, {'provider': 'github_enterprise'}, get) is None
+
+
+# --- #7924: GitLab account is the username from /api/v4/user on the app's own host -----------------------------------
+
+def test_gitlab_account_is_the_username_read_at_the_app_host(sign_in):
+    calls = []
+    get = lambda url, **kw: (calls.append(url), _Reply({'username': 'plageat', 'name': 'Mikhail'}))[1]
+    assert _exchange().lookup_account('gitlab_user', 'glo', 'gitlab', {}, {'provider': 'gitlab'}, get) == 'plageat'
+    managed = {'provider': 'gitlab_self_managed', 'instance_url': 'https://gitlab.corp.test/'}
+    assert _exchange().lookup_account('gitlab_user', 'glo', 'gitlab', {}, managed, get) == 'plageat'
+    assert calls == ['https://gitlab.com/api/v4/user', 'https://gitlab.corp.test/api/v4/user']
+    # A self-managed app without an instance never guesses a host
+    assert _exchange().lookup_account('gitlab_user', 'glo', 'gitlab', {}, {'provider': 'gitlab_self_managed'}, get) is None
 
 
 # --- #7923 D12: a GitHub OAuth App token has no refresh token; it is kept, never sent back ---------------------------

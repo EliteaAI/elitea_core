@@ -52,6 +52,8 @@ _ATLASSIAN_MYSELF = {
 }
 # GitHub's /user answers with login; github.com uses its API host, Enterprise Server <instance>/api/v3 (#7923)
 _GITHUB_USER_BASE = {"github": "https://api.github.com", "github_app": "https://api.github.com"}
+# GitLab's /api/v4/user answers with username; gitlab.com or the self-managed app's instance (#7924)
+_GITLAB_USER_BASE = {"gitlab": "https://gitlab.com"}
 _ACCOUNT_KEYS = ("login", "emailAddress", "email", "displayName", "publicName", "name", "username")
 
 
@@ -61,6 +63,9 @@ def lookup_account(name: Optional[str], access_token: str, credential_type: str,
     if name == "github_user":
         instance = str((app or {}).get("instance_url") or "").rstrip("/")
         path, base = "/user", _GITHUB_USER_BASE.get((app or {}).get("provider")) or (instance and f"{instance}/api/v3")
+    elif name == "gitlab_user":
+        path = "/api/v4/user"
+        base = _GITLAB_USER_BASE.get((app or {}).get("provider")) or str((app or {}).get("instance_url") or "").rstrip("/")
     else:
         path = (_ATLASSIAN_MYSELF.get(name or "") or {}).get(credential_type)
         # The token's own host: Cloud's fixed API host, or the DC app's pinned instance (never the credential URL)
@@ -79,7 +84,7 @@ def lookup_account(name: Optional[str], access_token: str, credential_type: str,
     except Exception:  # pylint: disable=W0703
         log.warning("Account lookup %s failed", name)
         return None
-    for key in _ACCOUNT_KEYS:
+    for key in (("username",) if name == "gitlab_user" else _ACCOUNT_KEYS):
         value = body.get(key) if isinstance(body, dict) else None
         if isinstance(value, str) and value.strip():
             return value.strip()[:200]
@@ -164,7 +169,7 @@ def save_signed_in_login(project_id: int, target: dict, token_data: dict, post_l
 
 # Known types, used when the registry cannot be read; a failed read must not refuse every sign-in
 KNOWN_SERVER_SAVED_TYPES = frozenset({MCP_LOGIN_TYPE, "dataverse", "teams", "outlook", "sharepoint", "ms_graph",
-                                      "jira", "confluence", "github"})
+                                      "jira", "confluence", "github", "gitlab"})
 
 
 def is_server_saved(credential_type: Optional[str], login_types: Callable = None) -> bool:
