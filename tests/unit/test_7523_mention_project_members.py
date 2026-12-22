@@ -39,7 +39,7 @@ def _top_level(path, names):
 
 def edit_models():
     return load_cut(_top_level(PLUGIN_ROOT / 'models' / 'pd' / 'predict.py', {
-        'MAX_EDIT_MESSAGE_CHARS', 'EditedTextMessageItem', 'SioRegenerateModel',
+        'MAX_EDIT_MESSAGE_CHARS', 'EditedTextMessageItem', 'RegenerateMcpModel', 'SioRegenerateModel',
     }), {
         'BaseModel': BaseModel, 'Field': Field, 'Optional': Optional, 'List': List,
         'Literal': Literal, 'UUID': UUID,
@@ -178,7 +178,7 @@ def regenerate_mentions(mentions):
         author_participant=types.SimpleNamespace(entity_name='application', entity_meta={}),
     )
     state = types.SimpleNamespace(
-        added=[], notified=[], emitted=[], rollback=False, blocked=False, dispatch_blocked=False,
+        added=[], notified=[], emitted=[], predicted=[], rollback=False, blocked=False, dispatch_blocked=False,
         dispatch_sio_error=False, denied=False, user_id=SENDER, cleared=[], commits=0,
         fail_add=False, fail_commit=False,
     )
@@ -281,9 +281,8 @@ def regenerate_mentions(mentions):
         'check_mentions': mentions.check, 'newly_mentioned_user_ids': mentions.newly_mentioned,
         'TextMessageItem': Text, 'check_chat_input': guardrail, 'participant_entity': lambda _item: None,
         'InputGuardrailBlockedError': Blocked, 'SioValidationError': DispatchError,
-        'SioPredictModel': types.SimpleNamespace(model_validate=lambda _raw: types.SimpleNamespace(
-            attachments_info=None,
-        )),
+        'SioPredictModel': types.SimpleNamespace(model_validate=lambda raw_: state.predicted.append(raw_) or (
+            types.SimpleNamespace(attachments_info=None))),
         'generate_payload': lambda *_args, **_kwargs: {},
         'PayloadGenerationError': type('PayloadGenerationError', (Exception,), {}),
         'prepare_conversation_history': lambda *_args: ([], [], True),
@@ -323,6 +322,19 @@ def test_regenerate_edit_notifies_new_mentions_and_keeps_old_mentions(regenerate
     assert state.added == [[ANNA, BEN]]
     assert state.notified == [BEN]
     assert [event['event'] for event in state.emitted] == ['sync']
+
+
+def test_regenerate_needs_nothing_but_the_message(regenerate_mentions):
+    """An MCP client sends an empty body (#8048): the ids and the question's text come from the stored message."""
+    state = regenerate_mentions
+    text = state.question.message_items[0].content
+    state.raw.clear()
+
+    assert state.run()[1] == 200
+    sent = state.predicted[0]
+    assert sent['user_input'] == text
+    assert sent['question_id'] == str(state.question.uuid)
+    assert sent['conversation_uuid'] == str(state.question.conversation.uuid)
 
 
 def test_regenerate_accepts_legacy_text_update_without_item_type(regenerate_mentions):

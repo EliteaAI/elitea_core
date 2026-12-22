@@ -24,7 +24,8 @@ class PromptLibAPI(api_tools.APIModeHandler):
                      "application_name, version_id, version_name, tool_name, description, rule}]}; rule is tagged, or "
                      "bound under enforce."),
         parameters=[{"name": "project_id", "in": "path", "required": True, "schema": {"type": "integer"}}],
-        mcp_tool=False, available_to_users=False,
+        tags=["elitea_core/applications"],
+        mcp_tool=True, available_to_users=False,
     )
     # the agent list's own view right; recommended to nobody here (the agents' routes register it)
     @auth.decorators.check_api({"permissions": ["models.applications.applications.list"], "recommended_roles": NO_ROLES})

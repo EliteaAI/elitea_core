@@ -20,7 +20,7 @@ from tools import api_tools, auth, config as c, register_openapi
 
 class PromptLibAPI(api_tools.APIModeHandler):
     @register_openapi(
-        mcp_tool=True,
+        mcp_tool=False,  # tenant-wide catalog: not for a model until there is a guard (#8044)
         name="Validate a skill version before publishing",
         description="Runs deterministic + AI pre-publish checks on a skill version. "
                     "Returns PASS/WARN + validation_token (200), FAIL (422), or "

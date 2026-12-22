@@ -28,7 +28,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
     """
 
     @register_openapi(
-        mcp_tool=True,
+        mcp_tool=False,  # tenant-wide catalog: not for a model until there is a guard (#8044)
         name="Publish an agent version to Agent Studio",
         description="Publishes an agent version to Agent Studio, making it available to the broader community. Requires the version to pass pre-publish validation. Run /publish_validate first to check readiness and receive a validation_token that skips re-validation on publish. Applicable to agents only - pipelines cannot be published.",
         request_body=PublishRequest,

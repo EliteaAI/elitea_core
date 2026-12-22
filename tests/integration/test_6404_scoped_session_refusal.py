@@ -141,7 +141,7 @@ def _call_tool(mcp_service_module, entity_category, scope_project_id, arguments,
 
     mcp_service_module.McpApiToolExecutor._execute_wsgi_request = staticmethod(_fake_wsgi)
     mcp_service_module.McpApiToolExecutor._build_wsgi_environ = staticmethod(
-        lambda method, url_path, query_params, body_params: {'PATH_INFO': url_path}
+        lambda method, url_path, *_: {'PATH_INFO': url_path}
     )
 
     request = types.SimpleNamespace(

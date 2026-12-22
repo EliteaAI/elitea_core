@@ -88,7 +88,8 @@
       "patch_elitea_core_skill_file",
       "put_elitea_core_skill_file",
       "post_elitea_core_attach_public_skill",
-      "patch_elitea_core_skill_version_tags"
+      "patch_elitea_core_skill_version_tags",
+      "post_elitea_core_skill_import"
     ],
     "elitea_core/toolkits": [
       "put_elitea_core_tool",
@@ -318,6 +319,9 @@
     ],
     "post_elitea_core_regenerate": [
       "POST elitea_core/regenerate/{mode}/{project_id}/{message_group_uuid}"
+    ],
+    "post_elitea_core_skill_import": [
+      "POST elitea_core/skill_import/{mode}/{project_id}"
     ]
   },
   "builder_dispatched_writes": [
@@ -325,7 +329,7 @@
     "PUT elitea_core/application/{mode}/{project_id}/{application_id}",
     "DELETE elitea_core/skill/{mode}/{project_id}/{skill_id}"
   ],
-  "hand_added": "2026-12-21 (#8044): the 11 tools in write_tools after patch_elitea_core_message... were added by hand from the route definitions, NOT from a live stack; regenerate from a running platform when one is available.",
+  "hand_added": "2026-12-21 (#8044): the 11 tools in write_tools after patch_elitea_core_message... were added by hand from the route definitions, NOT from a live stack; regenerate from a running platform when one is available. 2026-12-22 (#8046): post_elitea_core_skill_import, by hand as well. The six publish and unpublish tools removed: no longer exposed.",
   "refused_for_runs": {
     "delete_elitea_core_skill_file": [
       "DELETE elitea_core/skill_file/{mode}/{project_id}/{skill_id}/{version_id}/{path}"
@@ -344,24 +348,6 @@
     ],
     "delete_elitea_core_task": [
       "DELETE elitea_core/task/{mode}/{project_id}/{message_group_uuid}"
-    ],
-    "post_elitea_core_publish": [
-      "POST elitea_core/publish/{mode}/{project_id}/{version_id}"
-    ],
-    "post_elitea_core_unpublish": [
-      "POST elitea_core/unpublish/{mode}/{project_id}/{version_id}"
-    ],
-    "post_elitea_core_publish_validate": [
-      "POST elitea_core/publish_validate/{mode}/{project_id}/{version_id}"
-    ],
-    "post_elitea_core_publish_skill": [
-      "POST elitea_core/publish_skill/{mode}/{project_id}/{skill_id}/{version_id}"
-    ],
-    "post_elitea_core_unpublish_skill": [
-      "POST elitea_core/unpublish_skill/{mode}/{project_id}/{skill_id}/{version_id}"
-    ],
-    "post_elitea_core_publish_skill_validate": [
-      "POST elitea_core/publish_skill_validate/{mode}/{project_id}/{skill_id}/{version_id}"
     ]
   },
   "tools_per_tag_refused_for_runs": [

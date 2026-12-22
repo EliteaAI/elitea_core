@@ -19,7 +19,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
     """
 
     @register_openapi(
-        mcp_tool=True,
+        mcp_tool=False,  # tenant-wide catalog: not for a model until there is a guard (#8044)
         name="Unpublish an agent version from Agent Studio",
         description="Removes the published agent version from Agent Studio. Must be called from the same project the agent was originally published from. An optional reason can be provided. Applicable to agents only.",
         request_body=UnpublishRequest,

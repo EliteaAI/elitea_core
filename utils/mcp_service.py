@@ -168,7 +168,11 @@ class McpApiToolExecutor:
 
             log.debug(f"Calling API tool: {method} {url_path} query={query_params} body={body_params}")
 
-            environ = McpApiToolExecutor._build_wsgi_environ(method, url_path, query_params, body_params)
+            # a field published as text stays text: a JSON file's content must not be decoded into an object
+            properties = (api_tool.get("args_schema") or {}).get("properties") or {}
+            text_fields = {name for name, schema in properties.items() if schema.get("type") == "string"}
+            environ = McpApiToolExecutor._build_wsgi_environ(
+                method, url_path, query_params, body_params, text_fields)
 
             status_code, body_data = McpApiToolExecutor._execute_wsgi_request(environ)
             log.debug(f"API tool response status: {status_code}")
@@ -278,7 +282,8 @@ class McpApiToolExecutor:
         return re.sub(r"{([^}]+)}", lambda found: _path_segment(found[1], path_params[found[1]]), path_template)
 
     @staticmethod
-    def _build_wsgi_environ(method: str, url_path: str, query_params: dict, body_params: dict) -> dict:
+    def _build_wsgi_environ(method: str, url_path: str, query_params: dict, body_params: dict,
+                            text_fields=frozenset()) -> dict:
         """
         Build minimal WSGI environ dict for direct Flask request.
 
@@ -313,7 +318,7 @@ class McpApiToolExecutor:
             # the run token this endpoint verified: the API call below is the same request, not validated again (#7214)
             from .internal_obo import VERIFIED_ENVIRON_KEY  # pylint: disable=C0415
             environ[VERIFIED_ENVIRON_KEY] = claims
-        McpApiToolExecutor._add_request_body(environ, method, body_params)
+        McpApiToolExecutor._add_request_body(environ, method, body_params, text_fields)
 
         return environ
 
@@ -341,15 +346,16 @@ class McpApiToolExecutor:
             log.debug(f"Forwarding {len(flask_request.cookies)} cookies for session auth")
 
     @staticmethod
-    def _add_request_body(environ: dict, method: str, body_params: dict) -> None:
+    def _add_request_body(environ: dict, method: str, body_params: dict, text_fields=frozenset()) -> None:
         """Add request body to WSGI environ for POST/PUT/PATCH requests."""
         from io import BytesIO
 
-        if method in ("POST", "PUT", "PATCH") and body_params:
+        # a write without arguments still sends {}: the endpoints read request.json, which refuses a missing body
+        if method in ("POST", "PUT", "PATCH"):
             # MCP clients may send nested objects as JSON strings; decode them back.
             decoded = {}
             for k, v in body_params.items():
-                if isinstance(v, str) and len(v) > 1 and v[0] in ('{', '['):
+                if k not in text_fields and isinstance(v, str) and len(v) > 1 and v[0] in ('{', '['):
                     try:
                         decoded[k] = json.loads(v)
                     except (ValueError, TypeError):

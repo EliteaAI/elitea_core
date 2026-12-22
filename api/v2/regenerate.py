@@ -11,7 +11,7 @@ from ...models.message_trace_step import MessageTraceStep
 from ...models.message_items.attachment import AttachmentMessageItem
 from ...models.message_items.text import TextMessageItem
 from ...models.pd.message import MessageGroupDetail
-from ...models.pd.predict import SioRegenerateModel, SioPredictModel
+from ...models.pd.predict import RegenerateMcpModel, SioRegenerateModel, SioPredictModel
 from ...rpc.chat_all import CHAT_PREDICT_MAPPER, prepare_conversation_history, generate_payload, PayloadGenerationError, process_attachment_message_items, \
     resolve_attachment_llm_settings, _chat_trigger_kwargs
 from ...utils.run_id import PLATFORM_RUN_ID_META_KEY
@@ -41,6 +41,11 @@ class PromptLibAPI(api_tools.APIModeHandler):
         description="Regenerate assistant response for a message group.",
         tags=["elitea_core/chat"],
         request_body=SioRegenerateModel,
+        mcp_request_body=RegenerateMcpModel,
+        mcp_description="""
+        USE to run the assistant's answer again. message_group_uuid is the uuid of the ANSWER to replace, not of the
+        question. The old answer is deleted. Returns at once with the message group, is_streaming true: poll
+        get_elitea_core_message with the same uuid until is_streaming is false to read the new answer.""",
         available_to_users=True,
     )
     @auth.decorators.check_api({
@@ -160,10 +165,17 @@ class PromptLibAPI(api_tools.APIModeHandler):
             raw_predict_payload = {
                 **parsed.model_dump(exclude={'mentioned_user_ids'}), **parsed.payload, 'project_id': project_id,
             }
+            # An MCP or API client names only the message
+            raw_predict_payload['conversation_uuid'] = (
+                raw_predict_payload.get('conversation_uuid') or str(conversation.uuid))
+            raw_predict_payload['question_id'] = raw_predict_payload.get('question_id') or str(reply_msg.uuid)
+            if not raw_predict_payload.get('user_input') and not raw_predict_payload.get('tool_call_input'):
+                raw_predict_payload['user_input'] = next(
+                    (item.content for item in reply_msg.message_items if isinstance(item, TextMessageItem)), None)
             try:
                 predict_payload = SioPredictModel.model_validate(raw_predict_payload)
             except ValidationError as e:
-                return {'error': 'Invalid prediction payload', 'details': e.errors()}, 400
+                return {'error': 'Invalid prediction payload', 'details': e.errors(include_context=False)}, 400
 
             if predict_payload.attachments_info:
                 existing_filepaths = {
@@ -287,7 +299,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
                 regenerate_payload[EXECUTION_GENERATION_KEY] = execution_generation
                 skill_rpc_kwargs, start_event_content = pop_skill_dispatch(regenerate_payload, {
                     'participant_id': msg_group.author_participant_id,
-                    'question_id': parsed.question_id,
+                    'question_id': parsed.question_id or str(reply_msg.uuid),
                 })
                 record_skill_run(session, msg_group, start_event_content)
                 try:
