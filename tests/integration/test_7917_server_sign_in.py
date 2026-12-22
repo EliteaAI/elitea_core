@@ -222,7 +222,8 @@ def test_a_failed_registry_read_still_knows_the_types(sign_in):
     assert exchange.is_server_saved('outlook', login_types=boom) is True
     assert exchange.is_server_saved('github', login_types=boom) is True  # #7923
     assert exchange.is_server_saved('gitlab', login_types=boom) is True  # #7924
-    assert exchange.is_server_saved('bitbucket', login_types=boom) is False
+    assert exchange.is_server_saved('bitbucket', login_types=boom) is True  # #7925
+    assert exchange.is_server_saved('testrail', login_types=boom) is False
 
 
 def test_a_browser_only_exchange_still_returns_its_token(sign_in):
@@ -336,6 +337,19 @@ def test_gitlab_account_is_the_username_read_at_the_app_host(sign_in):
     assert calls == ['https://gitlab.com/api/v4/user', 'https://gitlab.corp.test/api/v4/user']
     # A self-managed app without an instance never guesses a host
     assert _exchange().lookup_account('gitlab_user', 'glo', 'gitlab', {}, {'provider': 'gitlab_self_managed'}, get) is None
+
+
+# --- #7925: Bitbucket Cloud answers with username; Data Center names the user only in the X-AUSERNAME header --------
+
+def test_bitbucket_account_on_cloud_and_data_center(sign_in):
+    calls = []
+    cloud = lambda url, **kw: (calls.append(url), _Reply({'username': 'plageat90', 'display_name': 'M C'}))[1]
+    assert _exchange().lookup_account('bitbucket_cloud_user', 'at', 'bitbucket', {}, {}, cloud) == 'plageat90'
+    plain = types.SimpleNamespace(ok=True, headers={'X-AUSERNAME': 'jane%40corp.test'}, text='jane@corp.test')
+    dc = lambda url, **kw: (calls.append(url), plain)[1]
+    app = {'provider': 'atlassian_dc', 'instance_url': 'https://bitbucket.corp.test/'}
+    assert _exchange().lookup_account('atlassian_dc_myself', 'at', 'bitbucket', {}, app, dc) == 'jane@corp.test'
+    assert calls == ['https://api.bitbucket.org/2.0/user', 'https://bitbucket.corp.test/plugins/servlet/applinks/whoami']
 
 
 # --- #7923 D12: a GitHub OAuth App token has no refresh token; it is kept, never sent back ---------------------------
