@@ -16,6 +16,7 @@ from ...utils.application_tools import (
     resolve_index_staleness,
     clean_up_schedule_in_toolkit,
     find_last_successful_run,
+    index_configuration_sha256,
     IndexMetaLockTimeoutError,
     INDEX_META_LOCK_TIMEOUT,
     DEFAULT_TASK_DISCONNECTED_TIMEOUT_SEC,
@@ -25,6 +26,7 @@ from ...utils.application_tools import (
 )
 from ...utils.constants import DEPRECATION_HEADERS, PROMPT_LIB_MODE
 from ...utils.error_text import NOT_FOUND_TEXT
+from ...utils.mcp_versioning import INTERNAL_MCP_ENVIRON_KEY
 from ...utils.index_schedule_compat import save_index_schedule, toolkit_refusal
 from ...utils.schedule_service import refusal
 
@@ -86,16 +88,26 @@ def _index_summary(project_id: int, toolkit_id: int, connection_string: str, sch
     ]
 
 
+def _for_model(entry: dict) -> dict:
+    """An index as a model reads it: without the run history and report, which grow with every run and no tool edits."""
+    metadata = {key: value for key, value in entry["metadata"].items() if key not in ("history", "report")}
+    return {**entry, "metadata": metadata,
+            "index_configuration_sha256": index_configuration_sha256(metadata.get("index_configuration"))}
+
+
 class PromptLibAPI(api_tools.APIModeHandler):
     @register_openapi(
         name="List the indexes of a toolkit",
         description="Every index of the toolkit with its state, history, last report and saved configuration.",
         mcp_description="""
         USE to see the indexes of a toolkit and the configuration each one is saved with. metadata.collection is the
-        index name, metadata.index_configuration its saved configuration. Pass summary=true for only the name, state
-        and update time of each index.
-        Read the configuration here before put_elitea_core_index_config, which replaces all of it.""",
+        index name, metadata.index_configuration its saved configuration. Pass index_name to read one index, or
+        summary=true for only the name, state and update time of each. Run history and reports are left out.
+        Read the configuration here before put_elitea_core_index_config, which replaces all of it and needs
+        index_configuration_sha256.""",
         parameters=[
+            {"name": "index_name", "in": "query", "required": False, "schema": {"type": "string"},
+             "description": "Only this index. Not used with summary=true."},
             {"name": "summary", "in": "query", "required": False, "schema": {"type": "boolean", "default": False},
              "description": "Only name, state, update time and whether it is scheduled."},
         ],
@@ -139,11 +151,14 @@ class PromptLibAPI(api_tools.APIModeHandler):
         #
         try:
             with get_session_for_schema(connection_string, toolkit_name_id) as session:
+                conditions = [EmbeddingStore.cmetadata['type'].astext == 'index_meta']
+                if index_name := request.args.get('index_name'):
+                    conditions.append(EmbeddingStore.cmetadata['collection'].astext == index_name)
                 meta = session.query(
                     EmbeddingStore.id,
                     EmbeddingStore.cmetadata
                 ).filter(
-                    EmbeddingStore.cmetadata['type'].astext == 'index_meta'
+                    *conditions
                 ).order_by(
                     nullslast(
                         cast(EmbeddingStore.cmetadata['updated_on'].astext, Numeric).desc()
@@ -208,6 +223,8 @@ class PromptLibAPI(api_tools.APIModeHandler):
                         "reclaimable": reclaimable,
                         "last_successful_run": last_successful_run
                     })
+                if request.environ.get(INTERNAL_MCP_ENVIRON_KEY):
+                    result = [_for_model(entry) for entry in result]
                 return serialize(result), 200
         except Exception as e:
             log.error(f"Error occurred while fetching index_meta: {e}")

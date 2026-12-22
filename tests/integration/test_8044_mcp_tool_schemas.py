@@ -113,7 +113,8 @@ ADDED = {
     'post_elitea_core_skill': {'project_id', 'skill_id', 'instructions'},
     'post_elitea_core_skill_import': {'project_id', 'content'},
     'put_elitea_core_application': {'project_id', 'application_id'},
-    'put_elitea_core_index_config': {'project_id', 'toolkit_id', 'index_name', 'configuration'},
+    'put_elitea_core_index_config': {'project_id', 'toolkit_id', 'index_name', 'configuration',
+                                     'expected_configuration_sha256'},
 }
 
 

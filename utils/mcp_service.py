@@ -557,9 +557,9 @@ class McpService:
             log.error(traceback.format_exc())
             result = {"error": f"Prediction failure for {request.params.name}"}
 
-        log.info("Tool result: %s", result)
-        #
         is_error = "error" in result and result["error"] is not None
+        # The answer itself may be large and hold user data, so only its outcome and size are logged
+        log.info("Tool %s: %s, %s characters", request.params.name, "error" if is_error else "ok", len(response_content or ""))
         if is_error:
             err = result["error"]
             response_content = err if isinstance(err, str) else json.dumps(err)

@@ -50,7 +50,7 @@ def load_api(env):
     tools.register_openapi = passthrough
     tools.serialize = lambda value: value
     tools.VaultClient = MagicMock()
-    env.request = types.SimpleNamespace(args={}, json=None, get_json=lambda silent=False: env.request.json)
+    env.request = types.SimpleNamespace(args={}, environ={}, json=None, get_json=lambda silent=False: env.request.json)
     flask = types.ModuleType("flask")
     flask.request = env.request
     sys.modules["flask"] = flask
@@ -71,6 +71,7 @@ def load_api(env):
         sqlite_db.package(f"{PACKAGE}.{name}")
     env.application_tools = application_tools
     env.compat = load_module_with_stubs(PLUGIN_ROOT / "utils" / "index_schedule_compat.py", f"{PACKAGE}.utils.index_schedule_compat")
+    load_module_with_stubs(PLUGIN_ROOT / "utils" / "mcp_versioning.py", f"{PACKAGE}.utils.mcp_versioning")
     for name in ("index_schedule", "index_meta"):
         setattr(env, name, load_module_with_stubs(PLUGIN_ROOT / "api" / "v2" / f"{name}.py", f"{PACKAGE}.api.v2.{name}"))
     return env
@@ -277,3 +278,14 @@ def test_patching_with_the_create_right_creates_the_row(api):
     api.permissions = {service_env.INDEX_EDIT, api.access.SCHEDULE_PERMISSIONS["create"]}
     assert patch(api, BODY)[1] == 200
     assert len(schedule_rows(api)) == 1
+
+
+def test_a_model_reads_an_index_without_its_history_and_with_the_hash_a_save_needs(api):
+    api.index_meta.index_configuration_sha256 = lambda configuration: f"hash of {configuration}"
+    entry = {"id": "1", "stale": False, "metadata": {
+        "collection": "docs", "index_configuration": {"a": 1}, "history": [1] * 365, "report": {"big": True}}}
+
+    assert api.index_meta._for_model(entry) == {
+        "id": "1", "stale": False, "metadata": {"collection": "docs", "index_configuration": {"a": 1}},
+        "index_configuration_sha256": "hash of {'a': 1}"}
+    assert "history" in entry["metadata"]
