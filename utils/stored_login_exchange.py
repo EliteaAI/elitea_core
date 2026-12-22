@@ -1,6 +1,6 @@
 """Server-side sign-in for every stored-login credential type (#7917): the tokens never reach the browser."""
 from typing import Callable, Optional
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from pylon.core.tools import log
 
@@ -48,8 +48,10 @@ ATLASSIAN_API = "https://api.atlassian.com"
 _ATLASSIAN_MYSELF = {
     "atlassian_cloud_me": {"jira": "/ex/jira/{cloud_id}/rest/api/3/myself",
                            "confluence": "/ex/confluence/{cloud_id}/wiki/rest/api/user/current"},
-    "atlassian_dc_myself": {"jira": "/rest/api/2/myself", "confluence": "/rest/api/user/current"},
+    "atlassian_dc_myself": {"jira": "/rest/api/2/myself", "confluence": "/rest/api/user/current",
+                            "bitbucket": "/plugins/servlet/applinks/whoami"},
 }
+BITBUCKET_CLOUD_API = "https://api.bitbucket.org"
 # GitHub's /user answers with login; github.com uses its API host, Enterprise Server <instance>/api/v3 (#7923)
 _GITHUB_USER_BASE = {"github": "https://api.github.com", "github_app": "https://api.github.com"}
 # GitLab's /api/v4/user answers with username; gitlab.com or the self-managed app's instance (#7924)
@@ -66,6 +68,8 @@ def lookup_account(name: Optional[str], access_token: str, credential_type: str,
     elif name == "gitlab_user":
         path = "/api/v4/user"
         base = _GITLAB_USER_BASE.get((app or {}).get("provider")) or str((app or {}).get("instance_url") or "").rstrip("/")
+    elif name == "bitbucket_cloud_user":
+        path, base = "/2.0/user", BITBUCKET_CLOUD_API
     else:
         path = (_ATLASSIAN_MYSELF.get(name or "") or {}).get(credential_type)
         # The token's own host: Cloud's fixed API host, or the DC app's pinned instance (never the credential URL)
@@ -80,7 +84,11 @@ def lookup_account(name: Optional[str], access_token: str, credential_type: str,
     try:
         response = get(base + path.format(cloud_id=facts.get("cloud_id")), timeout=5, allow_redirects=False,
                        headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json"})
-        body = response.json() if response.ok else {}
+        if name == "atlassian_dc_myself" and credential_type == "bitbucket":
+            # Bitbucket Data Center has no JSON "myself"; it names the user in a header
+            body = {"username": unquote(response.headers.get("X-AUSERNAME") or "")} if response.ok else {}
+        else:
+            body = response.json() if response.ok else {}
     except Exception:  # pylint: disable=W0703
         log.warning("Account lookup %s failed", name)
         return None
@@ -171,7 +179,7 @@ def save_signed_in_login(project_id: int, target: dict, token_data: dict, post_l
 
 # Known types, used when the registry cannot be read; a failed read must not refuse every sign-in
 KNOWN_SERVER_SAVED_TYPES = frozenset({MCP_LOGIN_TYPE, "dataverse", "teams", "outlook", "sharepoint", "ms_graph",
-                                      "jira", "confluence", "github", "gitlab", "ado"})
+                                      "jira", "confluence", "github", "gitlab", "ado", "bitbucket"})
 
 
 def is_server_saved(credential_type: Optional[str], login_types: Callable = None) -> bool:
