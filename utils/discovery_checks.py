@@ -122,11 +122,11 @@ def note_stale(project_id: int) -> None:
 
 
 def resolve_check_state(kind: str, name, description, routing_hash: str, row, filled: bool) -> str:  # pylint: disable=R0913
-    """What the check says of an entity now. Before the project's first fill nothing fails: a stored result is
-    shown and everything else is not checked yet. After it a result counts only for the text it was given for: a
-    pass kept through an edit would stay for good when the new text can never be judged."""
+    """What the check says of an entity now. A result counts only for the text it was given for: a pass kept
+    through an edit would stay for good when the new text can never be judged. Before the project's first fill a
+    text with no result is not checked yet; after it such a text fails by the rules or waits."""
     if not filled:
-        if row is None:
+        if row is None or row.routing_hash != routing_hash:
             return CheckState.NOT_CHECKED
         return CheckState.OK if row.discoverable else CheckState.NEEDS_REWORK
     if fails_rules(kind, name, description):

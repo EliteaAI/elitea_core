@@ -359,6 +359,17 @@ def list_entities_to_judge(entities: list, checks: dict, version: str) -> tuple:
     return first, last
 
 
+def store_rule_failures(project_id: int, entities: list, checks: dict) -> None:
+    """Record when an entity's current text was found to fail a rule; a failure already recorded keeps its time."""
+    for entity in entities:
+        if not fails_rules(entity['rule_kind'], entity['name'], entity['description']):
+            continue
+        row = checks['rows'].get((entity['entity_type'], entity['entity_id']))
+        if row is None or row.discoverable or row.routing_hash != entity['routing_hash']:
+            # A version no fill judges with: should a later release drop the rule, every project checks the text again
+            store_result(project_id, entity, hash_judged_text(entity['routing_hash'], 'failed-rule'), False)
+
+
 def release_if_held(client, key: str, token: str) -> None:
     """Delete the key only while it still holds this token, in one step: it may have run out and be another's."""
     client.eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
@@ -454,7 +465,9 @@ def fill_project(module, project_id: int, trigger: str, still_claimed, token: st
     delete_missing(project_id, entities)
     prompt = read_judge_prompt()
     version = hash_prompt_version(prompt) if settings else RULES_ONLY_VERSION
-    new, rechecks = list_entities_to_judge(entities, read_project_checks(project_id), version)
+    checks = read_project_checks(project_id)
+    new, rechecks = list_entities_to_judge(entities, checks, version)
+    store_rule_failures(project_id, entities, checks)
     size = module.descriptor.config.get('discovery_check_batch_size', 10)
     waiting = deque(
         (group[start:start + size], is_new) for group, is_new in ((new, True), (rechecks, False))
