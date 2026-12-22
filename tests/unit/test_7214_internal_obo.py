@@ -595,6 +595,18 @@ EXPOSED_WRITES = [
     # (#7228, live registry 2026-11-27) the folder create under its item path; the Builder's pipeline validator
     ("POST", "elitea_core/folder/{mode}/{project_id}/{folder_id}", "build"),
     ("POST", "elitea_core/validate_pipeline/{mode}/{project_id}", "read"),
+    # (#8044) added by hand, not from a live registry; see the fixture's "hand_added" note
+    ("POST", "elitea_core/skill/{mode}/{project_id}/{skill_id}", "build"),
+    ("PATCH", "elitea_core/skill_default_version/{mode}/{project_id}/{skill_id}", "build"),
+    ("PATCH", "elitea_core/skill_file/{mode}/{project_id}/{skill_id}/{version_id}/{path}", "build"),
+    ("POST", "elitea_core/attach_public_skill/{mode}/{project_id}", "build"),
+    ("PATCH", "elitea_core/default_version/{mode}/{project_id}/{application_id}", "build"),
+    ("PATCH", "elitea_core/version_tags/{mode}/{project_id}/{application_id}/{version_id}", "build"),
+    ("PATCH", "elitea_core/skill_version_tags/{mode}/{project_id}/{skill_id}/{version_id}", "build"),
+    ("PATCH", "elitea_core/message/{mode}/{project_id}/{message_group_uid}", "build"),
+    ("POST", "elitea_core/predict/{mode}/{project_id}/{version_id}", "run"),
+    ("POST", "elitea_core/pipeline_run/{mode}/{project_id}", "run"),
+    ("POST", "elitea_core/regenerate/{mode}/{project_id}/{message_group_uuid}", "run"),
 ]
 
 

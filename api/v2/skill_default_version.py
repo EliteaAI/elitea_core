@@ -16,6 +16,7 @@ class DefaultVersionUpdateModel(BaseModel):
 
 class PromptLibAPI(api_tools.APIModeHandler):
     @register_openapi(
+        mcp_tool=True,
         name="Set the default version for a skill",
         description="Marks the given skill version as the skill's default by storing its id in skill.meta.default_version_id. The version must belong to the skill.",
         parameters=[

@@ -1206,6 +1206,15 @@ class TestDiscoverabilityPage:
 
         assert ([row['entity_id'] for row in page['rows']], page['total'], page['counts']['ok']) == ([13, 14], 5, 1)
 
+    def test_a_filter_takes_several_words_joined_by_commas(self, views, world):
+        world.entities = [entity(10, name='agent'), entity(11, name='toolkit', kind='toolkit', entity_type='toolkit'),
+                          entity(12, name='skill', kind='skill', entity_type='skill')]
+        world.checks = {'filled': True, 'rows': {}}
+
+        page = self.page(views, kind='toolkit, skill', check='pending,ok')
+
+        assert sorted(row['name'] for row in page['rows']) == ['skill', 'toolkit']
+
     def test_a_paused_project_with_waiting_entities_is_stalled(self, views, fill, world):
         world.entities, world.checks = [entity(10)], {'filled': True, 'rows': {}}
         world.redis.set(f'{fill.FillKey.PAUSE}{CHAT_PROJECT_ID}', 'model_busy')

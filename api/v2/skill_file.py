@@ -102,7 +102,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
         parameters=PATH_PARAMETERS,
         path_suffix_override=FILE_PATH,
         tags=["elitea_core/skills"],
-        mcp_tool=False,
+        mcp_tool=False,  # raw bytes: needs the binary-safe MCP adapter (#8053)
         available_to_users=True,
     )
     @auth.decorators.check_api({
@@ -172,7 +172,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
         request_body=SkillFileRenameModel,
         path_suffix_override=FILE_PATH,
         tags=["elitea_core/skills"],
-        mcp_tool=False,
+        mcp_tool=True,
         available_to_users=True,
     )
     @auth.decorators.check_api({

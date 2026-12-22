@@ -246,6 +246,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
         return res['data'], 201
 
     @register_openapi(
+        mcp_tool=True,
         name="Delete a specific agent or pipeline version by numeric version ID — optionally reassign dependents to a replacement version",
         description="Deletes a specific agent or pipeline version. If the version is referenced by other entities, provide a replacement_version_id to reassign dependents before deletion.",
         mcp_description="""
@@ -281,6 +282,10 @@ class PromptLibAPI(api_tools.APIModeHandler):
             except (ValueError, TypeError):
                 return {"ok": False, "error": "Invalid replacement_version_id"}, 400
 
+        if request.environ.get(INTERNAL_MCP_ENVIRON_KEY):
+            from ...utils.mcp_delete_guard import version_delete_refusal  # pylint: disable=C0415
+            if reason := version_delete_refusal(project_id, version_id, bool(replacement_version_id)):
+                return {"ok": False, "error": reason}, 409
         result = self.module.delete_application_version(
             project_id, version_id, replacement_version_id=replacement_version_id
         )

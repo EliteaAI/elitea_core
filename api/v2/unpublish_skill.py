@@ -13,6 +13,7 @@ from ...utils.folder_access import require_folder_access
 
 class PromptLibAPI(api_tools.APIModeHandler):
     @register_openapi(
+        mcp_tool=True,
         name="Unpublish a skill version from the public skill catalog",
         description="Removes a published skill version from the public project and "
                     "reverts the source version to draft. Must be called from the "

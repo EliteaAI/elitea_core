@@ -41,6 +41,7 @@ def _source_starters(session, application_id: int, source_version_id) -> Optiona
 
 class ProjectAPI(api_tools.APIModeHandler):
     @register_openapi(
+        mcp_tool=True,
         name="List all versions of a specific agent or pipeline — returns summary with numeric IDs, names, and statuses; use this to find version IDs before executing or updating",
         description="Returns all versions for the specified agent or pipeline, ordered by creation date.",
         mcp_description="""
