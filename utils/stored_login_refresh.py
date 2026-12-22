@@ -23,7 +23,8 @@ def access_token(redis, run_id, grant, configuration_uuid, rejected_token_fp, ca
                  load_fn: Callable, refresh_fn: Callable, save_fn: Optional[Callable] = None,
                  validate_fn: Optional[Callable] = None, sharepoint_host: Optional[str] = None) -> dict:
     """`{"ok": True, "access_token"}` or `{"ok": False, "reason_code"}`; never raises, never logs a token."""
-    from .stored_oauth_tokens import LOGIN_RESOLVERS, StoredLoginExpired, get_access_token  # pylint: disable=C0415
+    from .stored_oauth_tokens import (  # pylint: disable=C0415
+        LOGIN_RESOLVERS, StoredLoginExpired, StoredLoginScopeRefused, get_access_token)
     held, code = check_grant(redis, run_id, grant, configuration_uuid)
     if held is None:
         log.warning("Stored-login refresh refused for credential %s: %s", configuration_uuid, code)
@@ -48,7 +49,7 @@ def access_token(redis, run_id, grant, configuration_uuid, rejected_token_fp, ca
         if sharepoint_host:
             if config["settings_key"] != "sharepoint_configuration":
                 return _refused("NOT_ADMITTED")
-            login = {**login, "scope": f"https://{sharepoint_host}/AllSites.Read offline_access"}
+            login = {**login, "scope": f"https://{sharepoint_host}/AllSites.Read offline_access", "scope_only": True}
         rejected_fp = rejected_token_fp or token_fp(None)
 
         def limited_refresh(**kwargs):   # a cache hit never counts; only a call to the provider does
@@ -59,6 +60,8 @@ def access_token(redis, run_id, grant, configuration_uuid, rejected_token_fp, ca
         token = get_access_token(redis, config, login, limited_refresh, save_fn=save_fn, rejected_fp=rejected_fp)
     except _RateLimited:
         return _refused("RATE_LIMITED")
+    except StoredLoginScopeRefused:
+        return _refused("HOST_SCOPE_REFUSED")
     except StoredLoginExpired:
         return _refused("LOGIN_EXPIRED")
     except Exception as e:  # pylint: disable=W0703
