@@ -5,7 +5,7 @@ from pylon.core.tools import log
 from sqlalchemy import cast, inspect, Numeric, nullslast, select, text
 from sqlalchemy.exc import NoResultFound, OperationalError, ProgrammingError
 
-from tools import api_tools, auth, config as c, serialize, db, VaultClient
+from tools import api_tools, auth, config as c, register_openapi, serialize, db, VaultClient
 from ...models.elitea_tools import EliteATool
 from ...models.entity_schedule import EntitySchedule
 from ...models.indexer import EmbeddingStore, IndexRun
@@ -87,6 +87,23 @@ def _index_summary(project_id: int, toolkit_id: int, connection_string: str, sch
 
 
 class PromptLibAPI(api_tools.APIModeHandler):
+    @register_openapi(
+        name="List the indexes of a toolkit",
+        description="Every index of the toolkit with its state, history, last report and saved configuration.",
+        mcp_description="""
+        USE to see the indexes of a toolkit and the configuration each one is saved with. metadata.collection is the
+        index name, metadata.index_configuration its saved configuration. Pass summary=true for only the name, state
+        and update time of each index.
+        Read the configuration here before put_elitea_core_index_config, which replaces all of it.""",
+        parameters=[
+            {"name": "summary", "in": "query", "required": False, "schema": {"type": "boolean", "default": False},
+             "description": "Only name, state, update time and whether it is scheduled."},
+        ],
+        path_suffix_override='<string:mode>/<int:project_id>/<int:toolkit_id>',
+        tags=["elitea_core/toolkits"],
+        mcp_tool=True,
+        available_to_users=False,
+    )
     @auth.decorators.check_api({
         "permissions": ["models.applications.index_meta.details"],
         "recommended_roles": {

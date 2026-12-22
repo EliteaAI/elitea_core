@@ -22,8 +22,13 @@ class PromptLibAPI(api_tools.APIModeHandler):
         description="Persist an index configuration without starting an indexing run. "
                     "The saved configuration is used by the next manual or scheduled reindex.",
         request_body=SaveIndexConfiguration,
-        tags=["elitea_core/indexes"],
-        mcp_tool=False,
+        mcp_description="""
+        USE to change the saved configuration of an existing index. It is used by the next manual or scheduled reindex;
+        nothing is indexed now. The WHOLE configuration is replaced: read it with get_elitea_core_index_meta
+        (metadata.index_configuration), change what you need and send all of it back. Refused (409) while the index is
+        running.""",
+        tags=["elitea_core/toolkits"],
+        mcp_tool=True,
         available_to_users=False,
     )
     @auth.decorators.check_api({

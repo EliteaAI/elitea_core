@@ -47,6 +47,7 @@ def load_api(env):
     tools.auth = types.SimpleNamespace(decorators=types.SimpleNamespace(check_api=passthrough),
                                        current_user=lambda: {"id": 42})
     tools.config.PROMPT_LIB_MODE = "prompt_lib"
+    tools.register_openapi = passthrough
     tools.serialize = lambda value: value
     tools.VaultClient = MagicMock()
     env.request = types.SimpleNamespace(args={}, json=None, get_json=lambda silent=False: env.request.json)

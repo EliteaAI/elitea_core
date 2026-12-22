@@ -185,6 +185,7 @@ ENDPOINT_OPERATIONS = {
     ("PUT", "elitea_core/skill_file/{mode}/{project_id}/{skill_id}/{version_id}/{path}"): "build",
     ("POST", "elitea_core/attach_public_skill/{mode}/{project_id}"): "build",
     ("POST", "elitea_core/skill_import/{mode}/{project_id}"): "build",
+    ("PUT", "elitea_core/index_config/{mode}/{project_id}/{toolkit_id}/{index_name}"): "build",
     ("PATCH", "elitea_core/default_version/{mode}/{project_id}/{application_id}"): "build",
     ("PATCH", "elitea_core/version_tags/{mode}/{project_id}/{application_id}/{version_id}"): "build",
     ("PATCH", "elitea_core/skill_version_tags/{mode}/{project_id}/{skill_id}/{version_id}"): "build",

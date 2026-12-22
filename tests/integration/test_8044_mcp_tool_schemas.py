@@ -92,6 +92,7 @@ ADDED = {
     'delete_elitea_core_tool': {'project_id', 'tool_id'},
     'delete_elitea_core_version': {'project_id', 'application_id', 'version_id'},
     'get_elitea_core_agents_with_skill': {'project_id', 'skill_id'},
+    'get_elitea_core_index_meta': {'project_id', 'toolkit_id'},
     'get_elitea_core_mcp_exposed_versions': {'project_id'},
     'get_elitea_core_message': {'project_id', 'message_group_uid'},
     'get_elitea_core_messages': {'project_id', 'conversation_id'},
@@ -112,6 +113,7 @@ ADDED = {
     'post_elitea_core_skill': {'project_id', 'skill_id', 'instructions'},
     'post_elitea_core_skill_import': {'project_id', 'content'},
     'put_elitea_core_application': {'project_id', 'application_id'},
+    'put_elitea_core_index_config': {'project_id', 'toolkit_id', 'index_name', 'configuration'},
 }
 
 
