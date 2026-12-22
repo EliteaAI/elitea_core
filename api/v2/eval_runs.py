@@ -25,6 +25,7 @@ from ...utils.evaluation_run_utils import (
 )
 from ...utils.evaluation_run_orchestration import TRIGGER_ON_DEMAND
 from ...utils.evaluation_library_utils import EvalLibraryError
+from ...utils.exceptions import BudgetDoorClosedError
 from ...utils.publish_utils import get_validation_llm_settings
 from ...utils.constants import PROMPT_LIB_MODE
 
@@ -103,16 +104,25 @@ class PromptLibAPI(api_tools.APIModeHandler):
         # ("llm_settings with model_name is required"). get_validation_llm_settings is only invoked
         # (RPC) when neither of the higher-precedence sources is set — `or` short-circuits.
         snapshot_judge = (run.snapshot or {}).get('suite', {}).get('judge_model')
-        judge_settings = (
-            data.judge_model
-            or snapshot_judge
-            or get_validation_llm_settings(project_id, run.application_version_id)
-        )
         # A rejected submission means no pool slot (or maintenance mode) — the run is not queued
         # anywhere, so resolve the row here rather than answering 202 for work that will never
-        # start and leaving it in `created` forever.
-        task_id = launch_run(project_id, run.id, eval_task_node=self.module.eval_task_node,
-                             judge_llm_settings=judge_settings)
+        # start and leaving it in `created` forever. A raising start is the same: nothing reaps it.
+        try:
+            judge_settings = (
+                data.judge_model
+                or snapshot_judge
+                or get_validation_llm_settings(project_id, run.application_version_id)
+            )
+            task_id = launch_run(project_id, run.id, eval_task_node=self.module.eval_task_node,
+                                 judge_llm_settings=judge_settings, user_id=owner_id)
+        except BudgetDoorClosedError as exc:
+            run = mark_run_unstarted(project_id, run.id, exc.message)
+            # `error` stays a string: the evaluation UI shows nothing else from an object
+            return {"error": exc.message, "code": exc.code,
+                    "run": EvalRunSummaryModel.model_validate(run).model_dump(mode='json')}, 429
+        except Exception as exc:
+            mark_run_unstarted(project_id, run.id, str(exc) or 'The evaluation could not be started')
+            raise
         if task_id is None:
             reason = ('Could not start: too many evaluation runs are already in progress. '
                       'Wait for one to finish and start this run again.')
