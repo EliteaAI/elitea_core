@@ -101,7 +101,8 @@ def fork_model():
         'plugins.elitea_core.utils.authors': {'get_authors_data': lambda *a, **k: []},
         'plugins.elitea_core.utils.toolkits_utils': {'get_mcp_schemas': lambda *a, **k: {}},
         'plugins.elitea_core.utils.toolkit_meta': {'is_local_mcp': lambda meta: False,
-                                                    'with_local_mcp': lambda meta, local_mcp: dict(meta or {})},
+                                                    'with_local_mcp': lambda meta, local_mcp: dict(meta or {}),
+                                                    'without_own_oauth_client': lambda settings: settings},
         'plugins.elitea_core.utils.pipeline_utils': {'validate_yaml_from_str': noop},
         'plugins.elitea_core.utils.conversation_starters_utils': {'ABSOLUTE_MAX_CONVERSATION_STARTERS': 10},
         'plugins.elitea_core.utils.application_utils': {

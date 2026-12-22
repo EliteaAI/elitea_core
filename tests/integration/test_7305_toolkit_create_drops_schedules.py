@@ -48,8 +48,6 @@ def tool_models():
         "plugins.elitea_core.models.pd.collection_base": {"AuthorBaseModel": _Permissive},
         "plugins.elitea_core.utils.authors": {"get_authors_data": lambda **k: []},
         "plugins.elitea_core.utils.toolkits_utils": {"get_mcp_schemas": lambda *a, **k: {}},
-        "plugins.elitea_core.utils.toolkit_meta": {"is_local_mcp": lambda meta: False,
-                                                    "with_local_mcp": lambda meta, local_mcp: dict(meta or {})},
         "plugins.elitea_core.utils.application_tools": {
             "expand_toolkit_settings": lambda type_, settings, project_id, user_id: settings,
             "ValidatorNotSupportedError": type("ValidatorNotSupportedError", (Exception,), {}),
@@ -62,6 +60,7 @@ def tool_models():
     for name, attrs in stubs.items():
         sys.modules[name] = _module(name, **attrs)
     for dotted, relative in (("plugins.elitea_core.models.enums.all", "models/enums/all.py"),
+                             ("plugins.elitea_core.utils.toolkit_meta", "utils/toolkit_meta.py"),
                              ("plugins.elitea_core.models.pd.tool", "models/pd/tool.py")):
         spec = importlib.util.spec_from_file_location(dotted, PLUGIN_ROOT / relative)
         module = importlib.util.module_from_spec(spec)

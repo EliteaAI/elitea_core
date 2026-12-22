@@ -104,6 +104,25 @@ def check_login_target(server_url: str, token_endpoint: Optional[str], resource:
                                 "token_endpoint is not the one this MCP server advertises", 403)
 
 
+def login_client_secret(login: dict, client_id: Optional[str], token_endpoint: Optional[str],
+                        resource: Optional[str]) -> Optional[str]:
+    """The stored secret of an expanded login's own client, only for the authorization server of its MCP server."""
+    if not client_id or login.get("used_dcr") or client_id != login.get("client_id"):
+        return None
+    found = _rpc().configurations_get_by_uuid_in_project(
+        project_id=login["configuration_project_id"], configuration_uuid=login["configuration_uuid"],
+        expected_type=MCP_LOGIN_TYPE)
+    client_secret = ((found or {}).get("data") or {}).get("client_secret")
+    if not client_secret:
+        return None
+    try:
+        check_login_target(login.get("url"), token_endpoint, resource or login.get("url"))
+    except SavedLoginRefused as e:
+        log.warning("MCP login client_secret withheld: %s", e)
+        return None
+    return client_secret
+
+
 def _account_from(token_data: dict) -> Optional[str]:
     # Display only: id_token claims are read without verification and never trusted for access
     id_token = token_data.get("id_token")

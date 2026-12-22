@@ -12,7 +12,7 @@ from ..elitea_tools import EliteATool
 from ...models.enums.all import ToolEntityTypes
 from ...models.pd.collection_base import AuthorBaseModel
 from ...utils.authors import get_authors_data
-from ...utils.toolkit_meta import is_local_mcp, with_local_mcp
+from ...utils.toolkit_meta import is_local_mcp, with_local_mcp, without_own_oauth_client
 from ...utils.toolkits_utils import get_mcp_schemas
 
 
@@ -500,7 +500,7 @@ class ToolCreateModel(ToolCopyModel):
             validation_result = this.module.toolkit_settings_validator(settings, type_=type_, project_id=project_id, user_id=user_id)
             if not validation_result['ok']:
                 raise_validation_error_if_any(validation_result['error'], ToolValidatedDetails)
-        return values
+        return {**values, 'settings': without_own_oauth_client(values['settings'])}
 
 
 class ToolImportModel(ToolCreateModel):

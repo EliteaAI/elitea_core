@@ -33,6 +33,7 @@ from ...utils.mcp_oauth import (
     refresh_token,
     token_endpoint_allowed,
 )
+from ...utils.toolkit_meta import MCP_LOGIN_KEY, without_own_oauth_client
 from ....configurations.utils import expand_configuration
 
 TOKEN_ENDPOINT_REFUSED = "token_endpoint is not the sign-in address of this credential"
@@ -95,6 +96,18 @@ def _tokens_withheld(data) -> bool:
     # Only a refresh of a saved credential is refused: its login stays in Main; a browser-only login still works
     from ...utils.stored_login_exchange import is_server_saved  # pylint: disable=C0415
     return data.grant_type == 'refresh_token' and bool(data.configuration_uuid) and is_server_saved(data.credential_type)
+
+
+def _linked_login_secret(project_id: int, reference: dict, client_id: str, data) -> str | None:
+    """The secret of the login linked to a toolkit, when the caller can see that login and signs in with its client."""
+    from ...utils.mcp_saved_login import login_client_secret  # pylint: disable=C0415
+    login = {key: value for key, value in reference.items() if key in CREDENTIAL_REFERENCE_KEYS}
+    try:
+        expand_configuration(login, current_project_id=project_id, user_id=auth.current_user().get('id'))
+        return login_client_secret(login, client_id, data.token_endpoint, data.resource)
+    except Exception as e:  # noqa: BLE001  pylint: disable=W0703
+        log.warning(f"MCP OAuth proxy: linked login secret not read ({type(e).__name__})")
+        return None
 
 
 class ProjectAPI(api_tools.APIModeHandler):
@@ -196,6 +209,7 @@ class ProjectAPI(api_tools.APIModeHandler):
         # it included: the form may have picked another credential than the one the toolkit row still holds
         use_credential = bool(data.configuration_uuid) and saved_login is None and not endpoint_from_app
         toolkit_holds_reference = False
+        linked_login = None
 
         # If toolkit_id is provided, fetch credentials from database
         if data.toolkit_id and not use_credential:
@@ -208,7 +222,8 @@ class ProjectAPI(api_tools.APIModeHandler):
                     if not toolkit:
                         return {"error": "Toolkit not found", "details": f"No toolkit with id {data.toolkit_id}"}, 404
                     
-                    settings = toolkit.settings or {}
+                    settings = without_own_oauth_client(toolkit.settings or {})
+                    linked_login = settings.get(MCP_LOGIN_KEY)
                     server_name = settings.get('server_name', '')
                     # Before the vault is read: a reference the caller sends counts only when the row holds it
                     toolkit_holds_reference = bool(
@@ -297,6 +312,9 @@ class ProjectAPI(api_tools.APIModeHandler):
                 log.error(f"MCP OAuth proxy: error fetching toolkit - {e}")
                 return {"error": "Database error", "details": str(e)}, 500
 
+        if linked_login and not client_secret and not data.used_dcr:
+            client_secret = _linked_login_secret(project_id, linked_login, client_id, data)
+
         # The server loads the credential itself, so a vault reference sent next to it is never resolved and the
         # browser's endpoint is checked against the type of the loaded credential
         if use_credential:
@@ -319,13 +337,18 @@ class ProjectAPI(api_tools.APIModeHandler):
             if data.credential_type is not None and data.credential_type != credential_type:
                 return {"error": "invalid_request",
                         "error_description": "credential_type is not the type of this credential"}, 400
+            # A login saves no endpoint: login_client_secret checks the one its MCP server advertises
+            signs_in_with_login = credential_type == 'mcp_login'
             # Before any secret is read: the caller chooses token_endpoint, the credential decides where its secret goes
-            if not credential_token_endpoint_allowed(credential_type, credential, data.token_endpoint):
+            if not signs_in_with_login and not credential_token_endpoint_allowed(credential_type, credential, data.token_endpoint):
                 log.warning(f"MCP OAuth proxy: token_endpoint refused for a {credential_type} credential")
                 return {"error": "access_denied", "error_description": TOKEN_ENDPOINT_REFUSED}, 403
             if not client_id and not data.used_dcr:
                 client_id = credential.get('client_id')
-            if not client_secret and not data.used_dcr:
+            if signs_in_with_login and not client_secret and not data.used_dcr:
+                from ...utils.mcp_saved_login import login_client_secret  # pylint: disable=C0415
+                client_secret = login_client_secret(credential, client_id, data.token_endpoint, data.resource)
+            elif not client_secret and not data.used_dcr:
                 client_secret = credential.get('client_secret')
                 # the wrapper first: a Dataverse credential saves no endpoint, its tenant endpoint counts as the declared one
                 sources = [{f'{credential_type}_configuration': credential}, credential]
