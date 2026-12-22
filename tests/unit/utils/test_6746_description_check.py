@@ -383,8 +383,49 @@ class TestFill:
 
         run(fill, world)
 
-        assert (world.judgements, world.stored) == ([], {})
+        assert world.judgements == []
         assert world.marks == [{'agent': {'ok': 0, 'needs_rework': 1, 'pending': 0}}]
+
+    @pytest.mark.parametrize('row', [
+        None, stored(True, 'routing-10'), stored(False, 'older'),
+    ], ids=['no result', 'a pass of the same text', 'a failure of an older text'])
+    def test_a_rule_failure_is_stored_as_a_failed_check(self, fill, world, row):
+        world.entities = [entity(10, description='test')]
+        if row:
+            world.checks['rows'][('application', 10)] = row
+
+        run(fill, world)
+
+        assert world.stored[('application', 10)][1] is False
+
+    def test_a_rule_failure_already_stored_for_the_same_text_keeps_its_time(self, fill, world):
+        world.entities = [entity(10, description='test')]
+        world.checks['rows'][('application', 10)] = stored(False, 'routing-10')
+
+        run(fill, world)
+
+        assert world.stored == {}
+
+    def test_a_rule_failure_is_stored_while_the_model_is_down(self, fill, world):
+        world.entities = [entity(10), entity(11, description='test')]
+        world.replies = {'10': {'status': 'timeout'}}
+
+        with pytest.raises(fill.FillPaused):
+            run(fill, world)
+
+        assert {key: passed for key, (_, passed) in world.stored.items()} == {('application', 11): False}
+
+    @pytest.mark.parametrize('has_model', [True, False], ids=['with a model', 'rules only'])
+    def test_a_rule_failure_is_checked_again_once_the_rule_is_gone(self, fill, world, monkeypatch, has_model):
+        world.entities = [entity(10, description='test')]
+        if not has_model:
+            world.llm_settings = None
+        run(fill, world)
+        monkeypatch.setattr(fill, 'fails_rules', lambda *described: False)
+
+        run(fill, world)
+
+        assert world.stored[('application', 10)][1] is True
 
     def test_entities_with_no_result_go_before_re_checks_of_a_changed_prompt(self, fill, world):
         world.entities = [entity(10), entity(11)]
@@ -741,7 +782,8 @@ class TestFill:
 
         run(fill, world)
 
-        assert (world.judgements, list(world.stored), len(world.marks)) == ([], [('application', 10)], 1)
+        assert (world.judgements, len(world.marks)) == ([], 1)
+        assert {key: passed for key, (_, passed) in world.stored.items()} == {('application', 10): True, ('application', 11): False}
 
     def test_results_of_the_rules_alone_are_judged_once_a_model_is_there(self, fill, world):
         world.entities, world.llm_settings = [entity(10)], None
@@ -1228,7 +1270,27 @@ class TestDiscoverabilityPage:
 
         assert self.page(views)['meta']['stalled'] is False
 
-    def test_a_rule_failure_has_no_check_time(self, views, world):
+    def test_a_checked_rule_failure_shows_its_check_time(self, views, fill, world):
+        world.entities = [entity(10, description='test')]
+        run(fill, world)
+        world.checks['filled'] = True
+
+        assert [(row['check'], row['checked_at']) for row in self.page(views)['rows']] == [('needs_rework', CHECKED_AT)]
+
+    def test_a_corrected_rule_failure_is_not_checked_yet_while_the_first_fill_cannot_finish(self, views, fill, world):
+        world.replies = {'10': {'status': 'timeout'}, '11': {'status': 'timeout'}}
+        world.entities = [entity(10, description='test'), entity(11)]
+        with pytest.raises(fill.FillPaused):
+            run(fill, world)
+        world.entities[0] = {**entity(10), 'routing_hash': 'corrected'}
+        with pytest.raises(fill.FillPaused):
+            run(fill, world)
+
+        corrected = next(row for row in self.page(views)['rows'] if row['entity_id'] == 10)
+
+        assert (corrected['check'], corrected['checked_at']) == ('not_checked', None)
+
+    def test_a_rule_failure_not_checked_yet_does_not_show_the_time_of_an_older_pass(self, views, world):
         world.entities = [entity(10, description='test')]
         world.entities.append(entity(11))
         world.checks = {'filled': True, 'rows': {

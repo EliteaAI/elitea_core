@@ -136,7 +136,7 @@ def build_discoverability_page(project_id: int, user_id, kind=None, check=None, 
     for entity in entities:
         row = checks['rows'].get((entity['entity_type'], entity['entity_id']))
         state = resolve_entity_state(entity, checks)
-        # A rule failure has no stored judgement, so it has no time of its own
+        # A text that fails a rule may still have the pass of an older text stored: that time is not the failure's
         judged = row is not None and state != CheckState.NOT_CHECKED and not (state == CheckState.NEEDS_REWORK and row.discoverable)
         rows.append({
             'entity_type': entity['entity_type'], 'entity_id': entity['entity_id'], 'kind': entity['kind'],
