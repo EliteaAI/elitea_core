@@ -114,7 +114,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
                 or get_validation_llm_settings(project_id, run.application_version_id)
             )
             task_id = launch_run(project_id, run.id, eval_task_node=self.module.eval_task_node,
-                                 judge_llm_settings=judge_settings)
+                                 judge_llm_settings=judge_settings, user_id=owner_id)
         except BudgetDoorClosedError as exc:
             run = mark_run_unstarted(project_id, run.id, exc.message)
             # `error` stays a string: the evaluation UI shows nothing else from an object
