@@ -55,10 +55,10 @@ class PromptLibAPI(api_tools.APIModeHandler):
             if status_code != 200:
                 return check_owner_permission, status_code
 
-            if fork_input_toolkit.get('meta'):
-                parent_entity_id = fork_input_toolkit['meta'].get('parent_entity_id', fork_input_toolkit['id'])
-                parent_project_id = fork_input_toolkit['meta'].get('parent_project_id', fork_input_toolkit['owner_id'])
-
+            source_meta = fork_input_toolkit.get('meta') or {}
+            parent_entity_id = source_meta.get('parent_entity_id', fork_input_toolkit.get('id'))
+            parent_project_id = source_meta.get('parent_project_id', fork_input_toolkit['owner_id'])
+            if parent_entity_id is not None:
                 forked_toolkit_id = self.module.find_existing_toolkit_fork(
                     target_project_id=project_id,
                     parent_entity_id=parent_entity_id,
@@ -110,7 +110,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
                 return {'result': results, 'errors': errors}, 404
 
         if results['toolkits']:
-            import_wizard_result, errors = self.module.context.rpc_manager.call.prompt_lib_import_wizard(
+            import_wizard_result, errors = self.module.import_wizard(
                 results['toolkits'], project_id, author_id
             )
         else:
