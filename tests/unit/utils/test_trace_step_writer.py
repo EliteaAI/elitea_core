@@ -116,6 +116,12 @@ def test_a_discovered_agents_run_keeps_the_reference_stamped_on_it_as_its_argume
     assert 'discovered_ref' not in ((bogus.attrs or {}).get('metadata') or {})
 
 
+def test_a_builder_step_keeps_the_name_of_the_agent_it_ran():
+    ran = tool_call_to_row(1, 'run-8', {'run_id': 'run-8', 'tool_name': 'post_elitea_core_builder_apply',
+                                        'metadata': {'toolkit_type': 'mcp', 'ran_agent': 'Deck Writer'}})
+    assert ran.attrs['metadata'] == {'toolkit_type': 'mcp', 'ran_agent': 'Deck Writer'}
+
+
 def test_thinking_row_round_trips_in_process_hierarchy_and_visibility():
     path = [{'name': 'Full Name resolver', 'call_id': 'root-1', 'sibling_ordinal': 2}]
     row = thinking_step_to_row(1, {

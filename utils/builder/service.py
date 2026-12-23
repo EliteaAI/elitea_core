@@ -12,7 +12,9 @@ from . import changeset as cs
 from . import limits
 from . import pipelines
 from .catalog import UnknownOperation
-from .prompts import playbook
+from .prompts import (
+    RUN_ANSWERED_NOTE, RUN_EMPTY_NOTE, RUN_FAILED_NOTE, RUN_PAUSED_NOTE, RUN_STARTED_NOTE, playbook,
+)
 
 TYPED = ('agent', 'pipeline', 'skill', 'project_context')
 LOOKUP = ('toolkit', 'model', 'configuration')
@@ -38,6 +40,7 @@ SKILL_FIELDS = SKILL_LEVEL_FIELDS | SKILL_VERSION_FIELDS
 PROJECT_CONTEXT_FIELDS = frozenset({'content', 'enabled', 'activation_description'})
 APPLICATION_RELATION_OP = 'patch_elitea_core_application_relation'
 SKILL_RELATION_OP = 'patch_elitea_core_skill'
+RUN_AGENT_OP = 'post_elitea_core_predict'
 LOOKUP_OPS = {'toolkit': 'list_toolkits', 'model': 'list_models', 'configuration': 'list_configurations'}
 
 
@@ -99,6 +102,21 @@ def _selected_tools(row) -> list:
     """The tools a toolkit row exposes (`settings.selected_tools`); [] when it lists none (e.g. "all tools")."""
     tools = ((row or {}).get('settings') or {}).get('selected_tools') or []
     return [t for t in tools if isinstance(t, str)]
+
+
+def _run_note(response, name) -> str:
+    """What the model must tell the user about an agent run, by how the run ended."""
+    if response.get('error') or response.get('run_failed'):
+        note = RUN_FAILED_NOTE
+    elif response.get('paused'):
+        note = RUN_PAUSED_NOTE
+    elif (response.get('output_text') or '').strip():
+        note = RUN_ANSWERED_NOTE
+    elif response.get('task_id'):
+        note = RUN_STARTED_NOTE
+    else:
+        note = RUN_EMPTY_NOTE
+    return note.format(name=name)
 
 
 def _invalid(message, errors=None):
@@ -523,7 +541,18 @@ class BuilderService:
                     'message': 'Credentials are entered by the user in the credential form, never passed as '
                                'arguments; nothing was saved.'}
         return self._store({'entity_type': 'operation', 'op': 'call', 'entity_id': op_id, 'before': None,
-                            'after': dispatch_args, 'destructive': kind == 'destructive', 'name': op_id})
+                            'after': dispatch_args, 'destructive': kind == 'destructive', 'name': op_id,
+                            'run': self._run_target(op_id, dispatch_args)})
+
+    def _run_target(self, op_id, args):
+        """The agent a run operation starts, as far as the caller may read it; None for any other operation."""
+        version_id = args.get('version_id')
+        if op_id != RUN_AGENT_OP or not self.agent_of_version:
+            return None
+        agent_id = self.agent_of_version(version_id)
+        agent = self.call('get_application', {'application_id': agent_id}) if agent_id else None
+        name = ' '.join(str((agent or {}).get('name') or '').split())[:128]
+        return {'id': agent_id, 'version_id': version_id, 'name': name} if name else None
 
     def _store(self, row):
         # The same pending proposal (e.g. re-issued when a HITL card resumes the run) keeps its changeset, so a
@@ -547,6 +576,8 @@ class BuilderService:
             else [],
             'summary': self._describe(row),
         }
+        if row.get('run'):
+            proposal['run'] = row['run']
         if row['op'] == 'call':
             proposal['arguments'] = _masked(row['after'], self._op_path(row['entity_id']))
         return proposal
@@ -691,19 +722,27 @@ class BuilderService:
     def _failed(responses):
         return any(isinstance(r, dict) and r.get('error') for r in responses)
 
+    @staticmethod
+    def _subject(row):
+        """What a summary calls the changed or run thing: its kind and its name."""
+        if row.get('run'):
+            return 'agent', row['run']['name']
+        return row['entity_type'].replace('_', ' '), row.get('name')
+
     def _describe(self, row):
         verb = {'create': 'Create', 'update': 'Update', 'delete': 'Delete', 'call': 'Run'}[row['op']]
-        label = 'operation' if row['entity_type'] == 'operation' else row['entity_type'].replace('_', ' ')
-        name = row.get('name')
+        label, name = self._subject(row)
         return f'{verb} {label} "{name}"' if name else f'{verb} {label}'
 
     def _result(self, row, response):
         response = response if isinstance(response, dict) else {}
+        run = row.get('run')
+        run_outcome = {'run': run, 'note': _run_note(response, run['name'])} if run else {}
         if response.get('error'):
-            return {'status': 'error', 'message': str(response['error'])}
+            return {'status': 'error', 'message': str(response['error']), **run_outcome}
         verb = {'create': 'Created', 'update': 'Updated', 'delete': 'Deleted', 'call': 'Ran'}[row['op']]
-        label = 'operation' if row['entity_type'] == 'operation' else row['entity_type'].replace('_', ' ')
-        name = response.get('name') or row.get('name')
+        label, name = self._subject(row)
+        name = response.get('name') or name
         lines = [f'**{verb} {label} "{name}"**' if name else f'**{verb} {label}**']
         for entry in cs.diff(row['before'], row['after']) if row['before'] and row['after'] else []:
             if 'added_lines' in entry:
@@ -713,7 +752,7 @@ class BuilderService:
         backup = (response.get('mcp_backup_version') or {}).get('name')
         if backup:
             lines.append(f'- Backup: `{backup}`')
-        result = {'status': 'applied', 'summary': '\n'.join(lines), 'result': masked(response)}
+        result = {'status': 'applied', 'summary': '\n'.join(lines), **run_outcome, 'result': masked(response)}
         if response.get('governance_requests'):
             result['governance_requests'] = response['governance_requests']
         if backup:
