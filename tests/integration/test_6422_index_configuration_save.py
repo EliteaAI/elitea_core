@@ -82,6 +82,10 @@ def application_tools():
     exceptions.PoolSaturationError = type("PoolSaturationError", (Exception,), {})
     sys.modules["plugins.elitea_core.utils.exceptions"] = exceptions
 
+    toolkit_meta = types.ModuleType("plugins.elitea_core.utils.toolkit_meta")
+    toolkit_meta.with_login_oauth_client = lambda *a, **k: None
+    sys.modules["plugins.elitea_core.utils.toolkit_meta"] = toolkit_meta
+
     utils_utils = types.ModuleType("plugins.elitea_core.utils.utils")
     utils_utils.parse_ids_filter = lambda *a, **k: None
     sys.modules["plugins.elitea_core.utils.utils"] = utils_utils
