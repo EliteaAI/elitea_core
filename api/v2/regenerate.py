@@ -19,11 +19,12 @@ from ...utils.chat_history import generate_payload_chat_history
 from ...utils.chat_feature_flags import get_context_manager_feature_flag
 from ...models.enums.all import ChatHistoryRole, AgentTypes
 from ...utils.constants import PROMPT_LIB_MODE
-from ...utils.exceptions import InputGuardrailBlockedError
+from ...utils.exceptions import BudgetDoorClosedError, InputGuardrailBlockedError, PoolSaturationError
 from ...utils.input_guardrail import check_chat_input, participant_entity
 from ...utils.parallel_hitl import (
     EXECUTION_GENERATION_KEY, begin_execution_generation, retire_all_interrupts,
 )
+from ...utils.predict_utils import PredictPayloadError
 from ...utils.sio_utils import SioEvents, SioValidationError
 from ...utils.project_capabilities import pop_project_capabilities
 from ...utils.skill_participant_utils import pop_chat_skills, pop_skill_dispatch, record_skill_run
@@ -301,13 +302,14 @@ class PromptLibAPI(api_tools.APIModeHandler):
                 })
                 record_skill_run(session, msg_group, start_event_content)
                 try:
-                    getattr(self.module.context.rpc_manager.call, rpc_func)(
+                    result = getattr(self.module.context.rpc_manager.call, rpc_func)(
                         parsed.sid, regenerate_payload, SioEvents.chat_predict.value,
                         routing_projection=regenerate_payload.pop('_routing_projection', None),
                         **pop_chat_skills(regenerate_payload),
                         **pop_project_capabilities(regenerate_payload),
                         start_event_content=start_event_content,
                         chat_project_id=project_id,
+                        user_id=user_id,
                         **_chat_trigger_kwargs(rpc_func),
                         **skill_rpc_kwargs,
                     )
@@ -326,6 +328,26 @@ class PromptLibAPI(api_tools.APIModeHandler):
                     if parsed.sid:
                         return serialize(MessageGroupDetail.model_validate(msg_group)), 200
                     return {'error': str(e.error)}, 400
+                except Exception as e:
+                    # No run started: a client polling is_streaming must not wait forever
+                    msg_group.is_streaming = False
+                    session.commit()
+                    if isinstance(e, BudgetDoorClosedError):
+                        return e.body(), 429
+                    if isinstance(e, PoolSaturationError):
+                        return {
+                            'error': 'temporarily_unavailable',
+                            'message': 'The service is busy processing other requests. Please try again in a few seconds.',
+                            'retry_after': e.retry_after,
+                        }, 503
+                    if isinstance(e, PredictPayloadError):
+                        return {'error': str(e)}, 400
+                    raise
+                if isinstance(result, dict) and result.get('error'):
+                    # Without a sid a governance or maintenance refusal is returned, not raised
+                    msg_group.is_streaming = False
+                    session.commit()
+                    return result, 503 if result['error'] == 'maintenance_in_progress' else 403
                 # load new regenerated message items
                 session.refresh(msg_group)
                 return serialize(MessageGroupDetail.model_validate(msg_group)), 200

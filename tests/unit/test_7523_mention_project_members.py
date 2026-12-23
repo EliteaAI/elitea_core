@@ -178,7 +178,7 @@ def regenerate_mentions(mentions):
         author_participant=types.SimpleNamespace(entity_name='application', entity_meta={}),
     )
     state = types.SimpleNamespace(
-        added=[], notified=[], emitted=[], predicted=[], dispatched=[], rollback=False, blocked=False, dispatch_blocked=False,
+        added=[], notified=[], emitted=[], predicted=[], dispatched=[], outcome=None, rollback=False, blocked=False, dispatch_blocked=False,
         dispatch_sio_error=False, denied=False, user_id=SENDER, cleared=[], commits=0,
         fail_add=False, fail_commit=False,
     )
@@ -236,12 +236,28 @@ def regenerate_mentions(mentions):
             raise Blocked()
         return content, None
 
-    def dispatch(*args, **_kwargs):
-        state.dispatched.append(args)
+    class BudgetClosed(Exception):
+        def body(self):
+            return {'error': {'code': 'project_budget_exceeded'}}
+
+    class PoolBusy(Exception):
+        retry_after = 5
+
+    class NoToken(Exception):
+        pass
+
+    state.refusals = {'budget': BudgetClosed(), 'pool': PoolBusy(), 'token': NoToken('no token'),
+                      'crash': RuntimeError('boom')}
+
+    def dispatch(*args, **kwargs):
+        state.dispatched.append((*args, kwargs))
+        if isinstance(state.outcome, Exception):
+            raise state.outcome
         if state.dispatch_blocked:
             raise Blocked()
         if state.dispatch_sio_error:
             raise DispatchError()
+        return state.outcome
 
     def add_participants(*args, **kwargs):
         assert kwargs['commit'] is False
@@ -282,6 +298,7 @@ def regenerate_mentions(mentions):
         'check_mentions': mentions.check, 'newly_mentioned_user_ids': mentions.newly_mentioned,
         'TextMessageItem': Text, 'check_chat_input': guardrail, 'participant_entity': lambda _item: None,
         'InputGuardrailBlockedError': Blocked, 'SioValidationError': DispatchError,
+        'BudgetDoorClosedError': BudgetClosed, 'PoolSaturationError': PoolBusy, 'PredictPayloadError': NoToken,
         'SioPredictModel': types.SimpleNamespace(model_validate=lambda raw_: state.predicted.append(raw_) or (
             types.SimpleNamespace(attachments_info=None))),
         'generate_payload': lambda *_args, **_kwargs: {'user_input': 'built from the stored message'},
@@ -336,6 +353,41 @@ def test_regenerate_needs_nothing_but_the_message(regenerate_mentions):
     assert sent['user_input'] == text
     assert sent['question_id'] == str(state.question.uuid)
     assert sent['conversation_uuid'] == str(state.question.conversation.uuid)
+    # Without a socket the run cannot find its user by itself when the caller has an API token
+    assert state.dispatched[0][-1]['user_id'] == SENDER
+
+
+@pytest.mark.parametrize('refusal, status', [
+    ('budget', 429), ('pool', 503), ('token', 400),
+    ({'error': 'maintenance_in_progress', 'message': 'Later.'}, 503),
+    ({'error': 'Denied.', 'code': 'NO_MANDATE'}, 403),
+])
+def test_a_refused_regenerate_is_an_error_and_stops_streaming(regenerate_mentions, refusal, status):
+    state = regenerate_mentions
+    state.raw.clear()
+    state.outcome = state.refusals.get(refusal) if isinstance(refusal, str) else refusal
+
+    body, code = state.run()
+    assert code == status and body['error']
+    assert state.answer.is_streaming is False
+
+
+def test_a_crash_at_dispatch_stops_streaming_and_is_not_hidden(regenerate_mentions):
+    state = regenerate_mentions
+    state.raw.clear()
+    state.outcome = state.refusals['crash']
+
+    with pytest.raises(RuntimeError, match='boom'):
+        state.run()
+    assert state.answer.is_streaming is False
+
+
+def test_a_started_regenerate_keeps_streaming(regenerate_mentions):
+    state = regenerate_mentions
+    state.outcome = {'task_id': 't'}
+
+    assert state.run()[1] == 200
+    assert state.answer.is_streaming is True
 
 
 def test_regenerate_runs_the_whole_question_when_it_has_an_attachment(regenerate_mentions):
