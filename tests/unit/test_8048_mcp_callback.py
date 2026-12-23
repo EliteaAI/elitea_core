@@ -47,6 +47,7 @@ def post(request, monkeypatch):
          api_tools=types.SimpleNamespace(APIModeHandler=object, APIBase=object, with_modes=lambda params: params,
                                          endpoint_metrics=lambda handler: handler))
     stub(f'{PKG}.models.pd.predict', ApplicationPredictRequest=Body, ApplicationPredictMcpRequest=Body)
+    stub(f'{PKG}.models.pd.pipeline_run', PipelineRunMcpRequest=Body, PipelineRunRequest=Body)
     stub(f'{PKG}.utils.constants', PROMPT_LIB_MODE='prompt_lib')
     stub(f'{PKG}.utils.predict_utils', PredictPayloadError=type('PredictPayloadError', (Exception,), {}))
     stub(f'{PKG}.utils.exceptions', **{name: type(name, (Exception,), {}) for name in (
