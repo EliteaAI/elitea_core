@@ -106,7 +106,7 @@ ADDED = {
     'patch_elitea_core_skill_version_tags': {'project_id', 'skill_id', 'version_id'},
     'patch_elitea_core_version_tags': {'project_id', 'application_id', 'version_id'},
     'post_elitea_core_attach_public_skill': {'project_id'},
-    'post_elitea_core_pipeline_run': {'project_id'},
+    'post_elitea_core_pipeline_run': {'project_id', 'yaml'},
     'post_elitea_core_predict': {'project_id', 'version_id'},
     'post_elitea_core_regenerate': {'project_id', 'message_group_uuid'},
     'post_elitea_core_skill': {'project_id', 'skill_id', 'instructions'},
@@ -143,6 +143,13 @@ def test_renaming_an_agent_offers_no_version_whose_defaults_would_blank_it(publi
     tool = next(tool for tool in published if tool['value'] == 'put_elitea_core_application')
     assert set(tool['args_schema']['properties']) == {'project_id', 'application_id', 'name', 'description'}
     assert tool['path'].endswith('/{project_id}/{application_id}')
+
+
+def test_running_a_pipeline_offers_what_the_handler_reads_and_no_callback(published):
+    tool = next(tool for tool in published if tool['value'] == 'post_elitea_core_pipeline_run')
+    assert set(tool['args_schema']['properties']) == {
+        'project_id', 'yaml', 'user_input', 'variables', 'chat_history', 'llm_settings', 'async_mode',
+        'return_chat_history'}
 
 
 def test_no_tool_publishes_to_the_catalog(published):
