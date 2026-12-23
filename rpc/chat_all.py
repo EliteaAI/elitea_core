@@ -43,7 +43,7 @@ from ..models.message_items.attachment import AttachmentMessageItem
 from ..utils.attachments import NotSupportableProcessorExtension, read_file_content, process_single_attachment_file
 from ..utils.sio_utils import RUN_NOT_STARTED_CODE, SioEvents, SioValidationError, emit_refusal
 from ..utils.conversation_access import check_continue_access, check_mentions, check_post_access
-from ..utils.application_utils import build_skill_mappings_list
+from ..utils.application_utils import build_skill_mappings_list, validate_and_resolve_llm_settings
 from ..utils.skill_utils import validate_agent_skills, SkillInvocationLimitError, SkillVersionDeletedError
 from ..utils.capability_vector_fill import rank_by_embeddings_when_discovering
 from ..utils.discovery_check_fill import check_descriptions_when_discovering
@@ -883,7 +883,8 @@ def generate_application_version_payload(
         application_id=application_id,
         version_id=entity_settings.version_id,
         user_id=user_id,
-        unsecret=True
+        unsecret=True,
+        llm_project_id=predict_payload.project_id,
     )
     if 'error' in app_version_details:
         raise PayloadGenerationError(app_version_details['error'])
@@ -986,13 +987,12 @@ def _resolve_application_llm_settings(
         llm_settings = dict(llm_settings)
 
     # Per-conversation override for published agents from public project (whole-object replacement)
-    version_status = version_details.get('status', '')
-    if (
-        version_status == PublishStatus.published
+    is_published_public_agent = (
+        version_details.get('status', '') == PublishStatus.published
         and agent_project_id is not None
         and agent_project_id == get_public_project_id()
-        and entity_settings.llm_settings
-    ):
+    )
+    if is_published_public_agent and entity_settings.llm_settings:
         override = entity_settings.llm_settings.dict(exclude_none=True)
         if override:
             llm_settings = override
@@ -1004,6 +1004,8 @@ def _resolve_application_llm_settings(
             llm_settings, requested.dict(exclude_unset=True)
         )
 
+    if is_published_public_agent:
+        return validate_and_resolve_llm_settings(predict_payload.project_id, llm_settings)
     return llm_settings
 
 

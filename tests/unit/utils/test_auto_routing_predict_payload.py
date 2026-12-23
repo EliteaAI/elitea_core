@@ -129,7 +129,8 @@ def application_settings_resolver(models_path):
                  and n.name == '_resolve_application_llm_settings']
     llm = load_module_with_stubs(models_path / 'pd/llm.py', 'auto_override_llm')
     namespace = {'PublishStatus': NS(published='published'), 'get_public_project_id': lambda: 1,
-                 'merge_llm_selection_override': llm.merge_llm_selection_override}
+                 'merge_llm_selection_override': llm.merge_llm_selection_override,
+                 'validate_and_resolve_llm_settings': lambda project_id, llm_settings: llm_settings}
     exec(compile(ast.Module(functions, []), str(path), 'exec'), namespace)
     return namespace['_resolve_application_llm_settings'], llm.merge_llm_selection_override
 
@@ -194,12 +195,12 @@ def test_no_override_and_public_stored_override_keep_precedence(builder, applica
     resolve, _ = application_settings_resolver
     value = parsed(llm, agent=True)
     public = NS(llm_settings=llm.LLMSettingsModel(model_name='public-fixed', max_tokens=4000))
-    no_request = NS(llm_settings=None)
+    no_request = NS(llm_settings=None, project_id=2)
     baseline = copy.deepcopy(value.version_details)
     assert resolve(baseline, public, no_request, 7) == baseline['llm_settings']
     baseline['status'] = 'published'
     assert resolve(baseline, public, no_request, 1)['model_name'] == 'public-fixed'
-    request = NS(llm_settings=llm.LLMSettingsModel(model_name='request-fixed', reasoning_effort='high'))
+    request = NS(llm_settings=llm.LLMSettingsModel(model_name='request-fixed', reasoning_effort='high'), project_id=2)
     result = resolve(baseline, public, request, 1)
     assert result['model_name'] == 'request-fixed' and result['max_tokens'] == 4000
 
