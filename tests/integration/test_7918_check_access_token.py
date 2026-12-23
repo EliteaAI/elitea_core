@@ -5,6 +5,8 @@ saved a rotated token. Now configurations asks elitea_core, which redeems the lo
 rotation saved) and returns only the access token.
 """
 
+import sys
+
 import pytest
 
 from .test_stored_oauth_tokens import _PATH, svc  # noqa: F401  (fixture reuse)
@@ -100,3 +102,29 @@ def test_7921_a_confluence_check_redeems_the_atlassian_login_in_main(check):
     token = check.access_token_for_check(_module(redis), 3, 7, "uuid-j", "confluence",
                                          load_fn=store.load, refresh_fn=refresh, save_fn=store.save)
     assert token == "at-1" and refresh.calls[0]["refresh_token_value"] == "rt-j"
+
+
+@pytest.mark.parametrize("status, token, refreshes", [(200, "at-1", 1), (401, "at-2", 2), (None, "at-1", 1)])
+def test_7926_a_figma_check_renews_only_a_token_figma_rejects(check, monkeypatch, status, token, refreshes):
+    # A refresh through another credential of the same Figma user kills this cached token (one live token per app);
+    # a check must not renew a live one either, that would kill the token of a running agent
+    from .test_7915_generic_stored_login import jira_tool
+    stored = sys.modules[check.__name__.rsplit(".", 1)[0] + ".stored_oauth_tokens"]
+    monkeypatch.setattr(stored, "provider_login_keys", lambda: frozenset({"figma_configuration"}))
+    tool = jira_tool()
+    tool["type"], tool["settings"] = "figma", {"figma_configuration": {
+        **tool["settings"]["jira_configuration"], "type": "figma"}}
+    store, calls, redis = Store(tool, "figma"), [], Redis()
+
+    def refresh(**kwargs):
+        calls.append(kwargs)
+        return {"access_token": f"at-{len(calls)}", "expires_in": 7776000}
+
+    def figma(url, **kwargs):
+        if status is None:
+            raise TimeoutError()
+        return type("Reply", (), {"status_code": status})()
+
+    assert check.access_token_for_check(_module(redis), 3, 7, "uuid-j", "figma", load_fn=store.load,
+                                        refresh_fn=refresh, save_fn=store.save, get=figma) == token
+    assert len(calls) == refreshes

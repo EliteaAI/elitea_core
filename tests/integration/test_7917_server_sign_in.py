@@ -223,6 +223,7 @@ def test_a_failed_registry_read_still_knows_the_types(sign_in):
     assert exchange.is_server_saved('github', login_types=boom) is True  # #7923
     assert exchange.is_server_saved('gitlab', login_types=boom) is True  # #7924
     assert exchange.is_server_saved('bitbucket', login_types=boom) is True  # #7925
+    assert exchange.is_server_saved('figma', login_types=boom) is True  # #7926
     assert exchange.is_server_saved('testrail', login_types=boom) is False
 
 
@@ -350,6 +351,15 @@ def test_bitbucket_account_on_cloud_and_data_center(sign_in):
     app = {'provider': 'atlassian_dc', 'instance_url': 'https://bitbucket.corp.test/'}
     assert _exchange().lookup_account('atlassian_dc_myself', 'at', 'bitbucket', {}, app, dc) == 'jane@corp.test'
     assert calls == ['https://api.bitbucket.org/2.0/user', 'https://bitbucket.corp.test/plugins/servlet/applinks/whoami']
+
+
+# --- #7926: Figma names the account by email ------------------------------------------------------------------------
+
+def test_figma_account_is_the_email(sign_in):
+    calls = []
+    get = lambda url, **kw: (calls.append(url), _Reply({'id': '1', 'handle': 'Jane', 'email': 'jane@corp.test'}))[1]
+    assert _exchange().lookup_account('figma_me', 'at', 'figma', {}, {}, get) == 'jane@corp.test'
+    assert calls == ['https://api.figma.com/v1/me']
 
 
 # --- #7923 D12: a GitHub OAuth App token has no refresh token; it is kept, never sent back ---------------------------
