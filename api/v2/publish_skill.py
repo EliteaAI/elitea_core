@@ -24,7 +24,7 @@ from ...utils.folder_access import require_folder_access
 
 class PromptLibAPI(api_tools.APIModeHandler):
     @register_openapi(
-        mcp_tool=True,
+        mcp_tool=False,  # tenant-wide catalog: not for a model until there is a guard (#8044)
         name="Publish a skill version to the public skill catalog",
         description="Publishes a skill version to the public project, making it "
                     "available to the broader community. Requires the version to "

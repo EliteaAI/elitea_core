@@ -184,6 +184,7 @@ ENDPOINT_OPERATIONS = {
     ("PATCH", "elitea_core/skill_file/{mode}/{project_id}/{skill_id}/{version_id}/{path}"): "build",
     ("PUT", "elitea_core/skill_file/{mode}/{project_id}/{skill_id}/{version_id}/{path}"): "build",
     ("POST", "elitea_core/attach_public_skill/{mode}/{project_id}"): "build",
+    ("POST", "elitea_core/skill_import/{mode}/{project_id}"): "build",
     ("PATCH", "elitea_core/default_version/{mode}/{project_id}/{application_id}"): "build",
     ("PATCH", "elitea_core/version_tags/{mode}/{project_id}/{application_id}/{version_id}"): "build",
     ("PATCH", "elitea_core/skill_version_tags/{mode}/{project_id}/{skill_id}/{version_id}"): "build",
@@ -193,7 +194,7 @@ ENDPOINT_OPERATIONS = {
     ("POST", "elitea_core/regenerate/{mode}/{project_id}/{message_group_uuid}"): "run",
 }
 # (#8044) MCP-exposed writes left out of the map on purpose: a run token is refused them until the platform decides how
-# destructive and tenant-visible operations are classified. The startup check does not report them.
+# destructive operations are classified. The startup check does not report them.
 REFUSED_FOR_RUNS = frozenset({
     ("DELETE", "elitea_core/conversation/{mode}/{project_id}/{conversation_id}"),
     ("DELETE", "elitea_core/message/{mode}/{project_id}/{message_group_uid}"),
@@ -201,12 +202,6 @@ REFUSED_FOR_RUNS = frozenset({
     ("DELETE", "elitea_core/task/{mode}/{project_id}/{message_group_uuid}"),
     ("DELETE", "elitea_core/tool/{mode}/{project_id}/{tool_id}"),
     ("DELETE", "elitea_core/version/{mode}/{project_id}/{application_id}/{version_id}"),
-    ("POST", "elitea_core/publish/{mode}/{project_id}/{version_id}"),
-    ("POST", "elitea_core/publish_validate/{mode}/{project_id}/{version_id}"),
-    ("POST", "elitea_core/unpublish/{mode}/{project_id}/{version_id}"),
-    ("POST", "elitea_core/publish_skill/{mode}/{project_id}/{skill_id}/{version_id}"),
-    ("POST", "elitea_core/publish_skill_validate/{mode}/{project_id}/{skill_id}/{version_id}"),
-    ("POST", "elitea_core/unpublish_skill/{mode}/{project_id}/{skill_id}/{version_id}"),
 })
 # Credential material on the model path (#7228, C9-SEC-21). Every MCP-exposed route is ``material_in`` (its request
 # carries a secret value), ``material_out`` (its answer returns one) or ``none``. Derived from the OpenAPI registry: a

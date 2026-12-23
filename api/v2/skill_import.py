@@ -3,6 +3,7 @@ from flask import request
 from tools import api_tools, config as c, auth, register_openapi
 from pylon.core.tools import log
 
+from ...models.pd.skill_file import SkillImportTextModel
 from ...utils.skill_export_import import (
     import_plugin_skills,
     import_skill_md,
@@ -35,7 +36,13 @@ class PromptLibAPI(api_tools.APIModeHandler):
             {"name": "project_id", "in": "path", "schema": {"type": "integer"}},
         ],
         tags=["elitea_core/skills"],
-        mcp_tool=False,
+        mcp_tool=True,
+        mcp_request_body=SkillImportTextModel,
+        mcp_description="""
+        USE to create a new skill from the text of a SKILL.md file. The frontmatter must have name and description; the
+        body becomes the instructions, up to the platform's instructions limit. Always creates a new skill, also when
+        the name exists. Returns the new skill. ZIP packages cannot be sent here: add files afterwards with
+        put_elitea_core_skill_file.""",
         available_to_users=True,
     )
     @auth.decorators.check_api({

@@ -420,9 +420,9 @@ class TestRegistration:
         manifest = harness.openapi[('skill_files', 'get')]
         assert manifest['path_suffix_override'] == '<string:mode>/<int:project_id>/<int:skill_id>/<int:version_id>'
 
-    def test_the_agent_facing_tools_are_the_manifest_write_rename_and_delete(self, harness):
+    def test_the_agent_facing_tools_are_the_manifest_read_write_rename_and_delete(self, harness):
         exposed = {key for key, meta in harness.openapi.items() if meta['mcp_tool']}
-        assert exposed == {('skill_files', 'get'), ('skill_file', 'put'), ('skill_file', 'delete'), ('skill_file', 'patch')}  # patch: #8044
+        assert exposed == {('skill_files', 'get'), ('skill_file', 'get'), ('skill_file', 'put'), ('skill_file', 'delete'), ('skill_file', 'patch')}  # patch: #8044
 
     def test_the_write_tool_documents_the_json_shape(self, harness):
         model = harness.openapi[('skill_file', 'put')]['request_body']

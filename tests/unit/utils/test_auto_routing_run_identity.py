@@ -76,7 +76,7 @@ def test_regenerate_forwards_server_projection_outside_public_payload():
     namespace={'self':SimpleNamespace(module=SimpleNamespace(context=SimpleNamespace(rpc_manager=SimpleNamespace(call=rpc)))),
                'rpc_func':'applications_predict_sio_llm','parsed':SimpleNamespace(sid='socket',question_id=1),
                'regenerate_payload':payload,'SioEvents':SimpleNamespace(chat_predict=SimpleNamespace(value='chat_predict')),
-               'msg_group':SimpleNamespace(author_participant_id=2),'project_id':7,
+               'msg_group':SimpleNamespace(author_participant_id=2),'project_id':7,'user_id':3,
                'start_event_content':{'participant_id':2,'question_id':1},'skill_rpc_kwargs':{},
                '_chat_trigger_kwargs':lambda rpc_func:{},
                'pop_chat_skills':lambda p:{'chat_skills':p.pop('_chat_skills',None),'invoked_skills':p.pop('_invoked_skills',None)},

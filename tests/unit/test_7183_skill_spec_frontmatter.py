@@ -131,6 +131,12 @@ def exported(md, *, name='release-notes', description='Draft release notes.', ve
     return markdown, md.parse_skill_md(markdown)['frontmatter']
 
 
+def test_yaml_aliases_are_refused_because_they_expand_without_limit(md):
+    content = '---\nname: a\ndescription: b\nx: &x [1, 2]\ny: [*x, *x]\n---\n\nBody'
+    with pytest.raises(ValueError, match='aliases'):
+        md.parse_skill_md(content)
+
+
 class TestImportKeepsForeignKeys:
     def test_license_is_kept_on_the_version(self, md):
         result, _, version = imported_version(md, DOCX_SKILL)

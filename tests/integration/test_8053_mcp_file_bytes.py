@@ -234,7 +234,7 @@ def test_tools_call_returns_a_text_file_as_one_text_block(monkeypatch):
     service._McpService__get_api_tool_by_name = lambda n: {'method': 'get', 'path': '/api/v2/a/b/n.txt', 'parameters': [], 'label': 'dl'}
     service._McpService__session_default_path_params = lambda: {}
     service._McpService__session_scoped_path_params = lambda: {}
-    svc.McpApiToolExecutor._build_wsgi_environ = staticmethod(lambda m, u, q, b: {'PATH_INFO': u})
+    svc.McpApiToolExecutor._build_wsgi_environ = staticmethod(lambda m, u, *_: {'PATH_INFO': u})
     service._McpService__handle_call_tool_request(types.SimpleNamespace(id=1, params=types.SimpleNamespace(name='dl', arguments={})))
     result = json.loads(dispatched[0])['result']
     assert result['isError'] is False
@@ -254,7 +254,7 @@ def test_tools_call_returns_the_resource_and_marks_no_error(monkeypatch):
     service._McpService__get_api_tool_by_name = lambda n: {'method': 'get', 'path': '/api/v2/a/b/logo.png', 'parameters': [], 'label': 'dl'}
     service._McpService__session_default_path_params = lambda: {}
     service._McpService__session_scoped_path_params = lambda: {}
-    svc.McpApiToolExecutor._build_wsgi_environ = staticmethod(lambda m, u, q, b: {'PATH_INFO': u})
+    svc.McpApiToolExecutor._build_wsgi_environ = staticmethod(lambda m, u, *_: {'PATH_INFO': u})
     request = types.SimpleNamespace(id=1, params=types.SimpleNamespace(name='dl', arguments={}))
     service._McpService__handle_call_tool_request(request)
     result = json.loads(dispatched[0])['result']
@@ -262,3 +262,50 @@ def test_tools_call_returns_the_resource_and_marks_no_error(monkeypatch):
     kinds = [c['type'] for c in result['content']]
     assert kinds == ['text', 'resource']
     assert base64.b64decode(result['content'][1]['resource']['blob']) == PNG
+
+
+# -- what a skill file write sends ------------------------------------------------------------------------
+
+SKILL_FILE_TOOL = {
+    'method': 'put', 'label': 'put_file', 'path': '/api/v2/elitea_core/skill_file/{version_id}/{path}',
+    'parameters': [{'name': 'version_id', 'in': 'path'}, {'name': 'path', 'in': 'path'}],
+    'args_schema': {'properties': {'content': {'type': 'string'}, 'data': {'type': 'object'}}},
+}
+
+
+def _sent(monkeypatch, arguments):
+    seen = {}
+
+    def app(environ, start_response):
+        seen.update(path=environ['PATH_INFO'], body=json.loads(environ['wsgi.input'].read()))
+        start_response('200 OK', [('Content-Type', 'application/json')])
+        return [b'{}']
+    svc = _load_service(monkeypatch, app)
+    monkeypatch.setitem(sys.modules, 'flask', types.SimpleNamespace(
+        g=types.SimpleNamespace(), request=types.SimpleNamespace(headers={}, cookies={})))
+    svc._run_token_claims = lambda: None
+    svc._record_audit_only_material = lambda *_args: None
+    return svc.McpApiToolExecutor.execute(SKILL_FILE_TOOL, arguments), seen
+
+
+def test_a_skill_file_in_a_folder_is_reached(monkeypatch):
+    result, seen = _sent(monkeypatch, {'version_id': 7, 'path': 'references/guide.md', 'content': 'x'})
+    assert 'error' not in result
+    assert seen['path'] == '/api/v2/elitea_core/skill_file/7/references/guide.md'
+
+
+@pytest.mark.parametrize('path', ['../8/secret.md', 'a/../../b', 'a//b', '/a', 'a\\b', 'a?x=1'])
+def test_a_path_that_leaves_its_place_is_still_refused(monkeypatch, path):
+    result, seen = _sent(monkeypatch, {'version_id': 7, 'path': path, 'content': 'x'})
+    assert 'plain path segment' in result['error'] and not seen
+
+
+def test_the_text_of_a_json_file_stays_text_and_an_object_sent_as_text_is_still_decoded(monkeypatch):
+    _result, seen = _sent(monkeypatch, {
+        'version_id': 7, 'path': 'data.json', 'content': '{"a": [1]}', 'data': '{"b": 2}'})
+    assert seen['body'] == {'content': '{"a": [1]}', 'data': {'b': 2}}
+
+
+def test_a_write_with_only_path_arguments_still_sends_a_json_body(monkeypatch):
+    result, seen = _sent(monkeypatch, {'version_id': 7, 'path': 'a.md'})
+    assert 'error' not in result and seen['body'] == {}

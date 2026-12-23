@@ -211,12 +211,17 @@ class EditedTextMessageItem(BaseModel):
     content: str = Field(max_length=MAX_EDIT_MESSAGE_CHARS)
 
 
-class SioRegenerateModel(BaseModel):
-    payload: dict
-    sid: str
-    question_id: str
-    conversation_uuid: Optional[str]
-    updated_items: Optional[List[EditedTextMessageItem]] = None
+class RegenerateMcpModel(BaseModel):
+    """What a model may send: the socket and the ids around the message are the server's."""
+    updated_items: Optional[List[EditedTextMessageItem]] = Field(
+        default=None, description="Edited text of the question, by message item uuid. Omit to retry it unchanged.")
+
+
+class SioRegenerateModel(RegenerateMcpModel):
+    payload: dict = Field(default_factory=dict)
+    sid: Optional[str] = None
+    question_id: Optional[str] = None
+    conversation_uuid: Optional[str] = None
     mentioned_user_ids: Optional[List[int]] = None
 
 

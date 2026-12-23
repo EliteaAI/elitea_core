@@ -79,3 +79,8 @@ def test_a_handler_imports_nothing_new_at_module_level_so_isolated_loaders_keep_
     top = (ROOT / 'api' / 'v2' / file).read_text().split('class PromptLibAPI')[0]
     assert 'mcp_delete_guard' not in top and 'toolkit_delete_guard' not in top
     assert 'models.agent_identity' not in top and 'models.entity_schedule' not in top
+
+
+def test_renaming_an_agent_through_mcp_refuses_a_version_before_anything_is_read():
+    body = _body('application.py', '    def put(self, project_id: int, application_id: int):')
+    assert body.index("payload.get('version') is not None and _is_mcp_call()") < body.index('model_validate(')
