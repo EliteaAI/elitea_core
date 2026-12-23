@@ -26,6 +26,7 @@ from ..models.enums.all import ToolEntityTypes, AgentTypes
 from ..models.enums.all import InitiatorType
 from ..models.enums.all import IndexDataStatus
 from ..utils.exceptions import PoolSaturationError
+from ..utils.toolkit_meta import with_login_oauth_client
 from ..utils.utils import parse_ids_filter
 
 RPC_CALL_TIMEOUT = 3
@@ -344,7 +345,7 @@ def expand_toolkit_settings(type_: str, settings: dict, project_id: int, user_id
 
     if errors:
         raise ConfigurationExpandError(errors)
-    return settings
+    return with_login_oauth_client(settings)
 
 
 def wrap_provider_hub_secret_fields(type_: str, settings: dict, project_id: int) -> None:

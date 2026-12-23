@@ -76,6 +76,25 @@ def mcp_needs_sign_in(settings) -> bool:
     return any(settings.get(field) for field in (*_MCP_OAUTH_FIELDS, MCP_LOGIN_KEY))
 
 
+def without_own_oauth_client(settings):
+    """Settings minus the toolkit's own OAuth client and scopes when a saved login is linked: the login owns them."""
+    login = settings.get(MCP_LOGIN_KEY) if isinstance(settings, dict) else None
+    if not isinstance(login, dict) or not (login.get('elitea_title') or login.get('configuration_uuid')):
+        return settings
+    return {key: value for key, value in settings.items() if key not in _MCP_OAUTH_FIELDS}
+
+
+def with_login_oauth_client(settings):
+    """Expanded settings whose OAuth client and scopes come from the linked login; a DCR client is never reused."""
+    owned = without_own_oauth_client(settings)
+    if owned is settings:
+        return settings
+    login = settings[MCP_LOGIN_KEY]
+    client_id = None if login.get('used_dcr') else login.get('client_id')
+    scopes = (login.get('scopes') or '').split()
+    return {**owned, **{k: v for k, v in (('client_id', client_id), ('scopes', scopes)) if v}}
+
+
 # Same shape as internal_tools._INTERNAL_MCP_ENDPOINT_RE; kept here so this module stays import-free
 _INTERNAL_MCP_URL_RE = re.compile(r'/app/(?:\{project_id\}|\d+)/mcp/(?P<suffix>[^?#]+)')
 

@@ -215,7 +215,8 @@ def modules():
         'plugins.elitea_core.utils.authors': {'get_authors_data': AUTHOR_LOOKUP},
         'plugins.elitea_core.utils.toolkits_utils': {'get_mcp_schemas': lambda *a, **k: {}},
         'plugins.elitea_core.utils.toolkit_meta': {'is_local_mcp': lambda meta: False,
-                                                    'with_local_mcp': lambda meta, local_mcp: dict(meta or {})},
+                                                    'with_local_mcp': lambda meta, local_mcp: dict(meta or {}),
+                                                    'without_own_oauth_client': lambda settings: settings},
         'plugins.elitea_core.utils.application_tools': {
             'expand_toolkit_settings': lambda type_, settings, project_id, user_id: settings,
             'ValidatorNotSupportedError': type('ValidatorNotSupportedError', (Exception,), {}),

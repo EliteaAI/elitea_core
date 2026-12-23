@@ -24,6 +24,7 @@ def load_tools_env(env):
     sys.modules[f"{PACKAGE}.models.all"].EntityToolMapping = MagicMock()
     for name in ("models.indexer", "utils.exceptions", "utils.utils"):
         sys.modules[f"{PACKAGE}.{name}"] = sqlite_db.LenientModule(f"{PACKAGE}.{name}")
+    load_module_with_stubs(PLUGIN_ROOT / "utils" / "toolkit_meta.py", f"{PACKAGE}.utils.toolkit_meta")
     env.module = load_module_with_stubs(PLUGIN_ROOT / "utils" / "application_tools.py", f"{PACKAGE}.utils.application_tools")
     env.runs = sys.modules[f"{PACKAGE}.models.entity_schedule"].EntityScheduleRun
     return env
