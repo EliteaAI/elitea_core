@@ -24,9 +24,9 @@ class PromptLibAPI(api_tools.APIModeHandler):
         - The pipeline is saved → use post_elitea_core_predict with its version_id
         - The pipeline uses toolkits → save it first, then use post_elitea_core_predict
 
-        By default the call waits and returns the result. With async_mode true it returns { 'task_id', 'run_id' } at once,
-        but no tool returns the result of such a run: use it only when you do not need the answer.
-        Stop it with delete_elitea_core_task (task_id as message_group_uuid). get_elitea_core_run_progress (run_id) shows
+        By default the call waits and returns the result. With async_mode true it returns { 'task_id', 'run_id' } at once.
+        Get the result with get_elitea_core_task and stop the run with delete_elitea_core_task (both take the task_id as
+        message_group_uuid). get_elitea_core_run_progress (run_id) shows
         its current step, where run progress is enabled.
 
         Example: { 'yaml': '<pipeline YAML with entry_point>', 'user_input': 'Hello' }

@@ -1,4 +1,4 @@
-"""#8047, #8048: the default flag of the versions list, and stopping a run by its task id."""
+"""#8047, #8048: the default flag of the versions list, and reading and stopping a run by its task id."""
 import importlib.util
 import pathlib
 import sys
@@ -31,7 +31,7 @@ def load(monkeypatch):
 
     for name in ('plugins', PKG, f'{PKG}.api', f'{PKG}.api.v2', f'{PKG}.models', f'{PKG}.models.pd', f'{PKG}.utils'):
         stub(name)
-    stub('pylon'); stub('pylon.core'); stub('pylon.core.tools', log=types.SimpleNamespace())
+    stub('pylon'); stub('pylon.core'); stub('pylon.core.tools', log=types.SimpleNamespace(exception=lambda *_: None))
     stub('tools', register_openapi=through, config=types.SimpleNamespace(ADMINISTRATION_MODE='a', DEFAULT_MODE='d'),
          db=types.SimpleNamespace(),
          auth=types.SimpleNamespace(decorators=types.SimpleNamespace(check_api=through), current_user=lambda: {'id': ME}),
@@ -56,9 +56,65 @@ class Node:
     def get_task_status(self, task_id):
         return self._task(task_id)['status']
 
+    def get_task_result(self, task_id):
+        result = self._task(task_id).get('result', ...)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
 
 def task(status='running', user_id=ME, project_id=PROJECT, **meta):
     return {'status': status, 'meta': {'project_id': project_id, 'user_context': {'user_id': user_id}, **meta}}
+
+
+@pytest.fixture()
+def read(load):
+    def _read(task_id, tasks, reconciled=None, cancelled=False):
+        load.real('utils.parked_result')
+        load.real('utils.run_progress')
+        api = load.real('api.v2.task').PromptLibAPI()
+        api.module = types.SimpleNamespace(
+            task_node=Node(tasks), parallel_dispatch_parked_epoch=lambda _: None,
+            parallel_dispatch_reconcile_pointer=lambda thread, epoch: reconciled,
+            parallel_dispatch_epoch_children=lambda thread, epoch: {},
+            _parallel_epoch_cancelled=lambda thread, epoch: cancelled)
+        return api.get(PROJECT, task_id)
+    return _read
+
+
+def ended(result=..., **kwargs):
+    return {**task(status='stopped', **kwargs), 'result': result}
+
+
+PARKED = {'parallel_parked': True, 'thread_id': 'th', 'dispatch_epoch': 'e1'}
+
+
+@pytest.mark.parametrize('run,status,result', [
+    (task(), 'running', None),
+    (task(status='pending'), 'running', None),
+    (ended({'error': None, 'output_text': 'hi'}), 'finished', {'error': None, 'output_text': 'hi'}),
+    (ended({'error': 'no model'}), 'failed', {'error': 'no model'}),
+    (ended(Exception('Traceback: secret path')), 'failed', {'error': 'The run failed'}),
+    (ended({'hitl_interrupt': {'q': 1}}), 'waiting_input', {'hitl_interrupt': {'q': 1}}),
+    (ended(), 'stopped', None),
+    (ended(PARKED), 'running', None),
+], ids=['running', 'pending', 'finished', 'failed', 'crashed', 'paused', 'stopped', 'sub-agents at work'])
+def test_the_caller_reads_the_state_and_result_of_their_run(read, run, status, result):
+    assert read('t1', {'t1': run}) == {'status': status, 'result': result}
+
+
+def test_a_run_with_sub_agents_answers_with_its_final_result(read):
+    tasks = {'t1': ended(PARKED), 't2': ended({'output_text': 'all'})}
+    assert read('t1', tasks, reconciled={'task_id': 't2'}) == {'status': 'finished', 'result': {'output_text': 'all'}}
+    assert read('t1', tasks, cancelled=True) == {'status': 'stopped', 'result': None}
+
+
+@pytest.mark.parametrize('foreign', [
+    ended({'output_text': 'x'}, user_id=OTHER), ended({'output_text': 'x'}, project_id=PROJECT + 1),
+    {'status': 'stopped', 'meta': {'project_id': PROJECT}, 'result': {'output_text': 'x'}},
+], ids=['another user', 'another project', 'no owner'])
+def test_the_result_of_someone_else_looks_like_an_unknown_run(read, foreign):
+    assert read('t1', {'t1': foreign}) == read('nope', {}) == ({'error': 'No such run'}, 404)
 
 
 @pytest.fixture()

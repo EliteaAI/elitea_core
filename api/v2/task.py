@@ -1,13 +1,69 @@
 from tools import api_tools, auth, config as c, register_openapi
 
 from ...utils.constants import PROMPT_LIB_MODE
-from ...utils.parked_result import platform_park_io, resolve_status
-from ...utils.run_progress import LIVE_STATUSES
+from ...utils.parked_result import CANCELLED, platform_park_io, resolve_status, resolve_task_chain
+from ...utils.run_progress import LIVE_STATUSES, is_paused_result
 
 from pylon.core.tools import log
 
 
 class PromptLibAPI(api_tools.APIModeHandler):
+    @register_openapi(
+        mcp_tool=True,
+        name="Get Run Result",
+        description="Status and result of an agent or pipeline run you started in the background, by its task_id. "
+                    "Kept for about an hour after the run ends.",
+        mcp_description="""
+        USE to get the answer of a run started with async_mode by post_elitea_core_predict or post_elitea_core_pipeline_run.
+
+        Pass the returned `task_id` (NOT the run_id) as `message_group_uuid`. The call never waits. `status` is one of:
+        - running: call again later
+        - finished: `result` is what the run returns when you wait for it; the answer is in result.output_text
+        - failed: see result.error
+        - waiting_input: the run is paused for a person's decision
+        - stopped: it ended without a result
+        An unknown id, a run of another user or project, or one that ended over an hour ago → 404.
+        """,
+        tags=["elitea_core/runtime"],
+        available_to_users=True,
+    )
+    @auth.decorators.check_api({
+        "permissions": ["models.applications.task.get"],
+        "recommended_roles": {
+            c.ADMINISTRATION_MODE: {"admin": True, "editor": True, "viewer": False},
+            c.DEFAULT_MODE: {"admin": True, "editor": True, "viewer": True},
+        },
+    })
+    @api_tools.endpoint_metrics
+    def get(self, project_id: int, message_group_uuid: str, **kwargs):
+        task_id = message_group_uuid
+        if self._own_run(project_id, task_id, auth.current_user().get('id')) is None:
+            return {"error": "No such run"}, 404
+        node = self.module.task_node
+
+        def result_of(any_task_id):
+            try:
+                return node.get_task_result(any_task_id)
+            except Exception:  # pylint: disable=W0703
+                # arbiter raises the worker's traceback, which is not for the caller
+                log.exception("Run %s failed", any_task_id)
+                return {"error": "The run failed"}
+
+        chain = resolve_task_chain(
+            task_id, node.get_task_status(task_id), result_of(task_id),
+            status_of=node.get_task_status, result_of=result_of, io=platform_park_io(self.module),
+        )
+        result = chain['result']
+        if chain['status'] in LIVE_STATUSES:
+            return {"status": "running", "result": None}
+        if is_paused_result(result):
+            status = "waiting_input"
+        elif result is None or (isinstance(result, dict) and result.get('phase') == CANCELLED):
+            status, result = "stopped", None
+        else:
+            status = "failed" if isinstance(result, dict) and result.get('error') else "finished"
+        return {"status": status, "result": result}
+
     @register_openapi(
         mcp_tool=True,
         name="Stop Task",
@@ -65,18 +121,22 @@ class PromptLibAPI(api_tools.APIModeHandler):
 
         return None, 204
 
+    def _own_run(self, project_id: int, task_id: str, user_id: int) -> dict | None:
+        """Task meta of a run this user started in this project; None for any other id."""
+        try:
+            meta = self.module.task_node.get_task_meta(task_id)
+        except RuntimeError:  # arbiter: unknown task
+            return None
+        owner_id = (meta.get('user_context') or {}).get('user_id')
+        run_project_id = meta.get('chat_project_id') or meta.get('project_id')
+        return meta if owner_id is not None and owner_id == user_id and run_project_id == project_id else None
+
     def _stop_run(self, project_id: int, task_id: str, user_id: int) -> dict:
         """Stop a run by the task id its caller got back; answers as chat_stop_task does."""
         not_found = {"error": "No such message group or run", "code": "NOT_FOUND"}
         node = self.module.task_node
-        try:
-            meta = node.get_task_meta(task_id)
-            status = node.get_task_status(task_id)
-        except RuntimeError:  # arbiter: unknown task
-            return not_found
-        owner_id = (meta.get('user_context') or {}).get('user_id')
-        run_project_id = meta.get('chat_project_id') or meta.get('project_id')
-        if owner_id is None or owner_id != user_id or run_project_id != project_id:
+        meta = self._own_run(project_id, task_id, user_id)
+        if meta is None:
             return not_found
         if meta.get('message_id'):  # recorded in Run History: its row has to be closed too
             result = self.module.context.rpc_manager.call.chat_stop_task(
@@ -85,7 +145,10 @@ class PromptLibAPI(api_tools.APIModeHandler):
             if result.get('code') != 'NOT_FOUND':
                 return result
         # A run that fanned out goes on under another task id
-        chain = resolve_status(task_id, status, status_of=node.get_task_status, io=platform_park_io(self.module))
+        chain = resolve_status(
+            task_id, node.get_task_status(task_id),
+            status_of=node.get_task_status, io=platform_park_io(self.module),
+        )
         if chain['status'] not in LIVE_STATUSES:
             return {"error": "The run has already ended", "code": "NO_TASK"}
         for running_id in {task_id, chain['final_task_id']}:
