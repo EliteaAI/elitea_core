@@ -41,7 +41,7 @@ class ImportVersionModel(BaseModel):
 class SelfImportToolSettings(BaseModel):
     import_uuid: str
     import_version_uuid: str
-    variables: List[dict]
+    variables: List[dict] = Field(default_factory=list)
 
 
 class ApplicationImportToolSettings(BaseModel):

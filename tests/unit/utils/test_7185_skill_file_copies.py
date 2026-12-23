@@ -666,7 +666,7 @@ def _skill_entry(version_name, data, path):
 
 
 def _agent(app_id, name, skill_version_name):
-    return {'id': app_id, 'name': name, 'description': f'{name}.', 'versions': [{
+    return {'id': app_id, 'import_uuid': f'agent-{app_id}', 'name': name, 'description': f'{name}.', 'versions': [{
         'name': 'base', 'agent_type': 'react', 'instructions': 'Help.', 'llm_settings': {'model_name': 'gpt-x'},
         'meta': {}, 'tools': [], 'skills': [{'import_uuid': 'uuid-3-0000', 'version_name': skill_version_name}],
     }]}
