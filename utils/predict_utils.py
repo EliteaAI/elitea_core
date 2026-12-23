@@ -24,6 +24,7 @@ from .skill_scratch import skill_scratch_for_run
 from .skill_utils import SkillInvocationLimitError, consume_message_skills, merge_invoked_skills, resolve_runtime_skills
 from .stored_login_store import load_login
 from .credential_slots import STORED_LOGIN_USER_MARK
+from .stored_login_grant import GRANTABLE_MARK
 from .governance import is_governed
 from .stored_oauth_tokens import (
     collect_payload_tools, inject_stored_oauth_tokens, make_rotation_saver, strip_mcp_login_secrets,
@@ -349,6 +350,18 @@ def inject_stored_logins(payload: dict, project_id: int, expansion_user_id: int,
         )
     except Exception as e:  # pylint: disable=W0703
         log.warning("Stored OAuth token injection skipped: %s", type(e).__name__)
+
+
+def inject_toolkit_run_logins(data: dict, project_id: int, user_id: int) -> None:
+    """Stored logins for a run of one toolkit tool. Call it after `strip_platform_fields`, which removes the marks."""
+    if not isinstance(data.get('toolkit_config'), dict):
+        return
+    login_payload = {'project_id': project_id, 'tools': [data['toolkit_config']],
+                     'mcp_tokens': dict(data.get('mcp_tokens') or {})}
+    inject_stored_logins(login_payload, project_id, user_id)
+    for key in ('mcp_tokens', STORED_LOGIN_USER_MARK, GRANTABLE_MARK):
+        if key in login_payload:
+            data[key] = login_payload[key]
 
 
 def generate_predict_payload(

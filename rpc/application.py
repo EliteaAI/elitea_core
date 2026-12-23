@@ -44,7 +44,7 @@ from ..models.pd.admission import ENTRY_EDITOR_CHAT, ENTRY_INDEX_ON_DEMAND, ENTR
 from ..utils.mandate_admission import take_trigger_admission
 from ..utils.admission import CREDENTIAL_FREE, strip_platform_fields
 from ..utils.credential_slots import (
-    STORED_LOGIN_USER_MARK, has_free_form_secret, has_secret_template, is_credential_type, mark_free_form_secret,
+    has_free_form_secret, has_secret_template, is_credential_type, mark_free_form_secret,
     mask_credential_values, mask_schema_secrets,
 )
 from ..utils.governance import is_governed
@@ -67,7 +67,8 @@ from ..utils.skill_utils import (
 from ..models.skill import Skill, SkillVersion
 from ..utils.predict_utils import generate_predict_payload, PredictPayloadError, get_predict_base_url, \
     get_public_base_url, get_predict_token_and_session, get_session_cookie_name, resolve_request_user_id, \
-    load_context_settings_from_conversation, user_input_preview, inject_stored_logins
+    load_context_settings_from_conversation, user_input_preview, inject_stored_logins, \
+    inject_toolkit_run_logins
 from ..utils.application_utils_general import deep_update
 from ..models.enums.all import PublishStatus, ToolEntityTypes
 from ..utils.searches import get_search_options_one_entity
@@ -2026,14 +2027,8 @@ class RPC:
             log.warning(f"Failed to resolve internal MCP toolkit for test: {e}")
 
         # A saved Microsoft/OAuth login answers the test like a browser token; the secrets never go to the runtime
-        if not platform_read and isinstance(data.get('toolkit_config'), dict):
-            login_payload = {'project_id': project_id, 'tools': [data['toolkit_config']],
-                             'mcp_tokens': dict(data.get('mcp_tokens') or {})}
-            inject_stored_logins(login_payload, project_id, user_id)
-            data['mcp_tokens'] = login_payload['mcp_tokens']
-            for key in (STORED_LOGIN_USER_MARK, '_stored_login_grantable'):
-                if key in login_payload:
-                    data[key] = login_payload[key]
+        if not platform_read:
+            inject_toolkit_run_logins(data, project_id, user_id)
 
         # Get project-specific auth_token from secrets (not exposed to user)
         try:
