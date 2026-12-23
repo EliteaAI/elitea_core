@@ -809,6 +809,9 @@ def test_analyze_asks_for_its_own_answer_not_the_proposal_of_enhance(analyze):
     sent = handler.module.calls[0]
     assert set(sent['output_schema']['properties']) == {
         'diagnosis', 'findings', 'agent_fixes', 'dataset_cases', 'advisory'}
+    # An item without a citation is dropped, so the model must be told that it is required
+    for name in ('Finding', 'MonitoringAgentFix', 'DatasetCaseProposal', 'AdvisoryItem'):
+        assert 'cited_turns' in sent['output_schema']['$defs'][name]['required']
     assert payload['findings'][0]['cited_turns'] == [{'run_id': 62, 'case_id': 1, 'conversation_id': 900}]
     assert payload['agent_fixes'][0]['old_text'] == 'Answer support tickets politely.'
 
@@ -828,3 +831,17 @@ def test_analyze_never_logs_the_model_text(analyze, monkeypatch):
 
     assert len(logged) == 2 and all('analyze_monitoring' in line for line in logged)
     assert not any('PRIVATE' in line for line in logged)
+
+
+@pytest.mark.parametrize('result, reason', [
+    ({'result': {'error': 'openai.RateLimitError: 429 quota spent', 'thinking_steps': [], 'chat_history': []}}, '429 quota spent'),
+    ({'task_id': 't'}, 'timed out'),
+])
+def test_the_log_says_why_the_model_gave_nothing(analyze, monkeypatch, result, reason):
+    logged = []
+    monkeypatch.setattr(sys.modules['pylon.core.tools'].log, 'warning', lambda *args, **_kw: logged.append(repr(args)))
+
+    _handler, (_payload, status) = _analyze(analyze, result)
+
+    assert status == 500
+    assert len(logged) == 1 and reason in logged[0]

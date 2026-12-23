@@ -9,7 +9,9 @@ import json
 from pylon.core.tools import log  # pylint: disable=E0611,E0401
 from tools import rpc_tools  # pylint: disable=E0401
 
-from .draft_llm_utils import extract_answer, finish_reasons, is_truncated_json
+from .draft_llm_utils import (
+    describe_predict_failure, extract_answer, finish_reasons, is_truncated_json, timeout_response,
+)
 from .exceptions import PoolSaturationError
 from .predict_utils import PredictPayloadError
 from .utils import extract_json_from_text
@@ -73,13 +75,15 @@ def call_llm_json(module, project_id: int, user_id, system_prompt: str, llm_sett
 
     raw_text = extract_answer(result)
     if not raw_text:
-        log.warning("%s: empty response, finish_reasons=%s", label, finish_reasons(result))
+        reason = "timed out" if timeout_response(result, timeout) else describe_predict_failure(result)
+        log.warning("%s: empty response, reason=%s, finish_reasons=%s", label, reason, finish_reasons(result))
         return None, ({"error": "LLM returned an empty response"}, 500)
 
     try:
         parsed = json.loads(extract_json_from_text(raw_text))
     except json.JSONDecodeError as exc:
-        log.warning("%s: LLM output is not valid JSON (%s chars): %s", label, len(raw_text), exc)
+        log.warning("%s: LLM output is not valid JSON (%s chars): %s; reason=%s",
+                    label, len(raw_text), exc, describe_predict_failure(result))
         # Reported distinctly because the fix is a setting the caller controls, not a retry.
         if is_truncated_json(raw_text):
             return None, ({

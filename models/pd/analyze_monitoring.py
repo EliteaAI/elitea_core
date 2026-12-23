@@ -38,12 +38,12 @@ class Finding(BaseModel):
     title: str
     impact: Literal['high', 'medium', 'low']
     rationale: str
-    cited_turns: List[TurnRef] = Field(default_factory=list)
+    cited_turns: List[TurnRef] = Field(min_length=1)
 
 
 class MonitoringAgentFix(AgentFixItem):
     """An instruction edit, cited by turn instead of by dataset case."""
-    cited_turns: List[TurnRef] = Field(default_factory=list)
+    cited_turns: List[TurnRef] = Field(min_length=1)
 
 
 class DatasetCaseProposal(BaseModel):
@@ -51,7 +51,7 @@ class DatasetCaseProposal(BaseModel):
     input: str = Field(min_length=1)
     expected_output: Optional[str] = None
     rationale: str
-    cited_turns: List[TurnRef] = Field(default_factory=list)
+    cited_turns: List[TurnRef] = Field(min_length=1)
 
 
 class AdvisoryItem(BaseModel):
@@ -59,7 +59,7 @@ class AdvisoryItem(BaseModel):
     for the admin to act on; the platform does not apply it."""
     kind: Literal['toolkit', 'guardrail', 'hitl', 'other']
     text: str
-    cited_turns: List[TurnRef] = Field(default_factory=list)
+    cited_turns: List[TurnRef] = Field(min_length=1)
 
 
 class AnalyzeCoverage(BaseModel):
