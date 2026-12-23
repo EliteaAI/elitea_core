@@ -22,7 +22,7 @@ def _find_existing_toolkit(project_id: int, toolkit_type: str, toolkit_name: str
     """
     Find an existing toolkit in the project that matches the given criteria.
 
-    For application-type toolkits: matches by application_id in settings
+    For application-type toolkits: matches by application_id and application_version_id in settings
     For other toolkits: matches by type and name
 
     Returns the toolkit dict if found, None otherwise.
@@ -34,12 +34,12 @@ def _find_existing_toolkit(project_id: int, toolkit_type: str, toolkit_name: str
         query = session.query(EliteATool).filter(EliteATool.type == toolkit_type)
 
         if toolkit_type == 'application':
-            # For application toolkits, match by application_id in settings
             app_id = settings.get('application_id') if settings else None
-            if app_id:
-                # Use JSON containment to find matching application_id
+            version_id = settings.get('application_version_id') if settings else None
+            if app_id and version_id:
                 query = query.filter(
-                    EliteATool.settings['application_id'].astext.cast(Integer) == app_id
+                    EliteATool.settings['application_id'].astext.cast(Integer) == app_id,
+                    EliteATool.settings['application_version_id'].astext.cast(Integer) == version_id
                 )
             else:
                 return None
@@ -257,10 +257,11 @@ def _create_standalone_toolkit(payload: dict, project_id: int, author_id: int) -
     return toolkit
 
 
-def _collect_agent_skill_attachments(item: dict, app_name: str, item_index: int) -> Optional[tuple]:
+def _collect_agent_skill_attachments(item: dict, created_agent: dict, item_index: int) -> Optional[tuple]:
     """Return this agent's deferred skill-attachment record."""
     if any((v or {}).get('skills') for v in item.get('versions', [])):
-        return (item_index, app_name, item)
+        created_version_ids = {version['name']: version['id'] for version in created_agent['versions']}
+        return (item_index, created_agent['name'], created_version_ids, item)
     return None
 
 
@@ -324,20 +325,18 @@ def _resolve_and_attach_skill(
     return None
 
 
-def _attach_imported_skills(project_id, agents_with_skills, skill_id_mapper,
-                            application_version_mapper, errors):
+def _attach_imported_skills(project_id, agents_with_skills, skill_id_mapper, errors):
     """Attach previously-imported skills to newly-created agent versions."""
 
     with db.get_session(project_id) as s:
-        for item_index, agent_name, raw_item in agents_with_skills:
+        for item_index, agent_name, created_version_ids, raw_item in agents_with_skills:
             for version in raw_item.get('versions', []):
                 skill_refs = (version or {}).get('skills') or []
                 if not skill_refs:
                     continue
                 version_name = version.get('name', 'base')
-                target = (application_version_mapper.get((agent_name, version_name))
-                          or application_version_mapper.get((agent_name, 'base')))
-                if not target:
+                app_version_id = created_version_ids.get(version_name) or created_version_ids.get('base')
+                if not app_version_id:
                     # base-version synthesis may have renamed a sole version.
                     errors['skills'].append(_wrap_import_error(
                         item_index,
@@ -345,7 +344,6 @@ def _attach_imported_skills(project_id, agents_with_skills, skill_id_mapper,
                         f"'{version_name}' to attach skills"
                     ))
                     continue
-                _app_id, app_version_id = target
 
                 attached = 0
                 for ref_index, skill_ref in enumerate(skill_refs):
@@ -380,6 +378,37 @@ def _attach_imported_skills(project_id, agents_with_skills, skill_id_mapper,
         s.commit()
 
 
+def _merge_repeated_agents(import_data) -> list:
+    """Number the items, giving an agent that older exports list once per nesting level all its versions."""
+    items, merged_agents = [], {}
+    for item_index, item in enumerate(import_data):
+        import_uuid = item.get('import_uuid')
+        if item['entity'] != 'agents' or not import_uuid or not item.get('versions'):
+            items.append((item_index, item))
+        elif import_uuid not in merged_agents:
+            merged_agents[import_uuid] = {**item, 'versions': list(item['versions'])}
+            items.append((item_index, merged_agents[import_uuid]))
+        else:
+            versions = merged_agents[import_uuid]['versions']
+            known_names = {version.get('name') for version in versions}
+            versions.extend(version for version in item['versions'] if version.get('name') not in known_names)
+    return items
+
+
+def _missing_sub_agents_by_version(agent, created_agent: dict, imported_ids: dict, missing_sub_agents: dict) -> list:
+    """List the sub-agents each version of an imported agent had in its source and lacks now."""
+    created_names = {version['id']: version['name'] for version in created_agent['versions']}
+    return [
+        {
+            'version_name': created_names.get(imported_ids.get(version.import_version_uuid), version.name),
+            'name': missing_sub_agents[tool.import_uuid],
+        }
+        for version in agent.versions
+        for tool in version.postponed_tools
+        if tool.import_uuid in missing_sub_agents
+    ]
+
+
 class RPC:
     @web.rpc('applications_import_wizard', 'import_wizard')
     def import_wizard(
@@ -407,6 +436,7 @@ class RPC:
         postponed_toolkits = {}
         # track toolkit UUIDs that failed to create (e.g., due to settings validation)
         failed_toolkit_uuids = set()
+        missing_sub_agents = {}
         # map application names to their IDs (for name-based matching during MD import)
         application_name_mapper = {}
         # map (app_name, version_name) -> (app_id, version_id) for version-aware matching
@@ -416,7 +446,7 @@ class RPC:
         all_embedded_toolkits = []  # List of (model, embedded_toolkit) tuples
         agents_with_skills = []
         skill_id_mapper = {}
-        for item_index, item in enumerate(import_data):
+        for item_index, item in _merge_repeated_agents(import_data):
             log.debug(f"[IMPORT DEBUG] Processing item {item_index}: entity={item.get('entity')}")
             log.debug(f"[IMPORT DEBUG] Item keys: {item.keys()}")
             if 'versions' in item and item['versions']:
@@ -505,7 +535,7 @@ class RPC:
                         app_name = r['name']
                         app_id = r['id']
                         application_name_mapper[app_name] = app_id
-                        if cap := _collect_agent_skill_attachments(item, app_name, item_index):
+                        if cap := _collect_agent_skill_attachments(item, r, item_index):
                             agents_with_skills.append(cap)
                         # Also map each version for version-aware matching
                         for ver in r.get('versions', []):
@@ -552,7 +582,11 @@ class RPC:
                     # Priority 1: Version-specific matching (name + version)
                     # This ensures we link to the correct version when the same agent is used with different versions
                     version_key = (agent_name, agent_version) if agent_name and agent_version else None
-                    if version_key and version_key in application_version_mapper:
+                    reference = embedded_toolkit.settings
+                    if reference.get('import_uuid'):
+                        application_id = postponed_id_mapper.get(reference['import_uuid'])
+                        app_version_id = postponed_id_mapper.get(reference.get('import_version_uuid'))
+                    elif version_key and version_key in application_version_mapper:
                         application_id, app_version_id = application_version_mapper[version_key]
                         log.info(f"[IMPORT] Matched nested agent '{agent_name}' version '{agent_version}' "
                                  f"to app_id={application_id}, version_id={app_version_id}")
@@ -596,69 +630,36 @@ class RPC:
                                      f"using base/latest version_id={app_version_id}")
 
                     if application_id and app_version_id:
-                        # Check if application toolkit already exists for this agent+version combo
-                        existing_toolkit = _find_existing_toolkit(
+                        link_settings = {
+                            'application_id': application_id,
+                            'application_version_id': app_version_id,
+                        }
+                        link = _find_existing_toolkit(
                             project_id=project_id,
                             toolkit_type='application',
-                            settings={'application_id': application_id}
-                        )
-
-                        if existing_toolkit:
-                            # Check if existing toolkit points to the correct version
-                            existing_version_id = existing_toolkit.get('settings', {}).get('application_version_id')
-                            if existing_version_id == app_version_id:
-                                # Use existing toolkit - same version
-                                postponed_id_mapper[embedded_toolkit.import_uuid] = existing_toolkit['id']
-                                log.info(f"[IMPORT] Reusing existing application toolkit {existing_toolkit['id']} "
-                                         f"for agent {application_id} version {app_version_id}")
-                            else:
-                                # Different version - create new toolkit
-                                toolkit_payload = {
-                                    'type': 'application',
-                                    'name': embedded_toolkit.name or embedded_toolkit.toolkit_name or 'Agent',
-                                    'description': embedded_toolkit.description or '',
-                                    'settings': {
-                                        'application_id': application_id,
-                                        'application_version_id': app_version_id,
-                                    },
-                                    'selected_tools': [],
-                                    'meta': {},
-                                }
-                                toolkit_result = rpc_call.applications_import_toolkit(
-                                    payload=toolkit_payload,
-                                    project_id=project_id,
-                                    author_id=author_id
-                                )
-                                postponed_id_mapper[embedded_toolkit.import_uuid] = toolkit_result['id']
-                                log.info(f"[IMPORT] Created new application toolkit for agent {application_id} "
-                                         f"version {app_version_id} (different from existing version {existing_version_id})")
-                        else:
-                            # Create new toolkit
-                            toolkit_payload = {
+                            settings=link_settings,
+                        ) or rpc_call.applications_import_toolkit(
+                            payload={
                                 'type': 'application',
                                 'name': embedded_toolkit.name or embedded_toolkit.toolkit_name or 'Agent',
                                 'description': embedded_toolkit.description or '',
-                                'settings': {
-                                    'application_id': application_id,
-                                    'application_version_id': app_version_id,
-                                },
+                                'settings': link_settings,
                                 'selected_tools': [],
                                 'meta': {},
-                            }
-                            toolkit_result = rpc_call.applications_import_toolkit(
-                                payload=toolkit_payload,
-                                project_id=project_id,
-                                author_id=author_id
-                            )
-                            postponed_id_mapper[embedded_toolkit.import_uuid] = toolkit_result['id']
-                            log.info(f"[IMPORT] Created application toolkit for agent {application_id} "
-                                     f"version {app_version_id} with toolkit_id={toolkit_result['id']}")
+                            },
+                            project_id=project_id,
+                            author_id=author_id
+                        )
+                        postponed_id_mapper[embedded_toolkit.import_uuid] = link['id']
+                        log.info(f"[IMPORT] Linked application toolkit {link['id']} "
+                                 f"for agent {application_id} version {app_version_id}")
                     else:
                         log.warning(f"Application toolkit '{embedded_toolkit.name}' could not find matching agent. "
                                     f"Tried: name={agent_name}, version={agent_version}. "
                                     f"Available agents: {list(application_name_mapper.keys())}. "
                                     f"Available versions: {list(application_version_mapper.keys())}")
                         failed_toolkit_uuids.add(embedded_toolkit.import_uuid)
+                        missing_sub_agents[embedded_toolkit.import_uuid] = agent_name
                     continue
 
                 # For non-application toolkits, check if one with same type and name exists
@@ -747,12 +748,11 @@ class RPC:
                 # For application toolkits, check by application_id
                 if toolkit_type == 'application':
                     resolved_payload = toolkit.dict_import_uuid_resolved(postponed_id_mapper)
-                    app_id = resolved_payload.get('settings', {}).get('application_id')
                     existing_toolkit = _find_existing_toolkit(
                         project_id=project_id,
                         toolkit_type='application',
-                        settings={'application_id': app_id}
-                    ) if app_id else None
+                        settings=resolved_payload['settings']
+                    )
                 else:
                     # For other toolkits, check by type and name
                     existing_toolkit = _find_existing_toolkit(
@@ -853,6 +853,7 @@ class RPC:
                         e = f"Can not bind {toolkit_id=} with {application_id=} {application_version_id=}"
                         errors['agents'].append(_wrap_import_error(item_index, e))
 
+        postponed_models = dict(postponed_applications)
         # Re-read details for correct result for all applications whith posponed tools
         for item_index, application_id in application_ids_to_get_details:
             try:
@@ -860,6 +861,10 @@ class RPC:
                     project_id=project_id,
                     application_id=application_id,
                 )
+                missing = _missing_sub_agents_by_version(
+                    postponed_models[item_index], r, postponed_id_mapper, missing_sub_agents)
+                if missing:
+                    r['missing_sub_agents'] = missing
                 result['agents'].append(_wrap_import_result(item_index, r))
             except Exception as ex:
                 log.error(ex)
@@ -871,7 +876,6 @@ class RPC:
                 project_id=project_id,
                 agents_with_skills=agents_with_skills,
                 skill_id_mapper=skill_id_mapper,
-                application_version_mapper=application_version_mapper,
                 errors=errors,
             )
 

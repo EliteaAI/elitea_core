@@ -1297,31 +1297,13 @@ class RPC:
                 versions = deduplicated_versions
 
                 if not any(v['name'] == 'base' for v in versions):
-                    if len(versions) == 1:
-                        # Single version - just rename it to 'base' instead of duplicating
-                        original_name = versions[0].get('name', 'unknown')
-                        set_base(versions[0])
-                        log.info(f"[IMPORT] No 'base' version found for '{payload.get('name', '')}'. "
-                                 f"Renamed version '{original_name}' to 'base'.")
-                    else:
-                        # Multiple versions - duplicate one as 'base'
-                        # Sort by created_at if available (JSON export), otherwise use last in list
-                        versions_with_dates = [v for v in versions if v.get('created_at')]
-                        if versions_with_dates:
-                            source = sorted(
-                                versions_with_dates,
-                                key=lambda x: parser.parse(x['created_at']),
-                                reverse=False
-                            )[-1]
-                        else:
-                            source = versions[-1]
-                        latest_version = deepcopy(source)
-                        source_version_name = latest_version.get('name', 'unknown')
-                        set_base(latest_version)
-                        # Insert base as the first version so it becomes the default
-                        versions.insert(0, latest_version)
-                        log.info(f"[IMPORT] No 'base' version found for '{payload.get('name', '')}'. "
-                                 f"Created 'base' version from '{source_version_name}'.")
+                    versions_with_dates = [v for v in versions if v.get('created_at')]
+                    newest = sorted(versions_with_dates, key=lambda v: parser.parse(v['created_at']))[-1] \
+                        if versions_with_dates else versions[-1]
+                    log.info(f"[IMPORT] No 'base' version found for '{payload.get('name', '')}'. "
+                             f"Renamed version '{newest['name']}' to 'base'.")
+                    set_base(newest)
+                    versions = [newest, *(v for v in versions if v is not newest)]
 
                 payload['versions'] = versions
 

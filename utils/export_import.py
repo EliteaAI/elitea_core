@@ -521,16 +521,16 @@ def _export_skills_main(
     return skills_serialized
 
 
-def _merge_skills_by_import_uuid(skills: list) -> list:
-    """One entry per skill, holding every version the exported agents use, so a nested agent that uses another
-    version of a skill its parent also uses keeps that version."""
+def _merge_versions_by_import_uuid(entities: list) -> list:
+    """One entry per agent or skill, holding every version the export uses, so one used at several nesting
+    levels in different versions keeps them all."""
     merged = {}
-    for skill in skills:
-        kept = merged.setdefault(skill['import_uuid'], skill)
-        if kept is skill:
+    for entity in entities:
+        kept = merged.setdefault(entity['import_uuid'], entity)
+        if kept is entity:
             continue
         kept_names = {version.get('name') for version in kept['versions']}
-        kept['versions'].extend(version for version in skill['versions'] if version.get('name') not in kept_names)
+        kept['versions'].extend(version for version in entity['versions'] if version.get('name') not in kept_names)
     return list(merged.values())
 
 
@@ -614,8 +614,10 @@ def _post_export(project_id: int, result: dict, data_done: dict, forked: bool = 
                     )
                 }
 
+    if result.get('applications'):
+        result['applications'] = _merge_versions_by_import_uuid(result['applications'])
     if result.get('skills'):
-        result['skills'] = _merge_skills_by_import_uuid(result['skills'])
+        result['skills'] = _merge_versions_by_import_uuid(result['skills'])
 
     result['_metadata'] = {'version': 2}
     if warnings := result.pop('warnings', None):
@@ -712,7 +714,10 @@ def export_toolkits(project_id: int, user_id: int, toolkit_ids: List[int] = None
 
 
 def generate_repeatable_uuid(prefix: str, values: dict, suffix: str):
-    hash_ = hash((prefix, "".join(sorted(str(values))), suffix))
+    """Id an exported toolkit by its settings; the order in which its tools were selected does not matter."""
+    if isinstance(values.get('selected_tools'), list):
+        values = {**values, 'selected_tools': sorted(values['selected_tools'], key=str)}
+    hash_ = hash((prefix, json.dumps(values, sort_keys=True, default=str), suffix))
     return str(uuid.UUID(int=abs(hash_)))
 
 

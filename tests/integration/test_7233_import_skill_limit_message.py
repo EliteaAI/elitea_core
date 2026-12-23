@@ -109,9 +109,8 @@ def _import(module, skill_count):
     errors = {'skills': []}
     module._attach_imported_skills(
         project_id=2,
-        agents_with_skills=[(0, 'my-agent', {'import_uuid': 'agent-uuid', 'versions': [{'name': 'base', 'skills': refs}]})],
+        agents_with_skills=[(0, 'my-agent', {'base': 11}, {'import_uuid': 'agent-uuid', 'versions': [{'name': 'base', 'skills': refs}]})],
         skill_id_mapper=mapper,
-        application_version_mapper={('my-agent', 'base'): (1, 11)},
         errors=errors,
     )
     return errors['skills']
