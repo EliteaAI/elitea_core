@@ -68,7 +68,7 @@ from ..models.skill import Skill, SkillVersion
 from ..utils.predict_utils import generate_predict_payload, PredictPayloadError, get_predict_base_url, \
     get_public_base_url, get_predict_token_and_session, get_session_cookie_name, resolve_request_user_id, \
     load_context_settings_from_conversation, user_input_preview, inject_stored_logins, \
-    inject_toolkit_run_logins
+    inject_toolkit_run_logins, mcp_tokens_with_saved_login
 from ..utils.application_utils_general import deep_update
 from ..models.enums.all import PublishStatus, ToolEntityTypes
 from ..utils.searches import get_search_options_one_entity
@@ -2541,6 +2541,12 @@ class RPC:
             self.context.sio.enter_room(sid, room)
 
         log.debug(f"MCP sync tools request: url={data.get('url')}, project_id={project_id}")
+
+        login_reference = data.pop('mcp_login_configuration', None)
+        if login_reference:
+            data['mcp_tokens'] = mcp_tokens_with_saved_login(
+                data['url'], login_reference, data.get('mcp_tokens'), project_id, data.get('user_id'),
+            )
 
         # Prepare kwargs without stream_id and message_id since they're passed as args
         task_kwargs = {k: v for k, v in data.items() if k not in ['stream_id', 'message_id']}

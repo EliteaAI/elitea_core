@@ -27,7 +27,7 @@ from .credential_slots import STORED_LOGIN_USER_MARK
 from .stored_login_grant import GRANTABLE_MARK
 from .governance import is_governed
 from .stored_oauth_tokens import (
-    collect_payload_tools, inject_stored_oauth_tokens, make_rotation_saver, strip_mcp_login_secrets,
+    MCP_LOGIN_KEY, collect_payload_tools, inject_stored_oauth_tokens, make_rotation_saver, strip_mcp_login_secrets,
 )
 from .subagent_prefetch import attach_subagent_prefetch, expand_version_for_runtime
 from ..models.elitea_tools import EliteATool
@@ -362,6 +362,20 @@ def inject_toolkit_run_logins(data: dict, project_id: int, user_id: int) -> None
     for key in ('mcp_tokens', STORED_LOGIN_USER_MARK, GRANTABLE_MARK):
         if key in login_payload:
             data[key] = login_payload[key]
+
+
+def mcp_tokens_with_saved_login(url: str, login_reference: dict, mcp_tokens: Optional[dict], project_id: int,
+                                user_id: int) -> dict:
+    """Browser tokens plus the saved login's token for this server; without a usable login, the browser tokens alone."""
+    try:
+        settings = expand_toolkit_settings(
+            'mcp', {'url': url, MCP_LOGIN_KEY: login_reference}, project_id=project_id, user_id=user_id)
+    except Exception as e:  # pylint: disable=W0703
+        log.warning("Saved MCP login not used to load tools: %s", type(e).__name__)
+        return mcp_tokens or {}
+    payload = {'tools': [{'type': 'mcp', 'settings': settings}], 'mcp_tokens': dict(mcp_tokens or {})}
+    inject_stored_logins(payload, project_id, user_id, defer=False)
+    return payload['mcp_tokens']
 
 
 def generate_predict_payload(

@@ -72,6 +72,7 @@ class Env:
         self.mcp_lookups = 0
         self.stored_meta = {}
         self.stored_type = 'jira'
+        self.stored_settings = {}
         self.validated = []
         self.saved = []
         self.updated = []
@@ -96,7 +97,7 @@ class Env:
         for chained in ('filter', 'with_for_update', 'join'):
             getattr(query, chained).return_value = query
         query.first.return_value = None if self.stored_meta is None else \
-            types.SimpleNamespace(type=self.stored_type, meta=self.stored_meta)
+            types.SimpleNamespace(type=self.stored_type, meta=self.stored_meta, settings=self.stored_settings)
         query.all.return_value = []
         query.update.side_effect = self.updated.append
         yield types.SimpleNamespace(query=lambda *_: query, add=self.saved.append, commit=lambda: None)
@@ -133,7 +134,7 @@ def env(isolated_sys_modules):
             rpc_tools=types.SimpleNamespace(RpcMixin=lambda: types.SimpleNamespace(
                 rpc=types.SimpleNamespace(timeout=lambda _t: folder_rpc))))
     meta_column = types.SimpleNamespace(__eq__=lambda other: True)
-    eliteatool = type('EliteATool', (), {'meta': meta_column, 'id': meta_column, 'type': meta_column,
+    eliteatool = type('EliteATool', (), {'meta': meta_column, 'settings': meta_column, 'id': meta_column, 'type': meta_column,
                                          '__init__': lambda self, **kw: self.__dict__.update(kw)})
     _module(f'{PKG}.models.all', EliteATool=eliteatool, ApplicationVersion=mock.MagicMock())
     _module(f'{PKG}.models.elitea_tools', EliteATool=eliteatool, EntityToolMapping=mock.MagicMock())
@@ -153,7 +154,8 @@ def env(isolated_sys_modules):
             expand_toolkit_settings=noop,
             ValidatorNotSupportedError=type('ValidatorNotSupportedError', (Exception,), {}),
             ConfigurationExpandError=type('ConfigurationExpandError', (Exception,), {}))
-    for name in ('toolkit_meta', 'toolkit_security', 'toolkits_utils', 'folder_access', 'permissions', 'discovery_switch'):
+    for name in ('toolkit_meta', 'toolkit_security', 'toolkits_utils', 'folder_access', 'permissions', 'discovery_switch',
+                 'stored_oauth_tokens', 'mcp_tool_list'):
         _load(f'{PKG}.utils.{name}', f'utils/{name}.py')
     env.create_api = _load(f'{PKG}.api.v2.tools', 'api/v2/tools.py').PromptLibAPI()
     env.update_api = _load(f'{PKG}.api.v2.tool', 'api/v2/tool.py').PromptLibAPI()
@@ -314,6 +316,33 @@ class TestProviderHubIsNotFlaggedMcp:
 
         [written] = env.updated
         assert written['meta'] == {'mcp': True}
+
+
+class TestUpdateKeepsTheAvailableTools:
+    """A form that did not load new tools does not send the list, and Save must not erase it."""
+
+    TOOLS = [{'label': 'ping', 'value': 'ping'}]
+
+    def save(self, env, settings):
+        env.stored_meta = {}
+        env.stored_settings = {'url': 'https://mcp.example.test/mcp', 'available_mcp_tools': self.TOOLS}
+        env.request.json = {'type': 'mcp', 'name': 'Mine', 'settings': settings, 'meta': {}}
+        env.update_api.put(PROJECT_ID, TOOL_ID)
+        [written] = env.updated
+        return written['settings']
+
+    def test_an_omitted_list_keeps_the_stored_one(self, env):
+        saved = self.save(env, {'url': 'https://mcp.example.test/mcp/', 'timeout': 5})
+
+        assert saved['available_mcp_tools'] == self.TOOLS and saved['timeout'] == 5
+
+    def test_a_sent_list_replaces_the_stored_one(self, env):
+        saved = self.save(env, {'url': 'https://mcp.example.test/mcp', 'available_mcp_tools': []})
+
+        assert saved['available_mcp_tools'] == []
+
+    def test_another_server_does_not_inherit_the_list(self, env):
+        assert 'available_mcp_tools' not in self.save(env, {'url': 'https://other.example.test/mcp'})
 
 
 class TestStrippedClaimStaysStripped:
