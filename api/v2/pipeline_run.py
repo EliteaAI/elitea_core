@@ -9,6 +9,7 @@ from ...models.pd.pipeline_run import PipelineRunMcpRequest, PipelineRunRequest
 from ...utils.constants import PROMPT_LIB_MODE
 from ...utils.exceptions import InputGuardrailBlockedError
 from ...utils.predict_utils import PredictPayloadError
+from ...utils.mcp_versioning import callback_refusal
 
 
 class PromptLibAPI(api_tools.APIModeHandler):
@@ -50,6 +51,9 @@ class PromptLibAPI(api_tools.APIModeHandler):
         callback_headers = request_json.pop("callback_headers", None)
         async_mode = request_json.pop("async_mode", False)
         return_chat_history = request_json.pop("return_chat_history", False)
+        refused = callback_refusal(request.environ, callback_url)
+        if refused:
+            return refused
 
         is_async = callback_url is not None or async_mode or \
             request.args.get("async", "no").lower().strip() in ["yes", "true"]

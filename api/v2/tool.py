@@ -28,6 +28,7 @@ from ...utils.application_tools import (
     wrap_provider_hub_secret_fields,
 )
 from ...utils.folder_access import require_folder_access, entity_access_error, TOOLKIT_ENTITY_TYPES
+from ...utils.mcp_tool_list import keep_stored_available_tools
 from ...utils.permissions import ProjectPermissionChecker
 
 
@@ -237,7 +238,10 @@ class PromptLibAPI(api_tools.APIModeHandler):
         from ...utils.web_search import shared_toolkit_error
         with db.with_project_schema_session(project_id) as session:
             # Read the old flag under a row lock in the same transaction as the update
-            current = session.query(EliteATool.meta).filter(EliteATool.id == tool_id).with_for_update().first()
+            current = session.query(EliteATool.meta, EliteATool.settings).filter(
+                EliteATool.id == tool_id).with_for_update().first()
+            update_data.settings = keep_stored_available_tools(
+                update_data.settings, current.settings if current else None)
             # index schedules are written by the schedule endpoints only (#7305): the stored ones stay as they are
             update_data.meta = keep_stored_index_schedules(update_data.meta, current.meta if current else None)
             update_data.meta = with_stored_discovery_switch(update_data.meta, current.meta if current else None)

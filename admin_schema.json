@@ -128,6 +128,16 @@
       "default": true,
       "requires_restart": false
     },
+    "mcp_protocol_2026_07_28": {
+      "type": "boolean",
+      "title": "MCP 2026-07-28 Protocol",
+      "description": "Lets MCP clients connect with protocol version 2026-07-28, which can show a sign-in prompt when a saved login is missing. When disabled, clients use the older protocol and get the sign-in link as text.",
+      "path": "mcp_exposure.protocol_2026_07_28",
+      "section": "guardrails",
+      "default": true,
+      "requires_restart": false,
+      "visible_when": { "field": "mcp_enabled", "value": true }
+    },
     "mcp_in_menu": {
       "type": "boolean",
       "title": "Show MCPs in UI",

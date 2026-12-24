@@ -1,4 +1,5 @@
 """#8047, #8048: the default flag of the versions list, and reading and stopping a run by its task id."""
+import ast
 import importlib.util
 import pathlib
 import sys
@@ -69,12 +70,13 @@ def task(status='running', user_id=ME, project_id=PROJECT, **meta):
 
 @pytest.fixture()
 def read(load):
-    def _read(task_id, tasks, reconciled=None, cancelled=False):
+    def _read(task_id, tasks, reconciled=None, cancelled=False, parked=None, pause=None):
         load.real('utils.parked_result')
         load.real('utils.run_progress')
         api = load.real('api.v2.task').PromptLibAPI()
         api.module = types.SimpleNamespace(
-            task_node=Node(tasks), parallel_dispatch_parked_epoch=lambda _: None,
+            task_node=Node(tasks), parallel_dispatch_parked_epoch=lambda task_id: (parked or {}).get(task_id),
+            parallel_dispatch_pause=lambda task_id: (pause or {}).get(task_id),
             parallel_dispatch_reconcile_pointer=lambda thread, epoch: reconciled,
             parallel_dispatch_epoch_children=lambda thread, epoch: {},
             _parallel_epoch_cancelled=lambda thread, epoch: cancelled)
@@ -125,8 +127,9 @@ def stop(load):
         load.real('utils.run_progress')
         stopped, asked = [], []
 
-        def chat_stop_task(project_id, message_group_uuid, user_id):
+        def chat_stop_task(project_id, message_group_uuid, user_id, only_unfinished=False):
             assert (project_id, user_id) == (PROJECT, ME)
+            assert only_unfinished is (len(asked) == 1)  # chat Stop, asked first, works as before
             asked.append(message_group_uuid)
             return (rows or {}).get(message_group_uuid, {'error': 'Message group not found', 'code': 'NOT_FOUND'})
 
@@ -178,6 +181,28 @@ def test_a_parked_run_stops_while_its_sub_agents_work_and_after_they_reported(st
     assert stop('t1', tasks, parked=parked, reconciled={'task_id': 't2'})[:2] == ((None, 204), ['t1', 't2'])
 
 
+def pointer(user_id=ME, project_id=PROJECT, **extra):
+    return {'thread_id': 'th', 'dispatch_epoch': 'e1', 'project_id': project_id, 'user_context': {'user_id': user_id}, **extra}
+
+
+def test_a_parked_run_is_stopped_after_arbiter_dropped_its_task(stop):
+    assert stop('t1', {}, parked={'t1': pointer()})[:2] == ((None, 204), ['t1'])
+    assert stop('t1', {'t2': task()}, parked={'t1': pointer()}, reconciled={'task_id': 't2'})[:2] == ((None, 204), ['t1', 't2'])
+    assert stop('t1', {}, parked={'t1': pointer(message_id='row')}, rows={'row': {'success': True}}) == ((None, 204), [], ['t1', 'row'])
+
+
+def test_a_parked_run_whose_final_task_is_gone_or_not_the_callers_is_not_found(stop):
+    for tasks in ({}, {'t2': task(user_id=OTHER)}, {'t2': task(project_id=PROJECT + 1)}):
+        (_, code), stopped, _ = stop('t1', tasks, parked={'t1': pointer()}, reconciled={'task_id': 't2'})
+        assert (code, stopped) == (404, [])
+
+
+@pytest.mark.parametrize('owner', [pointer(user_id=OTHER), pointer(project_id=PROJECT + 1), pointer(chat_project_id=PROJECT + 1)])
+def test_the_pointer_of_someone_else_is_not_found(stop, owner):
+    (_, code), stopped, _ = stop('t1', {}, parked={'t1': owner})
+    assert (code, stopped) == (404, [])
+
+
 def test_a_chat_reply_is_stopped_as_before(stop):
     assert stop('mg', {}, rows={'mg': {'success': True}}) == ((None, 204), [], ['mg'])
     refused = {'error': 'not yours', 'code': 'FORBIDDEN'}
@@ -219,3 +244,105 @@ def test_the_versions_list_marks_the_default_one(load, chosen):
     module.db.with_project_schema_session = lambda _: Session()
     assert module.ProjectAPI().get(PROJECT, 1) == [
         {'id': 10 + n, 'is_default': n == chosen} for n in range(2)]
+
+
+def test_a_run_whose_sub_agents_wait_for_a_person_says_so(read):
+    asked = {'hitl_interrupt': {'q': 1}}
+    assert read('t1', {}, parked={'t1': pointer()}, pause={'t1': asked}) == {'status': 'waiting_input', 'result': asked}
+    again = {'t1': pointer(), 't2': pointer(dispatch_epoch='e2')}
+    assert read('t2', {}, parked=again, pause={'t2': asked}) == {'status': 'waiting_input', 'result': asked}
+
+
+def test_a_run_with_sub_agents_is_readable_after_arbiter_dropped_its_task(read):
+    parked = {'t1': pointer()}
+    assert read('t1', {}, parked=parked) == {'status': 'running', 'result': None}
+    done = {'t2': ended({'output_text': 'all'})}
+    assert read('t1', done, parked=parked, reconciled={'task_id': 't2'}) == {'status': 'finished', 'result': {'output_text': 'all'}}
+
+
+def test_a_run_whose_final_task_is_gone_or_not_the_callers_is_not_readable(read):
+    for tasks in ({}, {'t2': ended({'output_text': 'x'}, user_id=OTHER)}, {'t2': ended({'output_text': 'x'}, project_id=PROJECT + 1)}):
+        assert read('t1', tasks, parked={'t1': pointer()}, reconciled={'task_id': 't2'}) == ({'error': 'No such run'}, 404)
+    for owner in (pointer(user_id=OTHER), pointer(project_id=PROJECT + 1)):
+        assert read('t1', {}, parked={'t1': owner}, pause={'t1': {'hitl_interrupt': {}}}) == ({'error': 'No such run'}, 404)
+
+
+def _function(path, name, **names):
+    """One function of a module, run without the module's imports."""
+    tree = ast.parse((ROOT / path).read_text())
+    node = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == name)
+    node.decorator_list = []
+    exec(compile(ast.Module([node], []), path, 'exec'), names)  # pylint: disable=W0122
+    return names[name]
+
+
+ASKED = {'q': 1}
+
+
+@pytest.mark.parametrize('row,stopped', [
+    ({'is_streaming': False, 'meta': {}}, False),
+    ({'is_streaming': True, 'meta': {}}, True),
+    ({'is_streaming': False, 'meta': {'hitl_interrupts': [ASKED]}}, True),
+    ({'is_streaming': False, 'meta': {'authorization_requests': [ASKED]}}, True),
+], ids=['finished', 'running', 'waits for a decision', 'waits for a login'])
+@pytest.mark.parametrize('only_unfinished', [True, False])
+def test_a_finished_history_row_is_refused_only_for_a_run(load, row, stopped, only_unfinished):
+    group = types.SimpleNamespace(**row, task_id='t1', message_items=['answer'], conversation=types.SimpleNamespace(author_id=ME, meta={}, id=1))
+
+    class Session:
+        def __enter__(self): return self
+        def __exit__(self, *_): return False
+        def query(self, *_): return self
+        def filter(self, *_): return self
+        def with_for_update(self, **_): return self
+        def first(self): return group
+
+    class Stopped(Exception):
+        """The task was stopped; what follows in the function is not under test."""
+
+    def stop_task(_task_id):
+        raise Stopped
+
+    model = types.SimpleNamespace(uuid=None)
+    function = _function(
+        'rpc/chat_all.py', 'chat_stop_task', db=types.SimpleNamespace(get_session=lambda _: Session()),
+        ConversationMessageGroup=model,
+        pending_interrupts=load.real('utils.parallel_hitl').pending_interrupts,
+        pending_authorization_requests=load.real('utils.toolkit_authorization').pending_authorization_requests)
+    module = types.SimpleNamespace(stop_task=stop_task)
+    if stopped or not only_unfinished:
+        with pytest.raises(Stopped):
+            function(module, PROJECT, 'row', ME, only_unfinished=only_unfinished)
+    else:
+        assert function(module, PROJECT, 'row', ME, only_unfinished=True)['code'] == 'NO_TASK'
+        assert group.is_streaming is False and group.meta == {}
+
+
+@pytest.mark.parametrize('sent,owner,expected', [
+    ({'model_name': 'shared'}, 1, 1),
+    ({'model_name': 'shared'}, None, None),
+    ({'model_name': 'shared', 'model_project_id': 9}, 1, 9),
+    ({'model_name': 'shared', 'selection': {'mode': 'fixed'}}, 1, None),
+], ids=['shared model', 'lookup failed', 'project named', 'explicit selection'])
+def test_a_pipeline_run_with_a_shared_model_names_the_project_that_owns_it(sent, owner, expected):
+    class Stop(Exception):
+        """The request was built."""
+
+    built = {}
+
+    class Request:
+        @staticmethod
+        def model_validate(data):
+            built.update(data)
+            return data
+
+    def payload(*_args, **_kwargs):
+        raise Stop
+    function = _function(
+        'methods/pipeline_run.py', 'do_pipeline_run', YAML_MAX_SIZE=100, validate_yaml_from_str=lambda _: {'entry_point': 'a'},
+        resolve_model=lambda project_id, name: (None, owner), llm_settings_family_conflict=lambda *_: False,
+        ApplicationChatRequest=Request, generate_predict_payload=payload, PredictPayloadError=KeyError)
+    with pytest.raises(Stop):
+        function(None, PROJECT, ME, {'yaml': 'x', 'llm_settings': sent})
+    assert built['llm_settings'].get('model_project_id') == expected
+    assert built['version_details']['llm_settings'].get('model_project_id') == expected
