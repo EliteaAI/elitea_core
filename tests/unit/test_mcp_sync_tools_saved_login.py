@@ -57,6 +57,7 @@ class TestDispatch:
             'uuid4': lambda: 'id', 'get_event_room': mock.Mock(), 'log': mock.MagicMock(), 'VaultClient': mock.Mock(),
             'auth': types.SimpleNamespace(current_user=lambda **_: {'id': 3}, sio_users={}),
             'mcp_tokens_with_saved_login': resolver, 'SioEvents': mock.MagicMock(),
+            'strip_platform_fields': lambda data: [],
         })(module, None, {'url': URL, 'project_id': 2, 'mcp_tokens': None, **data}, 'mcp_sync_tools',
            await_task_timeout=-1)
         return resolver, module.task_node.start_task.call_args.kwargs['kwargs']
