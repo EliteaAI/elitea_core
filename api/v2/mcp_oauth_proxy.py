@@ -185,8 +185,8 @@ class ProjectAPI(api_tools.APIModeHandler):
             if not data.used_dcr and login_data.get('client_id') and not login_data.get('used_dcr'):
                 client_id, client_secret = login_data['client_id'], login_data.get('client_secret')
             elif not data.used_dcr:
-                from ...utils.stored_oauth_tokens import catalogue_oauth_client  # pylint: disable=C0415
-                admin_client = catalogue_oauth_client(login_url)
+                from ...utils.stored_oauth_tokens import catalogue_client  # pylint: disable=C0415
+                admin_client = catalogue_client(login_url)
                 if client_id and client_id != (admin_client or {}).get('client_id'):
                     admin_client = None
             scope = scope or login_data.get('scopes') or (admin_client or {}).get('scopes')

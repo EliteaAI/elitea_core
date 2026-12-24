@@ -120,7 +120,7 @@ def is_catalogue_url(server_url: Optional[str]) -> bool:
         for server in _catalogue_servers().values())
 
 
-def catalogue_oauth_client(server_url: Optional[str]) -> Optional[dict]:
+def catalogue_client(server_url: Optional[str]) -> Optional[dict]:
     """The OAuth client the admin config holds for this server. Its secret stays in Main and is never saved."""
     for server in _catalogue_servers().values():
         if server_url and server.get("client_id") and server.get("url") \
@@ -132,7 +132,7 @@ def catalogue_oauth_client(server_url: Optional[str]) -> Optional[dict]:
 
 def with_effective_client(config: dict) -> dict:
     """A login saved without a client was made with the admin's one, which is read again at each use."""
-    client = None if config.get("client_id") else catalogue_oauth_client(config.get("url"))
+    client = None if config.get("client_id") else catalogue_client(config.get("url"))
     return {**config, "client_id": client["client_id"], "client_secret": client["client_secret"]} if client else config
 
 

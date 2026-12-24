@@ -354,8 +354,8 @@ def _with_catalogue_client(settings: dict) -> dict:
     login = settings.get(MCP_LOGIN_KEY)
     if not isinstance(login, dict) or settings.get('client_id') or login.get('client_id'):
         return settings
-    from .stored_oauth_tokens import catalogue_oauth_client  # pylint: disable=C0415
-    client = catalogue_oauth_client(login.get('url'))
+    from .stored_oauth_tokens import catalogue_client  # pylint: disable=C0415
+    client = catalogue_client(login.get('url'))
     if not client:
         return settings
     scopes = client['scopes'] or []
