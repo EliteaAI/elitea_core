@@ -142,7 +142,7 @@
       "type": "array",
       "items": { "type": "string" },
       "title": "Allowed Internal MCP Hosts",
-      "description": "Host names or IP addresses in your own network that Elitea may contact when an MCP client asks it to load the tools of a saved MCP toolkit. Public servers need no entry. Enter the host only, without a scheme or port.",
+      "description": "Host names or IP addresses in your own network that Elitea may contact when an MCP client asks it to load the tools of a saved MCP toolkit. Public servers need no entry. Enter one host per entry. A scheme or port is ignored.",
       "path": "mcp_exposure.internal_hosts",
       "section": "guardrails",
       "default": [],

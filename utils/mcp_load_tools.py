@@ -4,6 +4,7 @@ The caller names the toolkit only: the server, the headers and the login come fr
 connects to public addresses only, plus the hosts an administrator allowed.
 """
 import json
+import re
 from urllib.parse import urlsplit
 
 from pylon.core.tools import log
@@ -127,6 +128,7 @@ def _ask_worker(module, project_id, user_id, toolkit_id, context_ref, connection
     """The worker's result, or None when it did not come in time."""
     task_id = None
     try:
+        connection = {**connection, "headers": dict(connection["headers"])}   # the toolkit keeps the references
         VaultClient(project_id).unsecret(connection["headers"])
         task_id = module.task_node.start_task(
             LOAD_TASK, args=[None, None], kwargs={**connection, "project_id": project_id, "user_id": user_id},
@@ -145,7 +147,22 @@ def _ask_worker(module, project_id, user_id, toolkit_id, context_ref, connection
     if result is ...:
         module.task_node.stop_task(task_id)
         return None
-    return result if isinstance(result, dict) else {}
+    if not isinstance(result, dict):
+        return {}
+    return {**result, "error": _masked(result.get("error"), connection)}
+
+
+def _masked(text, connection: dict) -> str:
+    """The worker's error text without the headers and tokens of the connection, and without the query of a URL.
+    The worker masks it as well; an older or another build may not."""
+    secrets = [*connection["headers"].values()]
+    for token in (connection["mcp_tokens"] or {}).values():
+        secrets += [token.get("access_token"), token.get("fallback_access_token")] if isinstance(token, dict) else [token]
+    text = str(text or "")
+    for value in filter(None, secrets):
+        for secret in (str(value).strip(), *str(value).split()[-1:]):
+            text = re.sub(rf"(?<!\w){re.escape(secret)}(?!\w)", "***", text) if secret else text
+    return re.sub(r"(https?://)(?:[^\s/@'\"<>]+@)?([^\s?#'\"<>]+)(?:[?#][^\s'\"<>)]*)?", r"\1\2", text)
 
 
 def _sign_in_answer(project_id: int, user_id: int, toolkit: dict) -> dict:

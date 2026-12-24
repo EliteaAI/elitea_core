@@ -193,3 +193,41 @@ class TestPrebuilt:
         env.load()
         assert env.sent()['headers'] == {}
         assert env.sent()['internal_hosts'] == ['mcp.corp']
+
+
+def test_the_worker_error_is_masked_again_and_the_toolkit_keeps_its_references(env):
+    env.row.settings['mcp_login_configuration'] = LOGIN
+    env.utils('application_tools').expand_toolkit_settings.side_effect = lambda _type, settings, **_: settings
+
+    def unsecret(headers):
+        headers['X-Key'] = 'k3y'
+    env.tools.VaultClient.return_value.unsecret.side_effect = unsecret
+
+    def admit(_module, _task, call, *_):
+        call['kwargs']['mcp_tokens'] = {URL: {'access_token': 'tok-1', 'fallback_access_token': 'tok-2'}}
+    env.utils('admission').admit_dispatch.side_effect = admit
+    env.module.task_node.join_task.return_value = {
+        'success': False, 'error': "Bad 'k3y', tok-1, Bearer tok-2 at https://me:pw@mcp.example.test/mcp?key=abc"}
+    assert env.load() == ({'error': "Bad '***', ***, Bearer *** at https://mcp.example.test/mcp"}, 400)
+
+    env.module.task_node.join_task.return_value = {'success': False, 'requires_authorization': True}
+    env.load()
+    [asked] = env.utils('mcp_sign_in').find_sign_in_needed.call_args.args[2]()
+    assert asked['settings']['headers'] == {'X-Key': '{{secret.k}}'}
+
+
+@pytest.mark.parametrize('typed, host', [
+    ('mcp.corp', 'mcp.corp'), (' MCP.Corp ', 'mcp.corp'), ('http://mcp.corp:8080/mcp', 'mcp.corp'),
+    ('mcp.corp:8080', 'mcp.corp'), ('10.0.0.5', '10.0.0.5'), ('10.0.0.5:80', '10.0.0.5'), ('FD00::1', 'fd00::1'),
+    ('http://[fd00::1]:80', 'fd00::1'), ('', None), ('http://[bad', None),
+])
+def test_an_allowed_host_may_be_typed_as_a_url(monkeypatch, typed, host):
+    tools = types.ModuleType('tools')
+    tools.this = types.SimpleNamespace(module_name='m', context=types.SimpleNamespace(module_manager=types.SimpleNamespace(
+        descriptors={'m': types.SimpleNamespace(module=types.SimpleNamespace(descriptor=types.SimpleNamespace(
+            config={'mcp_exposure': {'internal_hosts': [typed]}})))})))
+    monkeypatch.setitem(sys.modules, 'tools', tools)
+    spec = importlib.util.spec_from_file_location('config8104', ROOT / 'utils' / 'mcp_config.py')
+    config = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(config)
+    assert config.get_mcp_internal_hosts() == ([host] if host else [])
