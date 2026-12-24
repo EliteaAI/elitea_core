@@ -499,6 +499,21 @@ def check_connections(project_id: int, application_id: int, version_id: int, own
                 'credential_refs': None}
 
 
+def rows_with_lost_login(project_id: int, user_id: int, tools: list, fresh: bool = False):
+    """Rows of the expanded toolkits whose saved login is missing or refused, checked one by one as they are read."""
+    for tool in tools:
+        row = _connection_row(project_id, user_id, tool, refresh=True, fresh=fresh)
+        if row.get('login') in (LOGIN_EXPIRED, LOGIN_GONE) and row.get('credential_uuid'):
+            yield row
+
+
+def version_tools(project_id: int, application_id: int, version_id: int, user_id: int) -> list:
+    """The expanded toolkits of a version and its sub-agents; empty when it cannot be expanded."""
+    from .subagent_prefetch import expand_version_for_runtime  # pylint: disable=C0415
+    expanded = expand_version_for_runtime(project_id, application_id, version_id, user_id)
+    return [] if 'error' in expanded else _runtime_tools(project_id, expanded, user_id)
+
+
 def connections_ready(result: dict) -> bool:
     return all(row['status'] == CONNECTION_OK for row in result['rows'])
 

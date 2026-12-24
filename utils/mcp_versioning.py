@@ -137,3 +137,10 @@ def build_enhance_fork_version_name(version_id: int, now: datetime | None = None
     override, not an internal artifact, so it reads as a version rather than as a backup.
     """
     return _build_backup_version_name('enhanced', version_id, now)
+
+
+def callback_refusal(environ, callback_url):
+    """Error answer for an MCP call that names a callback, else None: the executor passes on arguments no schema lists."""
+    if callback_url is not None and environ.get(INTERNAL_MCP_ENVIRON_KEY):
+        return {'error': "'callback_url' is not accepted here: use async_mode to run in the background"}, 400
+    return None
