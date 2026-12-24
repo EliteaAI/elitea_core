@@ -12,13 +12,17 @@ from .attachment import AttachmentMessageItemPredict
 from .participant_settings import EntitySettingsLlm
 
 
-class ApplicationPredictRequest(BaseModel):
-    project_id: Optional[int] = None
-    callback_url: Optional[str] = None
-    callback_headers: Optional[Dict[str, str]] = None
+class ApplicationPredictMcpRequest(BaseModel):
+    """What a model may send."""
     async_mode: Optional[bool] = False
     user_input: Optional[str] = None
     return_chat_history: bool = False
+
+
+class ApplicationPredictRequest(ApplicationPredictMcpRequest):
+    project_id: Optional[int] = None
+    callback_url: Optional[str] = None
+    callback_headers: Optional[Dict[str, str]] = None
 
     model_config = ConfigDict(
         json_schema_extra={

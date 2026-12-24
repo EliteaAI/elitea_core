@@ -29,6 +29,12 @@ def is_mcp_exposure_enabled() -> bool:
     return getattr(_current_module(), 'mcp_exposure_enabled', True)
 
 
+def is_mcp_modern_protocol_enabled() -> bool:
+    """Whether the MCP endpoint also speaks revision 2026-07-28 (read live, so the switch needs no restart)."""
+    config = getattr(getattr(_current_module(), 'descriptor', None), 'config', None) or {}
+    return (config.get('mcp_exposure') or {}).get('protocol_2026_07_28', True) is not False
+
+
 def is_mcp_in_menu_enabled() -> bool:
     """
     Check if MCPs menu item should be shown in sidebar.

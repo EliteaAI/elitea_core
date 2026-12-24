@@ -24,6 +24,7 @@ from ...utils.constants import PROMPT_LIB_MODE
 from ...utils.mcp_config import is_mcp_exposure_enabled
 from ...utils.sio_utils import SioValidationError
 from ...utils.exceptions import PoolSaturationError
+from ...utils.mcp_tool_list_store import store_discovered_tools
 
 from ...models.pd.mcp_sync_tools import McpSyncToolsInputModel
 
@@ -104,10 +105,15 @@ class PromptLibAPI(api_tools.APIModeHandler):
         
         if await_response:
             sync_data.sid = None
+        if sync_data.sid:
+            holder = auth.sio_users.get(sync_data.sid)
+            owner_id = (auth.current_user(auth_data=holder) or {}).get('id') if holder is not None else None
+            if current_user_id is None or owner_id != current_user_id:
+                return {'error': 'The socket does not belong to the caller'}, 403
         
         try:
             result = self.module.mcp_sync_tools_sio(
-                sync_data.sid, sync_data.model_dump(), "mcp_sync_tools",
+                sync_data.sid, sync_data.model_dump(exclude={'toolkit_id'}), "mcp_sync_tools",
                 await_task_timeout=timeout
             )
         except SioValidationError as e:
@@ -131,6 +137,11 @@ class PromptLibAPI(api_tools.APIModeHandler):
                 except:
                     pass
                 return {"error": "Timeout", "task_id": task_id}, 408
+            if sync_data.toolkit_id and result['result'].get('success'):
+                result['result']['tools_stored'] = store_discovered_tools(
+                    project_id, current_user_id, sync_data.toolkit_id,
+                    requested_settings=request.json, tools=result['result'].get('tools'),
+                )
         
         return serialize(result), 200
 
