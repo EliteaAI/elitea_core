@@ -786,16 +786,22 @@ class BuilderService:
                 result['chip'] = chip
         return result
 
-    @staticmethod
-    def _pipeline_versions(op_id, args):
-        """The pipeline version bodies an operation would write: ``[(field prefix, version dict)]``."""
+    def _pipeline_versions(self, op_id, args):
+        """The version bodies an operation would write: ``[(field prefix, version dict, is a pipeline)]``.
+        A version update may leave `agent_type` out (it sends only what changes), so then the stored version's
+        type decides."""
         if op_id == 'post_elitea_core_applications':
             versions = args.get('versions') if isinstance(args.get('versions'), list) else []
-            return [(f'versions[{i}]', v) for i, v in enumerate(versions)
-                    if isinstance(v, dict) and v.get('agent_type') == 'pipeline']
-        if op_id in PIPELINE_WRITE_OPS and args.get('agent_type') == 'pipeline':
-            return [('', args)]
-        return []
+            return [(f'versions[{i}]', v, v.get('agent_type') == 'pipeline')
+                    for i, v in enumerate(versions) if isinstance(v, dict)]
+        if op_id not in PIPELINE_WRITE_OPS:
+            return []
+        agent_type = args.get('agent_type')
+        if agent_type is None and op_id == 'put_elitea_core_version' and args.get('version_id'):
+            stored = self.call('get_version', {'application_id': args.get('application_id'),
+                                               'version_id': args.get('version_id')})
+            agent_type = stored.get('agent_type') if isinstance(stored, dict) else None
+        return [('', args, agent_type == 'pipeline')]
 
     def _pipeline_operation_refusal(self, op_id, args):
         """A pipeline written through a raw operation gets what propose('pipeline', ...) checks: YAML in
@@ -804,14 +810,17 @@ class BuilderService:
         hint = ("Create or change pipelines with post_elitea_core_builder_propose type 'pipeline' "
                 "(changes: {name, instructions: <YAML>, toolkits: [<id>]}), not with this operation.")
         errors = []
-        for prefix, version in self._pipeline_versions(op_id, args):
+        for prefix, version, is_pipeline in self._pipeline_versions(op_id, args):
             at = f'{prefix}.' if prefix else ''
             settings = version.get('pipeline_settings')
+            # Graph keys there are wrong for any type, so they are refused even when the type is unknown.
             misplaced = sorted(PIPELINE_GRAPH_KEYS & set(settings)) if isinstance(settings, dict) else []
             if misplaced:
                 errors.append({'field': f'{at}pipeline_settings', 'message': (
                     f"{', '.join(misplaced)} belong in `instructions` as YAML; pipeline_settings holds only the "
                     f"trigger. Saved like this, the pipeline has no nodes.")})
+            if not is_pipeline:
+                continue
             instructions = version.get('instructions')
             if op_id == 'put_elitea_core_version' and 'instructions' not in version:
                 continue  # a settings-only update keeps the stored YAML

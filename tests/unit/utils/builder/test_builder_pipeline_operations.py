@@ -133,3 +133,38 @@ def test_a_settings_only_version_update_keeps_the_stored_yaml(builder):
         'application_id': 197, 'version_id': 263, 'agent_type': 'pipeline',
         'pipeline_settings': {'trigger': {'type': 'schedule'}}}, entity_id='put_elitea_core_version')
     assert proposal['status'] in ('ready', 'needs_confirmation'), proposal
+
+
+class StoredAs(Calls):
+    """A platform whose stored version 263 has the given agent_type."""
+    def __init__(self, agent_type):
+        super().__init__()
+        self.agent_type = agent_type
+
+    def __call__(self, op, args):
+        if op == 'get_version':
+            return {'id': 263, 'agent_type': self.agent_type, 'instructions': ECHO_YAML}
+        return super().__call__(op, args)
+
+
+def test_a_version_update_without_agent_type_is_checked_by_the_stored_type(builder):
+    # PR #874 review: put_elitea_core_version sends only what changes, so agent_type is often left out.
+    result = service(builder, StoredAs('pipeline')).propose('operation', 'call', {
+        'application_id': 197, 'version_id': 263, 'instructions': 'nodes:\n  - id: a\n    type: llm\n'},
+        entity_id='put_elitea_core_version')
+    assert result['status'] == 'invalid'
+    assert any(e['field'].startswith('instructions') for e in result['errors'])
+
+
+def test_graph_keys_in_pipeline_settings_are_refused_whatever_the_type(builder):
+    result = service(builder, StoredAs(None)).propose('operation', 'call', {
+        'application_id': 197, 'version_id': 263, 'pipeline_settings': ECHO_NODES},
+        entity_id='put_elitea_core_version')
+    assert result['status'] == 'invalid' and result['errors'][0]['field'] == 'pipeline_settings'
+
+
+def test_an_agent_version_update_without_agent_type_is_untouched(builder):
+    proposal = service(builder, StoredAs('openai')).propose('operation', 'call', {
+        'application_id': 197, 'version_id': 263, 'instructions': 'You are a helper.'},
+        entity_id='put_elitea_core_version')
+    assert proposal['status'] in ('ready', 'needs_confirmation'), proposal
