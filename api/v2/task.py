@@ -65,27 +65,56 @@ class PromptLibAPI(api_tools.APIModeHandler):
 
         return None, 204
 
+    def _own_run(self, project_id: int, task_id: str, user_id: int) -> dict | None:
+        """Task meta of a run this user started in this project; None for any other id."""
+        # Redis first: arbiter drops a parked task after an hour and then waits query_wait seconds on every ask
+        meta = self.module.parallel_dispatch_parked_epoch(task_id)
+        if not (meta or {}).get('user_context'):
+            try:
+                meta = self.module.task_node.get_task_meta(task_id)
+            except RuntimeError:  # arbiter: unknown task
+                return None
+        owner_id = (meta.get('user_context') or {}).get('user_id')
+        run_project_id = meta.get('chat_project_id') or meta.get('project_id')
+        return meta if owner_id is not None and owner_id == user_id and run_project_id == project_id else None
+
+    def _follow(self, task_id: str) -> dict | None:
+        """Where the run stands now, across fan-outs; None once arbiter has dropped the task it ended with."""
+        dropped = set()
+
+        def status_of(any_task_id):
+            if self.module.parallel_dispatch_parked_epoch(any_task_id):
+                return 'stopped'
+            try:
+                return self.module.task_node.get_task_status(any_task_id)
+            except RuntimeError:
+                dropped.add(any_task_id)
+                raise
+
+        try:
+            chain = resolve_status(
+                task_id, status_of(task_id), status_of=status_of, io=platform_park_io(self.module))
+        except RuntimeError:
+            return None
+        return None if chain['final_task_id'] in dropped else chain
+
     def _stop_run(self, project_id: int, task_id: str, user_id: int) -> dict:
         """Stop a run by the task id its caller got back; answers as chat_stop_task does."""
         not_found = {"error": "No such message group or run", "code": "NOT_FOUND"}
-        node = self.module.task_node
-        try:
-            meta = node.get_task_meta(task_id)
-            status = node.get_task_status(task_id)
-        except RuntimeError:  # arbiter: unknown task
-            return not_found
-        owner_id = (meta.get('user_context') or {}).get('user_id')
-        run_project_id = meta.get('chat_project_id') or meta.get('project_id')
-        if owner_id is None or owner_id != user_id or run_project_id != project_id:
+        meta = self._own_run(project_id, task_id, user_id)
+        if meta is None:
             return not_found
         if meta.get('message_id'):  # recorded in Run History: its row has to be closed too
             result = self.module.context.rpc_manager.call.chat_stop_task(
                 project_id=project_id, message_group_uuid=meta['message_id'], user_id=user_id,
+                only_unfinished=True,
             )
             if result.get('code') != 'NOT_FOUND':
                 return result
         # A run that fanned out goes on under another task id
-        chain = resolve_status(task_id, status, status_of=node.get_task_status, io=platform_park_io(self.module))
+        chain = self._follow(task_id)
+        if chain is None or self._own_run(project_id, chain['final_task_id'], user_id) is None:
+            return not_found
         if chain['status'] not in LIVE_STATUSES:
             return {"error": "The run has already ended", "code": "NO_TASK"}
         for running_id in {task_id, chain['final_task_id']}:
