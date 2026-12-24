@@ -35,6 +35,13 @@ def is_mcp_modern_protocol_enabled() -> bool:
     return (config.get('mcp_exposure') or {}).get('protocol_2026_07_28', True) is not False
 
 
+def get_mcp_internal_hosts() -> list:
+    """Internal hosts a server-side MCP connection may reach although it is limited to public addresses (#8104)."""
+    config = getattr(getattr(_current_module(), 'descriptor', None), 'config', None) or {}
+    hosts = (config.get('mcp_exposure') or {}).get('internal_hosts')
+    return [str(host) for host in hosts] if isinstance(hosts, list) else []
+
+
 def is_mcp_in_menu_enabled() -> bool:
     """
     Check if MCPs menu item should be shown in sidebar.

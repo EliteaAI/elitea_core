@@ -138,6 +138,17 @@
       "requires_restart": false,
       "visible_when": { "field": "mcp_enabled", "value": true }
     },
+    "mcp_internal_hosts": {
+      "type": "array",
+      "items": { "type": "string" },
+      "title": "Allowed Internal MCP Hosts",
+      "description": "Host names or IP addresses in your own network that Elitea may contact when an MCP client asks it to load the tools of a saved MCP toolkit. Public servers need no entry. Enter the host only, without a scheme or port.",
+      "path": "mcp_exposure.internal_hosts",
+      "section": "guardrails",
+      "default": [],
+      "requires_restart": false,
+      "visible_when": { "field": "mcp_enabled", "value": true }
+    },
     "mcp_in_menu": {
       "type": "boolean",
       "title": "Show MCPs in UI",

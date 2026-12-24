@@ -18,7 +18,7 @@ EXPOSED = {
     'application': ['put', 'delete'], 'version_tags': ['patch'], 'skill_version_tags': ['patch'], 'default_version': ['patch'], 'tool': ['delete'],
     'messages': ['get'], 'message': ['get', 'patch', 'delete'], 'conversation': ['delete'],
     'regenerate': ['post'], 'pipeline_run': ['post'], 'predict': ['post'], 'task': ['delete'],
-    'run_history_facets': ['get'],
+    'run_history_facets': ['get'], 'toolkit_load_tools': ['post'],
 }
 KEPT_OFF = {'publish': ['post'], 'unpublish': ['post'], 'publish_validate': ['post'],   # tenant-wide catalog
             'publish_skill': ['post'], 'unpublish_skill': ['post'], 'publish_skill_validate': ['post'],
