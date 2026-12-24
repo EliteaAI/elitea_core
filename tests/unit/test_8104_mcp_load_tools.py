@@ -63,7 +63,7 @@ def env(monkeypatch):
     # a relative import takes the submodule from the package's attribute
     stubs[f'{PKG}.utils'].internal_obo = utils('internal_obo')
 
-    row = types.SimpleNamespace(type='mcp', settings={'url': URL, 'headers': {'X-Key': '{{secret.k}}'}}, meta={})
+    row = types.SimpleNamespace(type='mcp', name='My server', settings={'url': URL, 'headers': {'X-Key': '{{secret.k}}'}}, meta={})
     session = stubs['tools'].db.with_project_schema_session.return_value.__enter__.return_value
     session.query.return_value.filter.return_value.first.side_effect = lambda: result.row
 
@@ -158,6 +158,8 @@ def test_a_sign_in_links_to_the_saved_login_or_to_the_toolkit(env):
     needed.text.return_value = 'sign in'
     env.utils('mcp_sign_in').find_sign_in_needed.return_value = needed
     assert env.load()[0] == {'error': 'sign in', 'requires_authorization': True, 'sign_in_url': needed.url}
+    [asked] = env.utils('mcp_sign_in').find_sign_in_needed.call_args.args[2]()
+    assert asked['toolkit_name'] == 'My server'
 
 
 def test_a_list_that_was_not_stored_is_said(env):

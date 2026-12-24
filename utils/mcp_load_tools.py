@@ -36,7 +36,7 @@ def load_toolkit_tools(module, project_id: int, user_id: int, toolkit_id: int) -
         row = session.query(EliteATool).filter(EliteATool.id == toolkit_id).first()
         if row is None:
             return {"error": f"No such toolkit with id {toolkit_id}"}, 404
-        type_, stored, meta = row.type, dict(row.settings or {}), row.meta
+        type_, name, stored, meta = row.type, row.name, dict(row.settings or {}), row.meta
     if share_error := shared_toolkit_error(project_id, user_id, type_, stored, meta):
         return {"error": share_error}, 403
     if type_ != "mcp" and not type_.startswith("mcp_"):
@@ -47,7 +47,7 @@ def load_toolkit_tools(module, project_id: int, user_id: int, toolkit_id: int) -
         return {"error": f"Toolkit {toolkit_id} has no server URL"}, 400
     if settings["headers"] is None:
         return {"error": f"The headers of toolkit {toolkit_id} are not a JSON object"}, 400
-    toolkit = {"id": toolkit_id, "type": type_, "settings": settings}
+    toolkit = {"id": toolkit_id, "type": type_, "name": name, "toolkit_name": name, "settings": settings}
     if internal_obo.has_internal_mcp({"tools": [toolkit]}) or internal_obo.inspect_internal_mcp({"tools": [toolkit]}):
         return {"error": "This toolkit connects to Elitea itself. Load its tools on the toolkit page."}, 400
     free_form_secret = has_free_form_secret(module, {"project_id": project_id, "tools": [toolkit]})
