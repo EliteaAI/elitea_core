@@ -102,6 +102,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
         2. Set system instructions: { 'instructions': 'Always respond in bullet points.' }
         3. Make public: { 'is_private': false } (not allowed in public project).
         4. Move to folder: { 'folder_id': 3 }
+        5. Step limit of a reply in this chat: { 'meta': { 'steps_limit': 50 } } (25 when never set; other metadata is kept).
         """,
         request_body=ConversationUpdate,
         mcp_tool=True,
