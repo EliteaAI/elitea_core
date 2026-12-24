@@ -472,6 +472,7 @@ class McpService:
     def __handle_call_tool_request(self, request: types.CallToolRequest):
         response_content = ""
         file_content = None
+        login_tools, agent = None, False   # set once a run ended: whose saved logins to check if it failed
         try:
             exposed = self.__get_exposed_version_by_tool_name(request.params.name)
             toolkit_claim = None if self.__is_dispatched_to_agent_first(exposed) \
@@ -494,6 +495,8 @@ class McpService:
                     return_chat_history=True,
                     trigger_source=TriggerType.MCP,
                 )
+                login_tools, agent = self.__version_login_tools(exposed), True
+                result = _paused_for_sign_in(result) or result
                 #
                 if "error" not in result or result["error"] is None:
                     chat_history = result.get("chat_history", [])
@@ -509,14 +512,19 @@ class McpService:
                 if refused:
                     raise _RunTokenRefusal(refused)
                 #
-                result = this.module.do_runtool(
-                    project_id=self.session.project_id,
-                    user_id=auth.current_user()["id"],
-                    toolkit_id=toolkit['id'],
-                    tool_name=tool_name,
-                    tool_params=tool_params,
-                    webhook_signature=None
-                )
+                toolkit_tools = self.__toolkit_login_tools(toolkit['id'])
+                if self.__still_needs_sign_in(toolkit_tools):
+                    result = {"error": self.session.sign_in_needed.text()}
+                else:
+                    result = this.module.do_runtool(
+                        project_id=self.session.project_id,
+                        user_id=auth.current_user()["id"],
+                        toolkit_id=toolkit['id'],
+                        tool_name=tool_name,
+                        tool_params=tool_params,
+                        webhook_signature=None
+                    )
+                    login_tools = toolkit_tools
                 #
                 if "error" not in result:
                     response_content = json.dumps(result["result"])
@@ -563,6 +571,7 @@ class McpService:
         if is_error:
             err = result["error"]
             response_content = err if isinstance(err, str) else json.dumps(err)
+            response_content = self.__sign_in_text(login_tools, result, agent) or response_content
         #
         # Without isError the client cannot tell a failure from output (#6401).
         call_tool_result = _jrpc_server_response(request.id, types.CallToolResult(
@@ -572,6 +581,49 @@ class McpService:
         ))
         #
         self.session.dispatch_message(call_tool_result.model_dump_json())
+
+    def __toolkit_login_tools(self, toolkit_id: int):
+        user_id = auth.current_user()["id"]
+
+        def load() -> list:
+            from .predict_utils import get_toolkit_config  # pylint: disable=C0415
+            return [get_toolkit_config(self.session.project_id, user_id, toolkit_id)]
+        return load
+
+    def __version_login_tools(self, exposed):
+        user_id = auth.current_user()["id"]
+
+        def load() -> list:
+            from .schedule_prerun import version_tools  # pylint: disable=C0415
+            return version_tools(self.session.project_id, exposed.application_id, exposed.version_id, user_id)
+        return load
+
+    def __still_needs_sign_in(self, load_tools) -> bool:
+        """A call sent again after a sign-in prompt (#8007): give the user time to finish before the tool runs."""
+        if getattr(self.session, 'sign_in_wait', None) is None:
+            return False
+        from .mcp_sign_in import wait_for_sign_in  # pylint: disable=C0415
+        self.session.sign_in_needed = wait_for_sign_in(
+            self.session.project_id, auth.current_user()["id"], load_tools, self.session.sign_in_wait)
+        return self.session.sign_in_needed is not None
+
+    def __sign_in_text(self, load_tools, result: dict, agent: bool):
+        """The error of a run that failed for a missing or dead saved login (#8007), else None."""
+        if load_tools is None or result.get("code") or result.get("reason_code"):   # a governance refusal stays as is
+            return None
+        from .mcp_sign_in import find_sign_in_needed  # pylint: disable=C0415
+        needed = find_sign_in_needed(self.session.project_id, auth.current_user()["id"], load_tools,
+                                     fresh=bool(result.get("requires_authorization")), server_url=result.get("server_url"))
+        if needed is None:
+            return None
+        if not agent:   # an agent is never prompted for: sending its call again would repeat what it already did
+            self.session.sign_in_needed = needed
+            return needed.text()
+        if result.get("requires_authorization"):
+            return needed.text(agent=True)
+        # The run may have failed for another reason: its own error stays first (the last line of a traceback)
+        failure = str(result["error"]).strip().splitlines() or ["unknown error"]
+        return f"The agent run failed: {failure[-1]}\n\n{needed.text(agent=True)}"
 
     def __handle_list_tools_request(self, request: types.ListToolsRequest):
         log.info("Processing request: %s", request.model_dump())
@@ -868,6 +920,22 @@ class McpService:
         if scope_project_id is not None and self.session.entity_category in MCP_PROJECT_SCOPED_SUFFIXES:
             return {'project_id': scope_project_id}
         return {}
+
+
+def _paused_for_sign_in(result: dict) -> dict | None:
+    """An agent run waiting for an MCP sign-in as an error: nobody can answer that pause from an MCP client."""
+    waiting = [result.get("hitl_interrupt"), *(result.get("hitl_interrupts") or [])] if result.get("paused") else []
+    asked = next((item for item in waiting if isinstance(item, dict) and item.get("guardrail_type") == "mcp_auth"), None)
+    if asked is None:
+        return None
+    return {"error": asked.get("message") or "This agent needs a sign-in.", "requires_authorization": True,
+            "server_url": asked.get("server_url")}
+
+
+def server_identity(session: SseSession) -> tuple:
+    """(serverInfo, instructions) of the session's scope, the same in every protocol revision."""
+    result = _build_initialize_result("", session.resource_type, session.resource_id).result
+    return result["serverInfo"], result["instructions"]
 
 
 def _build_initialize_result(id: str, resource_type: str = None, resource_id: int = None) -> types.JSONRPCResponse:
