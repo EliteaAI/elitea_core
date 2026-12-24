@@ -51,7 +51,7 @@ def prerun(monkeypatch):
                                               'mcp_login_configuration'}),
             STATIC_LOGIN_RESOLVERS=frozenset({'sharepoint_configuration', 'dataverse_configuration',
                                               'mcp_login_configuration'}),
-            mcp_login_fits_tool=lambda tool, url: True),
+            mcp_login_fits_tool=lambda tool, url: True, saved_login_supported=lambda tool: True),
         f'{PACKAGE}.utils.credential_decision': types.SimpleNamespace(DELEGATED_AUTH_MODE='entra_delegated'),
         f'{PACKAGE}.models.enums.all': types.SimpleNamespace(NotificationEventTypes=types.SimpleNamespace(
             schedule_run_failed='schedule_run_failed', schedule_disabled='schedule_disabled')),

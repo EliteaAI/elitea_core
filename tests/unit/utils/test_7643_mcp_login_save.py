@@ -139,3 +139,11 @@ def test_7643_discovery_follows_resource_metadata_to_the_issuer(env, monkeypatch
     monkeypatch.setattr(env.mod, "_get_json", lambda url, timeout=10: docs.get(url))
 
     assert env.mod.discovered_token_endpoints(SERVER) == {"https://idp.example.com/tenant/token"}
+
+
+@pytest.mark.parametrize("in_catalogue, hint", [(False, "Browser only"), (True, "administrator")])
+def test_8086_a_missing_refresh_token_names_who_can_fix_it(env, monkeypatch, in_catalogue, hint):
+    monkeypatch.setattr(env.mod, "is_catalogue_url", lambda url: in_catalogue)
+
+    with pytest.raises(env.mod.SavedLoginRefused, match=hint):
+        env.mod.save_exchanged_login(3, env.credential, {"access_token": "at"}, env.request, "c", None, None)

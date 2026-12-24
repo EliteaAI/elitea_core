@@ -2546,6 +2546,7 @@ class RPC:
         if login_reference:
             data['mcp_tokens'] = mcp_tokens_with_saved_login(
                 data['url'], login_reference, data.get('mcp_tokens'), project_id, data.get('user_id'),
+                data.get('toolkit_type'),
             )
 
         # Prepare kwargs without stream_id and message_id since they're passed as args

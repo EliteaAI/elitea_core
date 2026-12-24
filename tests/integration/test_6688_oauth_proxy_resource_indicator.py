@@ -105,6 +105,7 @@ def proxy(monkeypatch):
     _module(monkeypatch, f'{PKG}.utils.mcp_config', is_mcp_exposure_enabled=lambda: True)
     _load(monkeypatch, f'{PKG}.utils.entra_host', PLUGIN_ROOT / 'utils' / 'entra_host.py')  # mcp_oauth imports it
     _load(monkeypatch, f'{PKG}.utils.toolkit_meta', PLUGIN_ROOT / 'utils' / 'toolkit_meta.py')
+    _load(monkeypatch, f'{PKG}.utils.stored_oauth_tokens', PLUGIN_ROOT / 'utils' / 'stored_oauth_tokens.py')
     oauth_utils = _load(monkeypatch, f'{PKG}.utils.mcp_oauth', PLUGIN_ROOT / 'utils' / 'mcp_oauth.py')
 
     posted = []
