@@ -139,6 +139,12 @@ def test_the_published_schema_is_what_a_client_can_send(published, name):
     assert len(tool['description']) > 20
 
 
+def test_running_an_agent_offers_no_callback(published):
+    tool = next(tool for tool in published if tool['value'] == 'post_elitea_core_predict')
+    assert set(tool['args_schema']['properties']) == {
+        'project_id', 'version_id', 'user_input', 'async_mode', 'return_chat_history'}
+
+
 def test_renaming_an_agent_offers_no_version_whose_defaults_would_blank_it(published):
     tool = next(tool for tool in published if tool['value'] == 'put_elitea_core_application')
     assert set(tool['args_schema']['properties']) == {'project_id', 'application_id', 'name', 'description'}

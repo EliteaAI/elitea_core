@@ -26,10 +26,11 @@ from pydantic.v1 import ValidationError as ValidationErrorV1  # pylint: disable=
 from pylon.core.tools import log  # pylint: disable=E0401,E0611
 from tools import api_tools, auth, config as c, register_openapi  # pylint: disable=E0401
 
-from ...models.pd.predict import ApplicationPredictRequest  # pylint: disable=E0402
+from ...models.pd.predict import ApplicationPredictMcpRequest, ApplicationPredictRequest  # pylint: disable=E0402
 from ...utils.constants import PROMPT_LIB_MODE  # pylint: disable=E0402
 from ...utils.predict_utils import PredictPayloadError
 from ...utils.exceptions import AdmissionDenied, PoolSaturationError, BudgetDoorClosedError, InputGuardrailBlockedError
+from ...utils.mcp_versioning import callback_refusal
 from ...utils.folder_access import require_folder_access, APPLICATION_ENTITY_TYPES
 
 
@@ -53,14 +54,15 @@ class PromptLibAPI(api_tools.APIModeHandler):  # pylint: disable=R0903
         → Waits and returns agent response. Final answer is in response.output_text (text only).
         Add 'return_chat_history': true to also receive response.chat_history (omitted by default, larger payload).
         
-        Pipeline with interrupts (async):
-        Body: { 'user_input': 'Process ticket JIRA-123', 'callback_url': 'https://my-service.com/hook', 'callback_headers': { 'Authorization': 'Bearer token' } }
-        → Returns { 'task_id': 'abc-123' } immediately.
+        In the background (async):
+        Body: { 'user_input': 'Process ticket JIRA-123', 'async_mode': true }
+        → Returns { 'task_id': '...', 'run_id': '...' } immediately, without the answer.
         
         Error in HTTP 200: response.error != null → treat as logical failure.
         HTTP 503: { 'retry_after': 5 } → wait 5 seconds then retry.""",
         tags=["elitea_core/applications"],
         request_body=ApplicationPredictRequest,
+        mcp_request_body=ApplicationPredictMcpRequest,
         available_to_users=True,
     )
     @auth.decorators.check_api({
@@ -80,6 +82,9 @@ class PromptLibAPI(api_tools.APIModeHandler):  # pylint: disable=R0903
         #
         callback_url = payload.callback_url
         callback_headers = payload.callback_headers
+        refused = callback_refusal(request.environ, callback_url)
+        if refused:
+            return refused
         async_mode = payload.async_mode or False
         #
         is_async = callback_url is not None or async_mode or \
