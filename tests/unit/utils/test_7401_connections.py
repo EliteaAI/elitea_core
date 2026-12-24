@@ -550,3 +550,32 @@ def test_7643_an_edited_token_endpoint_is_never_refreshed(env):
     [row] = env.check()["rows"]
 
     assert env.refreshes == [] and row["login"] == "transient"
+
+
+# --- #8007: which credential of a failed MCP call needs a sign-in ------------------------------------------------------
+
+def test_8007_only_toolkits_with_a_missing_or_dead_login_are_named(env):
+    env.save_login("uuid-d")
+    tools = [dataverse(), {"type": "github", "name": "GH", "settings": {}}, outlook()]
+
+    rows = list(env.prerun.rows_with_lost_login(34, OWNER, tools))
+
+    assert [(row["toolkit"], row["login"], row["credential_uuid"]) for row in rows] == [("Mail", "gone", "uuid-o")]
+
+
+def test_8007_the_check_stops_at_the_first_one_and_a_transient_error_names_nobody(env):
+    env.save_login("uuid-o")
+    env.refresh_error = Refused("invalid_grant")
+    assert next(env.prerun.rows_with_lost_login(34, OWNER, [outlook(), dataverse()]))["login"] == "expired"
+    assert env.refreshes == ["rt-uuid-o"]
+
+    env.refresh_error = Refused("server_error")
+    assert list(env.prerun.rows_with_lost_login(34, OWNER, [outlook()])) == []
+
+
+def test_8007_the_tools_of_a_version_include_its_sub_agents(env):
+    env.expanded = {"tools": [outlook()]}
+    env.subagents = {"9:1": {"version_details": {"tools": [dataverse()]}}}
+    assert [tool["name"] for tool in env.prerun.version_tools(34, 5, 7, OWNER)] == ["Mail", "CRM"]
+    env.expanded = {"error": "no credential"}
+    assert env.prerun.version_tools(34, 5, 7, OWNER) == []
