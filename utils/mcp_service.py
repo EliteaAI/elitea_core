@@ -158,10 +158,10 @@ class McpApiToolExecutor:
                 body_params = McpApiToolExecutor._decode_json_strings(body_params, api_tool.get("args_schema"))
             url_path = McpApiToolExecutor._build_url_path(path, path_params)
             if _run_token_claims() is not None:
-                from .internal_obo import material_of_call, operation_of  # pylint: disable=C0415
+                from .internal_obo import material_of_call, operation_of, platform_arguments  # pylint: disable=C0415
                 refused = _refused_by_run_token(   # classified by the tool's own path template, not the call's values
                     operation_of(method, path), f"{method} {url_path}", api_tool.get("label", ""),
-                    {**query_params, **body_params},
+                    platform_arguments(method, path, {**query_params, **body_params}),
                     material=lambda: material_of_call(method, path, path_params, body_params,
                                                       _run_token_claims().get("uid")))
                 if refused:

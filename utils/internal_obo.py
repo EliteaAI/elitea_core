@@ -1158,6 +1158,19 @@ def projects_named_in(values) -> list:
     return found
 
 
+# Body fields that hold the arguments of an external system: a ``project_id`` in them is not an Elitea project (the one
+# of a TestRail index configuration is TestRail's). Such a route may act only on the project in its URL.
+EXTERNAL_ARGUMENT_FIELDS = {
+    ("PUT", "elitea_core/index_config/{mode}/{project_id}/{toolkit_id}/{index_name}"): ("configuration",),
+}
+
+
+def platform_arguments(method, path, arguments) -> dict:
+    """The arguments ``check_targets`` reads: without the fields that belong to an external system."""
+    external = EXTERNAL_ARGUMENT_FIELDS.get((str(method or "").upper(), endpoint_key(path)), ())
+    return {name: value for name, value in arguments.items() if name not in external}
+
+
 def check_targets(values, target, tool_name) -> None:
     """Refuse (``INTERNAL_TARGET_DENIED``) a call under a run token whose arguments name a project outside the
     token's ``tgt`` (e.g. a participant's ``entity_meta.project_id``); recorded. No run token: nothing is read."""
