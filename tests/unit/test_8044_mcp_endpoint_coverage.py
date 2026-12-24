@@ -17,7 +17,7 @@ EXPOSED = {
     'agents_with_skill': ['get'], 
     'application': ['put', 'delete'], 'version_tags': ['patch'], 'skill_version_tags': ['patch'], 'default_version': ['patch'], 'tool': ['delete'],
     'messages': ['get'], 'message': ['get', 'patch', 'delete'], 'conversation': ['delete'],
-    'regenerate': ['post'], 'pipeline_run': ['post'], 'predict': ['post'], 'task': ['delete'],
+    'regenerate': ['post'], 'pipeline_run': ['post'], 'predict': ['post'], 'task': ['get', 'delete'],
     'run_history_facets': ['get'],
 }
 KEPT_OFF = {'publish': ['post'], 'unpublish': ['post'], 'publish_validate': ['post'],   # tenant-wide catalog

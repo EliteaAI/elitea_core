@@ -60,6 +60,10 @@ _PARALLEL_TERMINAL_ERROR_KEYS = (
 )
 
 
+#: The part of a paused child's result that says what it waits for
+_PAUSE_KEYS = ('paused', 'pause_type', 'hitl_interrupt', 'hitl_interrupts', 'error')
+
+
 def _inheriting_grant():
     # Never a reason to fail a child: without the grant module the child keeps the 401 as before
     try:
@@ -183,6 +187,11 @@ def _k_reconcile_task(parent_thread_id, epoch):
 def _k_parked_task(task_id):
     """Parked task -> its epoch, so a status poll can follow a park without decoding the result (#7960)."""
     return f"parallel_parked_task:{task_id}"
+
+
+def _k_paused_task(task_id):
+    """What a paused child waits for. Keyed by task: a resumed child gets a new task id, so nothing has to clear it."""
+    return f"parallel_paused_task:{task_id}"
 
 
 def _decode(value):
@@ -551,7 +560,7 @@ class Method:  # pylint: disable=E1101,R0903,W0201
             log.exception("[PARALLEL] could not track the reconcile run's context (task=%s)", task_id)
 
     @web.method()
-    def parallel_dispatch_on_child_terminal(self, child_meta, child_result):
+    def parallel_dispatch_on_child_terminal(self, child_meta, child_result, child_task_id=None):
         """Run the cheap reconcile gate when a parked-child task stops.
 
         A child that PAUSED for HITL also fires `stopped` but carries
@@ -579,6 +588,7 @@ class Method:  # pylint: disable=E1101,R0903,W0201
             or child_result.get('paused')
         ):
             log.info("[PARALLEL] child %s paused for HITL; gate not advanced", child_thread_id)
+            self._parallel_record_pause(child_task_id, child_result)
             return
 
         terminal_error = None
@@ -861,6 +871,39 @@ class Method:  # pylint: disable=E1101,R0903,W0201
         except Exception:  # pylint: disable=W0703
             log.exception("[PARALLEL] parked task pointer read failed (task=%s)", task_id)
             return None
+
+    @web.method()
+    def _parallel_record_pause(self, child_task_id, child_result):
+        """Keep a paused child's request, so a status poll needs neither its task record nor its full result."""
+        if not child_task_id:
+            return
+        try:
+            self.get_redis_client().set(  # pylint: disable=E1101
+                _k_paused_task(child_task_id),
+                json.dumps({key: child_result[key] for key in _PAUSE_KEYS if key in child_result}, default=str),
+                ex=_RECONCILE_PAYLOAD_TTL,
+            )
+        except Exception:  # pylint: disable=W0703
+            log.exception("[PARALLEL] pause record failed (task=%s)", child_task_id)
+
+    @web.method()
+    def parallel_dispatch_pause(self, parked_task_id):
+        """What a parked run waits for: one child's request once every open child is paused, else None."""
+        park = self.parallel_dispatch_parked_epoch(parked_task_id)
+        if not park:
+            return None
+        thread_id, epoch = park['thread_id'], park['dispatch_epoch']
+        children = self.parallel_dispatch_epoch_children(thread_id, epoch)
+        if not children:
+            return None
+        try:
+            open_count, *pauses = self.get_redis_client().mget(  # pylint: disable=E1101
+                _k_remaining(thread_id, epoch), *map(_k_paused_task, children.values()))
+            paused = [json.loads(raw) for raw in pauses if raw is not None]
+        except Exception:  # pylint: disable=W0703
+            log.exception("[PARALLEL] pause read failed (task=%s)", parked_task_id)
+            return None
+        return paused[0] if paused and len(paused) == int(open_count or 0) else None
 
     @web.method()
     def parallel_dispatch_epoch_children(self, parent_thread_id, epoch):

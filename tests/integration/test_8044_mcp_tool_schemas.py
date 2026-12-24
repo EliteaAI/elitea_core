@@ -98,6 +98,7 @@ ADDED = {
     'get_elitea_core_run_history_facets': {'project_id', 'participant_id'},
     'get_elitea_core_skill_categories': {'project_id'},
     'get_elitea_core_skill_file': {'project_id', 'skill_id', 'version_id', 'path'},
+    'get_elitea_core_task': {'project_id', 'message_group_uuid'},
     'get_elitea_core_versions': {'project_id', 'application_id'},
     'patch_elitea_core_default_version': {'project_id', 'application_id', 'version_id'},
     'patch_elitea_core_message': {'project_id', 'message_group_uid'},
