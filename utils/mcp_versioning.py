@@ -36,6 +36,18 @@ def sanitize_mcp_settings_update(payload: dict, current_instructions: str | None
     return sanitized
 
 
+def merge_mcp_meta(payload: dict, settings: dict, stored_meta: dict | None) -> dict:
+    """Put the settings a model sent into ``meta`` and keep every stored key it did not name.
+
+    ``meta`` of a general save replaces the stored one. That suits the form, which sends all of it; a model sends only
+    what it wants to change, and would erase the notes, the icon and the other settings.
+    """
+    merged = {key: value for key, value in payload.items() if key not in settings}
+    changes = {**(payload.get('meta') or {}), **{key: value for key, value in settings.items() if value is not None}}
+    merged.pop('meta', None)
+    return {**merged, 'meta': {**(stored_meta or {}), **changes}} if changes else merged
+
+
 def apply_instructions_patch(
     current: str | None,
     *,

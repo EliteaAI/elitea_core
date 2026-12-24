@@ -514,7 +514,22 @@ class ApplicationVersionUpdateModel(ApplicationVersionBaseModel):
         return self
 
 
-class ApplicationVersionMcpUpdateModel(BaseModel):
+class ApplicationVersionMcpSettings(BaseModel):
+    """Settings stored in ``meta`` that a model may change one at a time."""
+
+    # langgraph refuses a limit of 0; 999 is the maximum of the agent form
+    step_limit: Optional[int] = Field(
+        default=None, ge=1, le=999, description="Maximum number of steps of one run. 25 when never set.")
+    internal_tools: Optional[List[str]] = Field(
+        default=None,
+        description="Built-in tools that are switched on. Replaces the list, so send every one to keep. Names: "
+                    "attachments, image_generation, data_analysis, elitea_builder, ask_user, planner, pyodide, swarm, "
+                    "lazy_tools_mode, web_search, code_mode.")
+    ignore_project_context: Optional[bool] = Field(
+        default=None, description="True to run without the project context")
+
+
+class ApplicationVersionMcpUpdateModel(ApplicationVersionMcpSettings):
     """Default-neutral fields a model may change without reading the system prompt.
 
     Keep this separate from ApplicationVersionUpdateModel: its inherited defaults and
@@ -531,7 +546,7 @@ class ApplicationVersionMcpUpdateModel(BaseModel):
     agent_type: Optional[AgentTypes] = None
     welcome_message: Optional[str] = None
     pipeline_settings: Optional[dict] = None
-    meta: Optional[dict] = None
+    meta: Optional[dict] = Field(default=None, description="Other metadata. Merged into the stored one, key by key.")
     notes: Optional[str] = Field(default=None, max_length=1000)
 
     @field_validator('conversation_starters', mode='before')

@@ -139,6 +139,13 @@ def test_the_published_schema_is_what_a_client_can_send(published, name):
     assert len(tool['description']) > 20
 
 
+def test_the_settings_kept_in_meta_are_offered_by_name(published):
+    properties = next(tool for tool in published if tool['value'] == 'put_elitea_core_version')['args_schema']['properties']
+    assert {'step_limit', 'internal_tools', 'ignore_project_context', 'meta'} <= set(properties)
+    limit = json.dumps(properties['step_limit'])
+    assert '"minimum": 1' in limit and '"maximum": 999' in limit
+
+
 def test_renaming_an_agent_offers_no_version_whose_defaults_would_blank_it(published):
     tool = next(tool for tool in published if tool['value'] == 'put_elitea_core_application')
     assert set(tool['args_schema']['properties']) == {'project_id', 'application_id', 'name', 'description'}
