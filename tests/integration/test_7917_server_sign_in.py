@@ -55,7 +55,8 @@ def sign_in(proxy, monkeypatch):
     state = types.SimpleNamespace(rpc=None, gets=[], resources=[])
     sys.modules['pylon.core.tools'].log = types.SimpleNamespace(debug=print, error=print, warning=print, info=print)
     _module(monkeypatch, f'{PKG}.utils.stored_oauth_tokens', CACHE_PREFIX='oauth:stored:at:',
-            canonical_resource=lambda u: u)
+            canonical_resource=lambda u: u, catalogue_oauth_client=lambda url: None,
+            is_catalogue_url=lambda url: False)
     saved_mod = _load(monkeypatch, f'{PKG}.utils.mcp_saved_login', PLUGIN_ROOT / 'utils' / 'mcp_saved_login.py')
     forgotten = []
     monkeypatch.setattr(saved_mod, 'forget_cached_tokens', forgotten.append)

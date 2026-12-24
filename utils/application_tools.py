@@ -26,7 +26,7 @@ from ..models.enums.all import ToolEntityTypes, AgentTypes
 from ..models.enums.all import InitiatorType
 from ..models.enums.all import IndexDataStatus
 from ..utils.exceptions import PoolSaturationError
-from ..utils.toolkit_meta import with_login_oauth_client
+from ..utils.toolkit_meta import MCP_LOGIN_KEY, with_login_oauth_client
 from ..utils.utils import parse_ids_filter
 
 RPC_CALL_TIMEOUT = 3
@@ -345,7 +345,23 @@ def expand_toolkit_settings(type_: str, settings: dict, project_id: int, user_id
 
     if errors:
         raise ConfigurationExpandError(errors)
-    return with_login_oauth_client(settings)
+    settings = with_login_oauth_client(settings)
+    return _with_catalogue_client(settings) if type_ == 'mcp' else settings
+
+
+def _with_catalogue_client(settings: dict) -> dict:
+    """A login on a pre-configured server signs in with the admin's client; its secret shows only as set."""
+    login = settings.get(MCP_LOGIN_KEY)
+    if not isinstance(login, dict) or settings.get('client_id') or login.get('client_id'):
+        return settings
+    from .stored_oauth_tokens import catalogue_oauth_client  # pylint: disable=C0415
+    client = catalogue_oauth_client(login.get('url'))
+    if not client:
+        return settings
+    scopes = client['scopes'] or []
+    return {**settings, 'client_id': client['client_id'],
+            **({'client_secret': '****'} if client['client_secret'] else {}),
+            'scopes': settings.get('scopes') or (scopes.split() if isinstance(scopes, str) else scopes)}
 
 
 def wrap_provider_hub_secret_fields(type_: str, settings: dict, project_id: int) -> None:

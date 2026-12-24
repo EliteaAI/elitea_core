@@ -99,13 +99,15 @@ def test_browser_token_goes_first_and_the_saved_login_rides_along_as_fallback(sv
                                                 "fallback_access_token": "at-1"}
 
 
-def test_prebuilt_browser_token_under_toolkit_type_gets_the_fallback(svc):
+def test_prebuilt_browser_token_under_toolkit_type_gets_the_fallback(svc, monkeypatch):
+    monkeypatch.setattr(svc, "_catalogue_servers", lambda: {"github": {"url": SERVER}})
     tool = mcp_tool(tool_type="mcp_github")
     payload = {"tools": [tool], "mcp_tokens": {"mcp_github": "legacy-browser"}}
 
     assert svc.inject_stored_oauth_tokens(payload, FakeRedis(), Refresh(), Load(stored(tool))) == 0
 
-    assert payload["mcp_tokens"]["mcp_github"] == {"access_token": "legacy-browser", "fallback_access_token": "at-1"}
+    assert payload["mcp_tokens"]["mcp_github"] == {"access_token": "legacy-browser", "fallback_access_token": "at-1",
+                                                   "fallback_server_url": CANONICAL}
     assert CANONICAL not in payload["mcp_tokens"]
 
 

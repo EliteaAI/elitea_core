@@ -27,7 +27,8 @@ from .credential_slots import STORED_LOGIN_USER_MARK
 from .stored_login_grant import GRANTABLE_MARK
 from .governance import is_governed
 from .stored_oauth_tokens import (
-    MCP_LOGIN_KEY, collect_payload_tools, inject_stored_oauth_tokens, make_rotation_saver, strip_mcp_login_secrets,
+    MCP_LOGIN_KEY, canonical_resource, collect_payload_tools, inject_stored_oauth_tokens, make_rotation_saver,
+    saved_login_supported, strip_mcp_login_secrets,
 )
 from .subagent_prefetch import attach_subagent_prefetch, expand_version_for_runtime
 from ..models.elitea_tools import EliteATool
@@ -365,15 +366,21 @@ def inject_toolkit_run_logins(data: dict, project_id: int, user_id: int) -> None
 
 
 def mcp_tokens_with_saved_login(url: str, login_reference: dict, mcp_tokens: Optional[dict], project_id: int,
-                                user_id: int) -> dict:
+                                user_id: int, toolkit_type: Optional[str] = None) -> dict:
     """Browser tokens plus the saved login's token for this server; without a usable login, the browser tokens alone."""
+    if toolkit_type and not saved_login_supported({'type': toolkit_type}):
+        return mcp_tokens or {}
     try:
         settings = expand_toolkit_settings(
             'mcp', {'url': url, MCP_LOGIN_KEY: login_reference}, project_id=project_id, user_id=user_id)
     except Exception as e:  # pylint: disable=W0703
         log.warning("Saved MCP login not used to load tools: %s", type(e).__name__)
         return mcp_tokens or {}
-    payload = {'tools': [{'type': 'mcp', 'settings': settings}], 'mcp_tokens': dict(mcp_tokens or {})}
+    tokens = dict(mcp_tokens or {})
+    if toolkit_type and tokens.get(toolkit_type):
+        # The browser keeps a pre-configured server's token by type; by URL it gets the saved login as its fallback
+        tokens[canonical_resource(url)] = tokens.pop(toolkit_type)
+    payload = {'tools': [{'type': 'mcp', 'settings': settings}], 'mcp_tokens': tokens}
     inject_stored_logins(payload, project_id, user_id, defer=False)
     return payload['mcp_tokens']
 

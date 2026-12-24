@@ -64,7 +64,7 @@ class TestDispatch:
     def test_the_worker_gets_the_token_and_not_the_reference(self):
         resolver, sent = self.dispatch(mcp_login_configuration=REFERENCE)
 
-        resolver.assert_called_once_with(URL, REFERENCE, None, 2, 3)
+        resolver.assert_called_once_with(URL, REFERENCE, None, 2, 3, None)
         assert sent['mcp_tokens'] == {URL: {'access_token': 'saved'}}
         assert 'mcp_login_configuration' not in sent
 

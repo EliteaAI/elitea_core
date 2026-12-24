@@ -71,7 +71,7 @@ def env(isolated_sys_modules):
         check_permissions=lambda _permissions: ({}, env.status)))
     _module(f'{PKG}.utils.project_settings_access', is_own_personal_project=lambda *_: env.personal)
     _module(f'{PKG}.utils.web_search', shared_toolkit_error=lambda *a, **k: env.shared_error)
-    _load('stored_oauth_tokens')
+    env.tokens = _load('stored_oauth_tokens')
     _load('mcp_tool_list')
     env.module = _load('mcp_tool_list_store')
     return env
@@ -122,3 +122,16 @@ def test_a_storage_failure_is_reported_as_not_stored(env):
     env.commit = mock.Mock(side_effect=RuntimeError('database'))
 
     assert env.store() is False
+
+
+@pytest.mark.parametrize('type_, server_url, stored', [
+    ('mcp_Epam LevelUP', URL, True),
+    ('mcp_Epam LevelUP', 'https://moved.example.test/mcp', False),
+    ('mcp_other', URL, False),
+], ids=['same server', 'URL changed in the admin config', 'another type'])
+def test_a_preconfigured_toolkit_is_matched_by_the_url_of_the_admin_config(env, monkeypatch, type_, server_url, stored):
+    monkeypatch.setattr(env.tokens, '_catalogue_servers', lambda: {'epam_levelup': {'url': server_url}})
+    env.row.type = type_
+    del env.row.settings['url']
+
+    assert env.store(toolkit_type='mcp_Epam LevelUP') is stored
