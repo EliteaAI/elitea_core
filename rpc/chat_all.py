@@ -3456,6 +3456,7 @@ class RPC:
             project_id: int,
             message_group_uuid: str,
             user_id: int,
+            only_unfinished: bool = False,
     ) -> dict:
         """
         Stop a running chat task for a message group.
@@ -3476,6 +3477,7 @@ class RPC:
             project_id: The project ID where the conversation exists
             message_group_uuid: The UUID of the message group to stop
             user_id: The user ID requesting the stop (for ownership verification)
+            only_unfinished: Refuse a run that has already ended instead of changing its saved answer
 
         Returns:
             dict with 'success' or 'error' key
@@ -3501,6 +3503,13 @@ class RPC:
             task_id = msg_group.task_id
             if not task_id:
                 return {"error": "No active task for this message", "code": "NO_TASK"}
+            # The row keeps its task id after the run. A run paused for a person has ended its task but can be stopped.
+            if only_unfinished and not (
+                msg_group.is_streaming
+                or pending_interrupts(msg_group.meta)
+                or pending_authorization_requests(msg_group.meta)
+            ):
+                return {"error": "The run has already ended", "code": "NO_TASK"}
             schedule_run_id = (msg_group.conversation.meta or {}).get('schedule_run_id')
             stopped_conversation_id = msg_group.conversation.id
             stopped_author_id = msg_group.conversation.author_id

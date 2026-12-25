@@ -1,6 +1,7 @@
 """Launch-once regression tests for durable parallel dispatch."""
 
 import importlib.util
+import json
 import pathlib
 
 
@@ -113,3 +114,22 @@ def test_same_child_interrupt_set_can_only_be_claimed_once():
     assert harness.parallel_dispatch_claim_child_resume(
         'child-1', ['interrupt-1', 'interrupt-2'],
     ) is False
+
+
+def test_the_parked_pointer_names_the_owner_and_holds_no_credentials():
+    """#8048: a parked run is read and stopped by its owner after arbiter dropped the parked task."""
+    harness, stored = _Harness(), {}
+    claim = harness.redis.set
+
+    def keep(key, value, *, nx=False, ex=None):
+        stored[key] = value
+        return claim(key, value, nx=True, ex=ex)
+    harness.redis.set = keep
+    meta = {'project_id': 2, 'chat_project_id': 3, 'message_id': 'row', 'user_context': {'user_id': 7, 'token': 'zz-hidden'}}
+    harness.parallel_dispatch_launch_children('parent-task', meta, {
+        'thread_id': 'T', 'dispatch_epoch': 'e1',
+        'parallel_dispatch': [{'tool_call_id': 'b', 'child_thread_id': 'T:B', 'child_payload': {}, 'name': 'B'}]})
+
+    assert json.loads(stored[_MODULE._k_parked_task('parent-task')]) == {
+        'thread_id': 'T', 'dispatch_epoch': 'e1', 'project_id': 2, 'chat_project_id': 3, 'message_id': 'row',
+        'user_context': {'user_id': 7}}
