@@ -12,7 +12,7 @@ API = pathlib.Path(__file__).resolve().parents[2] / 'api' / 'v2'
 
 EXPOSED = {
     'skill': ['post', 'delete'], 'skill_default_version': ['patch'], 'skill_file': ['get', 'patch'],
-    'skill_import': ['post'], 'mcp_exposed_versions': ['get'],
+    'skill_import': ['post'], 'mcp_exposed_versions': ['get'], 'index_meta': ['get'], 'index_config': ['put'],
     'skill_categories': ['get'], 'versions': ['get'], 'version': ['delete'], 'attach_public_skill': ['post'],
     'agents_with_skill': ['get'], 
     'application': ['put', 'delete'], 'version_tags': ['patch'], 'skill_version_tags': ['patch'], 'default_version': ['patch'], 'tool': ['delete'],
@@ -23,7 +23,6 @@ EXPOSED = {
 KEPT_OFF = {'publish': ['post'], 'unpublish': ['post'], 'publish_validate': ['post'],   # tenant-wide catalog
             'publish_skill': ['post'], 'unpublish_skill': ['post'], 'publish_skill_validate': ['post'],
             'credential_form': ['post'],   # carries secret values
-            'index_config': ['put'],   # replaces the whole configuration, which no MCP tool can read first
             'mcp_sync_tools': ['post']}   # SSRF: the server would open a connection to a URL the model chose
 
 

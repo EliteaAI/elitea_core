@@ -82,6 +82,10 @@ def application_tools():
     exceptions.PoolSaturationError = type("PoolSaturationError", (Exception,), {})
     sys.modules["plugins.elitea_core.utils.exceptions"] = exceptions
 
+    toolkit_meta = types.ModuleType("plugins.elitea_core.utils.toolkit_meta")
+    toolkit_meta.with_login_oauth_client = lambda *a, **k: None
+    sys.modules["plugins.elitea_core.utils.toolkit_meta"] = toolkit_meta
+
     utils_utils = types.ModuleType("plugins.elitea_core.utils.utils")
     utils_utils.parse_ids_filter = lambda *a, **k: None
     sys.modules["plugins.elitea_core.utils.utils"] = utils_utils
@@ -191,6 +195,30 @@ class TestSaveTouchesOnlyTheConfiguration:
         )
 
         assert meta.cmetadata["index_configuration"]["index_name"] == "docs"
+
+    def test_a_save_built_on_an_older_read_is_refused(self, application_tools, monkeypatch):
+        meta, session = _arrange(application_tools, monkeypatch, _stored())
+        read = application_tools.index_configuration_sha256(meta.cmetadata["index_configuration"])
+        meta.cmetadata["index_configuration"] = {"index_name": "docs", "chunk_size": 2000}
+
+        with pytest.raises(application_tools.IndexConfigurationChangedError):
+            application_tools.save_toolkit_index_configuration(
+                "postgresql://", "42", "docs", {"chunk_size": 500}, TIMEOUT, expected_sha256=read)
+
+        assert meta.cmetadata["index_configuration"]["chunk_size"] == 2000
+        assert not session.committed
+
+    @pytest.mark.parametrize("stored", [{"chunk_size": 1000, "index_name": "docs"},
+                                        '{"index_name": "docs", "chunk_size": 1000}'])
+    def test_a_save_built_on_the_current_read_is_stored(self, application_tools, monkeypatch, stored):
+        meta, session = _arrange(application_tools, monkeypatch, _stored(index_configuration=stored))
+        read = application_tools.index_configuration_sha256({"index_name": "docs", "chunk_size": 1000})
+
+        application_tools.save_toolkit_index_configuration(
+            "postgresql://", "42", "docs", {"chunk_size": 500}, TIMEOUT, expected_sha256=read)
+
+        assert meta.cmetadata["index_configuration"]["chunk_size"] == 500
+        assert session.committed
 
     def test_a_missing_index_returns_none_and_does_not_commit(self, application_tools, monkeypatch):
         _, session = _arrange(application_tools, monkeypatch, None)
