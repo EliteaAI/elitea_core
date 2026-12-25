@@ -30,6 +30,7 @@ ENVELOPED_TASKS = frozenset({
     "indexer_configuration_check_connection",
     "indexer_test_mcp_connection",
     "indexer_mcp_sync_tools",
+    "indexer_mcp_load_toolkit_tools",
     "indexer_governed_check_connection",   # the governed_ops pool: probes of a saved credential (#6946)
 })
 

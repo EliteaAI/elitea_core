@@ -606,6 +606,7 @@ EXPOSED_WRITES = [
     ("PATCH", "elitea_core/version_tags/{mode}/{project_id}/{application_id}/{version_id}", "build"),
     ("PATCH", "elitea_core/skill_version_tags/{mode}/{project_id}/{skill_id}/{version_id}", "build"),
     ("PATCH", "elitea_core/message/{mode}/{project_id}/{message_group_uid}", "build"),
+    ("POST", "elitea_core/toolkit_load_tools/{mode}/{project_id}/{toolkit_id}", "build"),
     ("POST", "elitea_core/predict/{mode}/{project_id}/{version_id}", "run"),
     ("POST", "elitea_core/pipeline_run/{mode}/{project_id}", "run"),
     ("POST", "elitea_core/regenerate/{mode}/{project_id}/{message_group_uuid}", "run"),
