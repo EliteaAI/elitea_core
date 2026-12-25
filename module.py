@@ -1235,6 +1235,7 @@ class Module(module.ModuleModel):
                     from .utils.stored_login_refresh import issue_dispatch_grant  # pylint: disable=C0415
                     issue_dispatch_grant(self, kwargs)   # #7916: after admission, before the worker sees it
                 task_id = _original_start_task(*args, **kwargs)
+                getattr(self, 'log_run_started', lambda *_args: None)(args, kwargs, task_id)
                 if context_ref:
                     track_context(self, task_id, admission.project_id, context_ref, deadline=deadline)
                 return task_id
