@@ -83,8 +83,8 @@ for path in sorted((ROOT / 'api' / 'v2').glob('*.py')):
 print(json.dumps(registry.get_mcp_api_tools(['elitea_core']), default=str))
 '''
 
-# words of the descriptions that look like a tool name and are fields
-FIELDS = {'run_id', 'run_locked', 'run_settings'}
+# words of the descriptions that look like a tool name and are fields or a service prompt
+FIELDS = {'run_id', 'run_locked', 'run_settings', 'edit_skill_draft'}
 
 # tool: the arguments a model must send
 ADDED = {
@@ -163,9 +163,9 @@ def test_a_background_run_names_the_tools_that_read_and_stop_it(published, name)
 
 
 def test_a_description_names_only_tools_that_exist(published):
-    registry = json.loads((PLUGIN_ROOT / 'tests' / 'fixtures' / 'mcp_registry_writes_20261026.json').read_text())
-    tools = {tool['value'] for tool in published} | {name for names in registry['tools_per_tag'].values() for name in names}
-    verbs = 'get|list|create|update|delete|add|send|execute|configure|run|post|put|patch|predict'
+    tools = {tool['value'] for tool in published}
+    verbs = ('get|list|create|update|delete|add|send|execute|configure|run|post|put|patch|predict|fetch|find|search|read|'
+             'write|remove|set|edit|rename|attach|detach|link|start|stop|cancel|save|load|import|export|upload|download')
     unknown = {(tool['value'], word) for tool in published
                for word in re.findall(rf'\b(?:{verbs})_[a-z_-]+[a-z]', json.dumps([tool['description'], tool['args_schema']]))
                if word not in tools and word not in tool['args_schema']['properties'] and word not in FIELDS}

@@ -285,7 +285,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
 
         DO NOT USE when:
         - Attaching or detaching a skill to an agent → use the skill relation tool
-        - Creating a new version → use post_elitea_core_skill
+        - Creating a new version of this skill → use post_elitea_core_skill (post_elitea_core_skills creates a new skill)
 
         REQUIRED path params: project_id, skill_id.
 
