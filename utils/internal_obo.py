@@ -185,6 +185,7 @@ ENDPOINT_OPERATIONS = {
     ("PUT", "elitea_core/skill_file/{mode}/{project_id}/{skill_id}/{version_id}/{path}"): "build",
     ("POST", "elitea_core/attach_public_skill/{mode}/{project_id}"): "build",
     ("POST", "elitea_core/skill_import/{mode}/{project_id}"): "build",
+    ("PUT", "elitea_core/index_config/{mode}/{project_id}/{toolkit_id}/{index_name}"): "build",
     ("PATCH", "elitea_core/default_version/{mode}/{project_id}/{application_id}"): "build",
     ("PATCH", "elitea_core/version_tags/{mode}/{project_id}/{application_id}/{version_id}"): "build",
     ("PATCH", "elitea_core/skill_version_tags/{mode}/{project_id}/{skill_id}/{version_id}"): "build",
@@ -1155,6 +1156,19 @@ def projects_named_in(values) -> list:
 
     walk(values, 0)
     return found
+
+
+# Body fields that hold the arguments of an external system: a ``project_id`` in them is not an Elitea project (the one
+# of a TestRail index configuration is TestRail's). Such a route may act only on the project in its URL.
+EXTERNAL_ARGUMENT_FIELDS = {
+    ("PUT", "elitea_core/index_config/{mode}/{project_id}/{toolkit_id}/{index_name}"): ("configuration",),
+}
+
+
+def platform_arguments(method, path, arguments) -> dict:
+    """The arguments ``check_targets`` reads: without the fields that belong to an external system."""
+    external = EXTERNAL_ARGUMENT_FIELDS.get((str(method or "").upper(), endpoint_key(path)), ())
+    return {name: value for name, value in arguments.items() if name not in external}
 
 
 def check_targets(values, target, tool_name) -> None:

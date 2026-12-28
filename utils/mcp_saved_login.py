@@ -7,11 +7,14 @@ from urllib.parse import urlparse
 
 from pylon.core.tools import log
 
-from .stored_oauth_tokens import CACHE_PREFIX, canonical_resource
+from .stored_oauth_tokens import CACHE_PREFIX, canonical_resource, catalogue_client, is_catalogue_url
 
 MCP_LOGIN_TYPE = "mcp_login"
 NO_REFRESH_TOKEN_TEXT = ("This MCP server does not support saved logins (no refresh token). "
                          "Choose \"Browser only\" for this toolkit; it then works in chats only.")
+
+NO_REFRESH_CATALOGUE_TEXT = ("This MCP server does not support saved logins (no refresh token). "
+                             "Ask your administrator to set refresh_supported: false for it.")
 
 
 class SavedLoginRefused(Exception):
@@ -107,12 +110,16 @@ def check_login_target(server_url: str, token_endpoint: Optional[str], resource:
 def login_client_secret(login: dict, client_id: Optional[str], token_endpoint: Optional[str],
                         resource: Optional[str]) -> Optional[str]:
     """The stored secret of an expanded login's own client, only for the authorization server of its MCP server."""
-    if not client_id or login.get("used_dcr") or client_id != login.get("client_id"):
+    admin_client = None if login.get("client_id") else catalogue_client(login.get("url"))
+    if not client_id or login.get("used_dcr") or client_id != (admin_client or login).get("client_id"):
         return None
-    found = _rpc().configurations_get_by_uuid_in_project(
-        project_id=login["configuration_project_id"], configuration_uuid=login["configuration_uuid"],
-        expected_type=MCP_LOGIN_TYPE)
-    client_secret = ((found or {}).get("data") or {}).get("client_secret")
+    if admin_client:
+        client_secret = admin_client["client_secret"]
+    else:
+        found = _rpc().configurations_get_by_uuid_in_project(
+            project_id=login["configuration_project_id"], configuration_uuid=login["configuration_uuid"],
+            expected_type=MCP_LOGIN_TYPE)
+        client_secret = ((found or {}).get("data") or {}).get("client_secret")
     if not client_secret:
         return None
     try:
@@ -144,7 +151,9 @@ def save_exchanged_login(project_id: int, credential: dict, token_data: dict, re
     """Persist the exchanged login; returns only the account (no token of any kind)."""
     refresh = token_data.get("refresh_token")
     if not refresh:
-        raise SavedLoginRefused("no_refresh_token", NO_REFRESH_TOKEN_TEXT, 422)
+        text = NO_REFRESH_CATALOGUE_TEXT if is_catalogue_url((credential.get("data") or {}).get("url")) \
+            else NO_REFRESH_TOKEN_TEXT
+        raise SavedLoginRefused("no_refresh_token", text, 422)
     account = _account_from(token_data)
     fields = {
         "refresh_token": refresh,
