@@ -1177,5 +1177,7 @@ def test_every_build_write_on_a_toolkit_or_a_version_is_covered(ns):
     leaves_the_definition_alone = {
         ("PATCH", "elitea_core/version_tags/{mode}/{project_id}/{application_id}/{version_id}"),
         ("PATCH", "elitea_core/default_version/{mode}/{project_id}/{application_id}"),
+        # (#8104) stores the list of tools its server has, not which ones are selected
+        ("POST", "elitea_core/toolkit_load_tools/{mode}/{project_id}/{toolkit_id}"),
     }
     assert build - covered - leaves_the_definition_alone == set()

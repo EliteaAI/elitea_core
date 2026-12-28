@@ -43,7 +43,7 @@ class SignInNeeded:
         return f"{self.reason} Ask the user to open this link and sign in, {again}{hint}\n{self.url}"
 
 
-def _public_origin() -> str:
+def public_origin() -> str:
     from .predict_utils import get_public_base_url  # pylint: disable=C0415
     configured = get_public_base_url() or ""
     if configured.startswith(("http://", "https://")):
@@ -68,7 +68,7 @@ def _describe(row: dict, tools: list, user_id: int) -> SignInNeeded:
                                                expected_type=credential_type)
     if not target or target.get("error"):
         return SignInNeeded(**needed, blocked=(target or {}).get("error") or "the credential was not found")
-    return SignInNeeded(**needed, url=f"{_public_origin()}/app/{project_id}/credentials/all/{target['id']}?connect=1")
+    return SignInNeeded(**needed, url=f"{public_origin()}/app/{project_id}/credentials/all/{target['id']}?connect=1")
 
 
 def find_sign_in_needed(project_id: int, user_id: int, load_tools: Callable[[], list],

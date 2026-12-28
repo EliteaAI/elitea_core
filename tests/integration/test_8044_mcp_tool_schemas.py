@@ -113,6 +113,7 @@ ADDED = {
     'post_elitea_core_regenerate': {'project_id', 'message_group_uuid'},
     'post_elitea_core_skill': {'project_id', 'skill_id', 'instructions'},
     'post_elitea_core_skill_import': {'project_id', 'content'},
+    'post_elitea_core_toolkit_load_tools': {'project_id', 'toolkit_id'},
     'put_elitea_core_application': {'project_id', 'application_id'},
     'put_elitea_core_index_config': {'project_id', 'toolkit_id', 'index_name', 'configuration',
                                      'expected_configuration_sha256'},

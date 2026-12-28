@@ -179,7 +179,7 @@ def test_an_mcp_server_that_asked_for_a_sign_in_is_checked_past_the_cached_token
     (None, "http://asked.example")])
 def test_the_link_uses_the_public_address_or_else_the_requested_host(platform, monkeypatch, configured, expected):
     monkeypatch.setattr(sys.modules[f"{PKG}.utils.predict_utils"], "get_public_base_url", lambda: configured)
-    assert platform.sign_in._public_origin() == expected
+    assert platform.sign_in.public_origin() == expected
 
 
 # --- the prompt (2026-07-28) ------------------------------------------------------------------------------------------
