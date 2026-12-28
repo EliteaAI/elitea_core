@@ -13,6 +13,7 @@ from tools import api_tools, auth, config as c, db, VaultClient, register_openap
 from ...models.all import Application, ApplicationVersion
 from ...models.pd.version import (
     ApplicationVersionDetailModel,
+    ApplicationVersionMcpSettings,
     ApplicationVersionMcpUpdateModel,
     ApplicationVersionUpdateModel
 )
@@ -27,6 +28,7 @@ from ...utils.mcp_versioning import (
     InstructionsPatchConflictError,
     build_mcp_backup_version_name,
     instructions_sha256,
+    merge_mcp_meta,
     sanitize_mcp_settings_update,
 )
 from ...utils.subagent_prefetch import expand_version_for_runtime
@@ -160,6 +162,8 @@ class PromptLibAPI(api_tools.APIModeHandler):
         instructions_sha256.
         This tool automatically creates a backup version before other internal-MCP edits.
 
+        Step limit of a run: { 'step_limit': 50 }. Built-in tools: { 'internal_tools': ['planner', 'pyodide'] }.
+
         Agent settings example:
         { 'llm_settings': { 'model_name': 'gpt-5-mini', 'temperature': 0.1 } }
 
@@ -206,6 +210,11 @@ class PromptLibAPI(api_tools.APIModeHandler):
                         version_data, source_version.instructions
                     )
                     version_data.setdefault('name', source_version.name)
+                    version_data = merge_mcp_meta(
+                        version_data,
+                        ApplicationVersionMcpSettings.model_validate(version_data).model_dump(),
+                        source_version.meta,
+                    )
 
                 version_data = ApplicationVersionUpdateModel.model_validate(version_data)
                 if internal_mcp_request:

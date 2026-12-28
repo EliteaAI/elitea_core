@@ -170,3 +170,35 @@ def test_enhance_version_names_are_distinguishable_from_mcp_backups(versioning):
     assert fork == 'enhanced-101-20260828T123456123456Z'
     assert len({backup, fork, versioning.build_mcp_backup_version_name(101, now)}) == 3
     assert len(backup) <= 128 and len(fork) <= 128
+
+
+STORED = {'step_limit': 25, 'internal_tools': ['planner'], 'notes': 'keep', 'icon_meta': {'url': 'i'}}
+UNSET = {'step_limit': None, 'internal_tools': None, 'ignore_project_context': None}
+
+
+def test_one_setting_changes_and_the_other_metadata_stays(versioning):
+    payload = {'name': 'v2', 'step_limit': 50}
+    merged = versioning.merge_mcp_meta(payload, {**UNSET, 'step_limit': 50}, STORED)
+    assert merged == {'name': 'v2', 'meta': {**STORED, 'step_limit': 50}}
+    assert STORED['step_limit'] == 25 and payload == {'name': 'v2', 'step_limit': 50}
+
+
+def test_a_partial_meta_is_merged_and_a_named_setting_wins(versioning):
+    payload = {'meta': {'step_limit': 10, 'icon_meta': {'url': 'new'}}, 'step_limit': 50}
+    merged = versioning.merge_mcp_meta(payload, {**UNSET, 'step_limit': 50}, STORED)
+    assert merged == {'meta': {**STORED, 'step_limit': 50, 'icon_meta': {'url': 'new'}}}
+
+
+def test_switching_everything_off_is_a_change(versioning):
+    settings = {**UNSET, 'internal_tools': [], 'ignore_project_context': False}
+    merged = versioning.merge_mcp_meta(dict(settings), settings, STORED)
+    assert merged == {'meta': {**STORED, 'internal_tools': [], 'ignore_project_context': False}}
+
+
+@pytest.mark.parametrize('payload', [{}, {'meta': None}, {'meta': {}}, dict(UNSET)])
+def test_a_client_that_fills_every_field_with_null_changes_no_metadata(versioning, payload):
+    assert versioning.merge_mcp_meta({'welcome_message': 'hi', **payload}, UNSET, STORED) == {'welcome_message': 'hi'}
+
+
+def test_a_version_without_metadata_gets_the_setting(versioning):
+    assert versioning.merge_mcp_meta({}, {**UNSET, 'step_limit': 5}, None) == {'meta': {'step_limit': 5}}
