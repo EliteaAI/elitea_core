@@ -151,6 +151,13 @@ def test_the_settings_kept_in_meta_are_offered_by_name(published):
     assert '"minimum": 1' in limit and '"maximum": 999' in limit
 
 
+@pytest.mark.parametrize('name', ['post_elitea_core_predict', 'post_elitea_core_pipeline_run'])
+def test_a_background_run_names_the_tools_that_read_and_stop_it(published, name):
+    description = next(tool for tool in published if tool['value'] == name)['description']
+    for follow_up in ('get_elitea_core_task', 'delete_elitea_core_task'):
+        assert follow_up in description and follow_up in {tool['value'] for tool in published}
+
+
 def test_running_an_agent_offers_no_callback(published):
     tool = next(tool for tool in published if tool['value'] == 'post_elitea_core_predict')
     assert set(tool['args_schema']['properties']) == {
