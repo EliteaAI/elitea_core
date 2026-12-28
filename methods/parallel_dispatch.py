@@ -344,7 +344,13 @@ class Method:  # pylint: disable=E1101,R0903,W0201
         try:
             self.get_redis_client().set(  # pylint: disable=E1101
                 _k_parked_task(parent_task_id),
-                json.dumps({'thread_id': parent_thread_id, 'dispatch_epoch': epoch}),
+                json.dumps({
+                    'thread_id': parent_thread_id, 'dispatch_epoch': epoch,
+                    # The owner, for a status poll or a stop after arbiter has dropped the parked task
+                    'project_id': project_id, 'chat_project_id': parent_chat_project_id,
+                    'user_context': {'user_id': (parent_user_context or {}).get('user_id')},
+                    'message_id': parent_meta.get('message_id'),
+                }),
                 ex=_RECONCILE_PAYLOAD_TTL,
             )
         except Exception:  # pylint: disable=W0703
@@ -848,7 +854,7 @@ class Method:  # pylint: disable=E1101,R0903,W0201
 
     @web.method()
     def parallel_dispatch_parked_epoch(self, task_id):
-        """``{thread_id, dispatch_epoch}`` if ``task_id`` parked a fan-out, else None."""
+        """``{thread_id, dispatch_epoch}`` and the run's owner if ``task_id`` parked a fan-out, else None."""
         try:
             raw = self.get_redis_client().get(_k_parked_task(task_id))  # pylint: disable=E1101
             return json.loads(raw) if raw is not None else None

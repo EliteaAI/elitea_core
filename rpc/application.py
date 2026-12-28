@@ -2262,6 +2262,10 @@ class RPC:
         """
         if start_event_content is None:
             start_event_content = {}
+        # as in test_toolkit_tool_sio: the caller never sets the run id or anything else only Main may set (#7191)
+        removed = strip_platform_fields(data)
+        if removed:
+            log.warning("test_mcp_connection_sio: platform fields removed from the caller's data: %s", removed)
 
         # Generate unique IDs for tracking
         data['message_id'] = data.get('message_id', str(uuid4()))
@@ -2492,6 +2496,10 @@ class RPC:
         """
         if start_event_content is None:
             start_event_content = {}
+        # as in test_toolkit_tool_sio: the caller never sets the run id or anything else only Main may set (#7191)
+        removed = strip_platform_fields(data)
+        if removed:
+            log.warning("mcp_sync_tools_sio: platform fields removed from the caller's data: %s", removed)
 
         # Generate unique IDs for tracking
         data['message_id'] = data.get('message_id', str(uuid4()))
@@ -2546,6 +2554,7 @@ class RPC:
         if login_reference:
             data['mcp_tokens'] = mcp_tokens_with_saved_login(
                 data['url'], login_reference, data.get('mcp_tokens'), project_id, data.get('user_id'),
+                data.get('toolkit_type'),
             )
 
         # Prepare kwargs without stream_id and message_id since they're passed as args

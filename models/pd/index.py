@@ -301,6 +301,14 @@ class SaveIndexConfiguration(BaseModel):
     configuration: dict
 
 
+class SaveIndexConfigurationMcp(BaseModel):
+    """A model edits a copy it read, so it proves which one: a save replaces the whole configuration."""
+    configuration: dict = Field(min_length=1, description="The WHOLE configuration, as read and then changed.")
+    expected_configuration_sha256: str = Field(
+        min_length=64, max_length=64,
+        description="index_configuration_sha256 of the index, from get_elitea_core_index_meta.")
+
+
 class IndexDataRemovedEvent(BaseModel):
     index_name: str
     toolkit_id: int = Field(gt=0)
