@@ -5,6 +5,7 @@ from pydantic import ValidationError
 from pylon.core.tools import log
 from tools import api_tools, auth, config as c, register_openapi
 
+from ...models.pd.pipeline_run import PipelineRunMcpRequest, PipelineRunRequest
 from ...utils.constants import PROMPT_LIB_MODE
 from ...utils.exceptions import InputGuardrailBlockedError
 from ...utils.predict_utils import PredictPayloadError
@@ -16,45 +17,24 @@ class PromptLibAPI(api_tools.APIModeHandler):
     @register_openapi(
         mcp_tool=True,
         name="Run Pipeline",
-        description="Execute pipeline with optional async mode and callback URL.",
+        description="Run a pipeline from its YAML definition, without saving it. `async_mode`, `?async=true` or a "
+                    "callback URL returns a task_id and run_id at once.",
+        mcp_description="""
+        USE to run a pipeline from YAML text that is not saved as a version, for example to try a draft.
+        DO NOT USE when:
+        - The pipeline is saved → use post_elitea_core_predict with its version_id
+        - The pipeline uses toolkits → save it first, then use post_elitea_core_predict
+
+        By default the call waits and returns the result. With async_mode true it returns { 'task_id', 'run_id' } at once,
+        but no tool returns the result of such a run: use it only when you do not need the answer.
+        Stop it with delete_elitea_core_task (task_id as message_group_uuid). get_elitea_core_run_progress (run_id) shows
+        its current step, where run progress is enabled.
+
+        Example: { 'yaml': '<pipeline YAML with entry_point>', 'user_input': 'Hello' }
+        """,
         tags=["elitea_core/applications"],
-        parameters=[
-            {"name": "async", "in": "query", "required": False, "schema": {"type": "boolean"}, "description": "Run asynchronously."},
-        ],
-        request_body={
-            "required": False,
-            "content": {
-                "application/json": {
-                    "schema": {
-                        "type": "object",
-                        "properties": {
-                            "input": {
-                                "type": "object",
-                                "description": "Pipeline input variables as key-value pairs.",
-                            },
-                            "callback_url": {
-                                "type": "string",
-                                "description": "URL to receive the result when running asynchronously.",
-                            },
-                            "callback_headers": {
-                                "type": "object",
-                                "description": "HTTP headers to include in the callback request.",
-                            },
-                            "async_mode": {
-                                "type": "boolean",
-                                "default": False,
-                                "description": "Run pipeline asynchronously (alternative to ?async query param).",
-                            },
-                            "return_chat_history": {
-                                "type": "boolean",
-                                "default": False,
-                                "description": "Include full chat history in the response.",
-                            },
-                        },
-                    }
-                }
-            },
-        },
+        request_body=PipelineRunRequest,
+        mcp_request_body=PipelineRunMcpRequest,
         available_to_users=True,
     )
     @auth.decorators.check_api({
