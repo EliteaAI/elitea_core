@@ -44,10 +44,9 @@ class PromptLibAPI(api_tools.APIModeHandler):  # pylint: disable=R0903
         mcp_description="""
         USE to run an agent or pipeline and get a response to user input. Primary 'invoke' tool.     
         DO NOT USE when:
-        - Direct LLM call without any agent → use predict_llm_direct
-        - Listing or reading agent config → use list_agents or get_agent_details
+        - Listing or reading agent config → use get_elitea_core_applications or get_elitea_core_application
         
-        CRITICAL: version_id is a numeric integer. Always call list_versions first to get it.
+        CRITICAL: version_id is a numeric integer. Always call get_elitea_core_versions first to get it.
         
         Classic agent (sync):
         Body: { 'user_input': 'Summarize this document.' }

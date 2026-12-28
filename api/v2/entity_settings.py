@@ -157,8 +157,8 @@ class PromptLibAPI(api_tools.APIModeHandler):
         USE to change which version of an agent is active in a conversation, override LLM model parameters for a
         participant, or switch chat history mode.
 
-        DO NOT USE to add a new participant → use add_participants.
-        DO NOT USE to change application-level agent configuration → use update_version.
+        DO NOT USE to add a new participant → use post_elitea_core_participants.
+        DO NOT USE to change application-level agent configuration → use put_elitea_core_version.
 
         Critical restriction: LLM settings override only works for published agents from agent studio. Attempting
         to override LLM settings for a private project agent returns HTTP 400.

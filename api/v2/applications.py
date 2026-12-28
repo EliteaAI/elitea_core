@@ -84,9 +84,9 @@ class PromptLibAPI(api_tools.APIModeHandler):
         mcp_description="""
         USE to discover, search, or browse agents and pipelines, and to find application_id before calling other tools.
         DO NOT USE when:
-        - Already have application_id and need full config → use get_agent_details
-        - Need tool or instruction details → use get_version_details
-        - Want to execute an agent → use execute_agent
+        - Already have application_id and need full config → use get_elitea_core_application
+        - Need tool or instruction details → use get_elitea_core_version
+        - Want to execute an agent → use post_elitea_core_predict
         
         Filter guidance:
         - All agents + pipelines: omit agents_type
@@ -243,7 +243,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
         mcp_description=f"""
         USE to create a brand-new agent or pipeline from scratch.
         DO NOT USE when:
-        - Adding a version to existing app → use create_version
+        - Adding a version to existing app → use post_elitea_core_versions
         - Forking an existing agent → use the fork endpoint
         - Importing from JSON → use the import endpoint
         

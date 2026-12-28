@@ -26,8 +26,8 @@ class PromptLibAPI(api_tools.APIModeHandler):
         USE to browse or search conversations in a project, and to find a conversation_id or conversation_uuid
         before calling other endpoints.
 
-        DO NOT USE for folder-organized conversation browsing → use list_folders_and_conversations instead.
-        DO NOT USE to get a single conversation with its messages → use get_conversation.
+        DO NOT USE for folder-organized conversation browsing → use get_elitea_core_folder instead.
+        DO NOT USE to get a single conversation with its messages → use get_elitea_core_conversation.
 
         Examples:
         1. List user's recent conversations: GET .../conversations/prompt_lib/42?limit=20
@@ -165,8 +165,8 @@ class PromptLibAPI(api_tools.APIModeHandler):
         USE to start a new chat session — either a blank conversation or one pre-configured with specific agents,
         toolkits, or LLMs.
 
-        DO NOT USE if a conversation already exists and you want to add a participant → use add_participants.
-        DO NOT USE to send a message → use send_message after creating the conversation.
+        DO NOT USE if a conversation already exists and you want to add a participant → use post_elitea_core_participants.
+        DO NOT USE to send a message → use post_elitea_core_messages after creating the conversation.
 
         Participant types you can add:
         - Agent/pipeline: { 'entity_name': 'application', 'entity_meta': { 'id': 7, 'project_id': 42 } }
