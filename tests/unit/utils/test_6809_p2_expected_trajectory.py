@@ -253,7 +253,7 @@ def trace_model(monkeypatch, turns):
     import sqlalchemy
     step = types.SimpleNamespace(message_group_id=_Col('message_group_id'),
                                  tool_name=_Col('tool_name'), kind=_Col('kind'),
-                                 parent_agent_name=_Col('parent_agent_name'),
+                                 parent_agent_name=_Col('parent_agent_name'), is_error=_Col('is_error'),
                                  started_at=_Col('started_at'), id=_Col('id'))
     mod = types.ModuleType('plugins.elitea_core.models.message_trace_step')
     mod.MessageTraceStep = step
@@ -277,10 +277,11 @@ def trace_model(monkeypatch, turns):
 
 
 def test_tool_calls_by_group_is_one_names_only_query(turns, trace_model):
-    session = _Session([(3, 'jira_search', None), (7, 'post', None), (3, None, None), (3, 'jira_get', None)])
+    session = _Session([(3, 'jira_search', None, False), (7, 'post', None, False), (3, None, None, False),
+                        (3, 'jira_get', None, False)])
     assert turns.tool_calls_by_group(session, [3, 7]) == {3: ['jira_search', 'jira_get'], 7: ['post']}
     assert [e[0] for e in session.log].count('query') == 1
-    assert session.log[0] == ('query', ('message_group_id', 'tool_name', 'parent_agent_name'))
+    assert session.log[0] == ('query', ('message_group_id', 'tool_name', 'parent_agent_name', 'is_error'))
     filters = session.log[1][1]
     assert ('in', 'message_group_id', (3, 7)) in filters and ('eq', 'kind', 'tool_call') in filters
     assert session.log[2][1] == (('asc_nullslast', 'started_at'), ('asc', 'id'))
@@ -288,9 +289,27 @@ def test_tool_calls_by_group_is_one_names_only_query(turns, trace_model):
 
 def test_tool_calls_by_group_leaves_out_sub_agent_calls(turns, trace_model):
     # #7015 P3: the reference names the call to the sub-agent, not what the sub-agent did inside.
-    session = _Session([(3, 'RD-OrderReader', None), (3, 'read_file', 'RD-OrderReader'),
-                        (3, 'list_files', 'RD-OrderReader'), (3, 'RD-DecisionReader', None)])
+    session = _Session([(3, 'RD-OrderReader', None, False), (3, 'read_file', 'RD-OrderReader', False),
+                        (3, 'list_files', 'RD-OrderReader', False), (3, 'RD-DecisionReader', None, False)])
     assert turns.tool_calls_by_group(session, [3]) == {3: ['RD-OrderReader', 'RD-DecisionReader']}
+
+
+@pytest.mark.parametrize('recorded, expected', [
+    ([('get', True), ('get', False)], ['get']),
+    ([('get', True), ('list', False), ('get', False)], ['list', 'get']),
+    ([('get', True), ('get', True), ('list', False)], ['get', 'list']),  # never succeeded: one attempt stays
+    ([('get', False), ('get', False)], ['get', 'get']),
+    ([('get', False), ('get', True)], ['get', 'get']),  # the failed call was not retried
+    ([('get', True), ('list', False)], ['get', 'list']),
+])
+def test_tool_calls_by_group_leaves_out_a_failed_call_that_was_retried(turns, trace_model, recorded, expected):
+    session = _Session([(3, name, None, failed) for name, failed in recorded])
+    assert turns.tool_calls_by_group(session, [3]) == {3: expected}
+
+
+def test_tool_calls_by_group_does_not_take_another_groups_or_agents_call_for_a_retry(turns, trace_model):
+    session = _Session([(3, 'get', None, True), (3, 'get', 'Helper', False), (7, 'get', None, False)])
+    assert turns.tool_calls_by_group(session, [3, 7]) == {3: ['get'], 7: ['get']}
 
 
 def test_tool_calls_by_group_without_groups_skips_the_query(turns):

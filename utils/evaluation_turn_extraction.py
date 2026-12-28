@@ -181,7 +181,8 @@ def tool_calls_by_group(session, group_ids: List[int]) -> Dict[int, List[str]]:
     ``tool_output`` blobs are never read. The agent's own calls only: a sub-agent's internal calls
     are left out (#7015 P3). The promoted reference says ``calls: own``, under which
     ``trajectory.tool_match`` leaves them out of the run too, so it scores 100 on a replay of the
-    same conversation.
+    same conversation. A failed call is left out when the same tool is called again later in the
+    group: a run that does not fail makes no retry (#8079).
     """
     if not group_ids:
         return {}
@@ -190,14 +191,16 @@ def tool_calls_by_group(session, group_ids: List[int]) -> Dict[int, List[str]]:
 
     rows = (
         session.query(MessageTraceStep.message_group_id, MessageTraceStep.tool_name,
-                      MessageTraceStep.parent_agent_name)
+                      MessageTraceStep.parent_agent_name, MessageTraceStep.is_error)
         .filter(MessageTraceStep.message_group_id.in_(list(group_ids)),
                 MessageTraceStep.kind == 'tool_call')
         .order_by(asc(MessageTraceStep.started_at).nullslast(), asc(MessageTraceStep.id))
         .all()
     )
     calls: Dict[int, List[str]] = {}
-    for group_id, tool_name, parent_agent_name in rows:
+    for group_id, tool_name, parent_agent_name, is_error in reversed(rows):
         if tool_name and not parent_agent_name:
-            calls.setdefault(group_id, []).append(tool_name)
-    return calls
+            later = calls.setdefault(group_id, [])
+            if not (is_error and tool_name in later):
+                later.append(tool_name)
+    return {group_id: names[::-1] for group_id, names in calls.items()}
