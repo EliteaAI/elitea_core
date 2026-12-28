@@ -42,8 +42,8 @@ def _source_starters(session, application_id: int, source_version_id) -> Optiona
 class ProjectAPI(api_tools.APIModeHandler):
     @register_openapi(
         mcp_tool=True,
-        name="List all versions of a specific agent or pipeline — returns summary with numeric IDs, names, and statuses; use this to find version IDs before executing or updating",
-        description="Returns all versions for the specified agent or pipeline, ordered by creation date.",
+        name="List all versions of a specific agent or pipeline — returns summary with numeric IDs, names, statuses and which one is the default; use this to find version IDs before executing or updating",
+        description="Returns all versions for the specified agent or pipeline, ordered by creation date. `is_default` marks the version used when none is named.",
         mcp_description="""
         USE to enumerate all versions of an agent or pipeline, find their numeric IDs, and check publish statuses.
         DO NOT USE when:
@@ -55,11 +55,13 @@ class ProjectAPI(api_tools.APIModeHandler):
         Examples:
         1. Find version_id of 'base' version:
         GET .../versions/prompt_lib/42/7
-        → [{ 'id': 101, 'name': 'base', 'status': 'draft' }]
+        → [{ 'id': 101, 'name': 'base', 'status': 'draft', 'is_default': true }]
         → Use id=101 in POST /predict/101.
         
         2. Find published version: filter where status == 'published'.
-        3. Find draft version to update: filter where status == 'draft' → pass its id to update_version.""",
+        3. Find draft version to update: filter where status == 'draft' → pass its id to update_version.
+        4. Find the default version: the one with is_default == true. No version has it when the default was never
+           set and there is no 'base' version.""",
         tags=["elitea_core/applications"],
         available_to_users=True,
     )
@@ -87,8 +89,13 @@ class ProjectAPI(api_tools.APIModeHandler):
             if all_author_ids:
                 authors_data = get_authors_data(list(all_author_ids))
                 authors_map = {a['id']: a for a in authors_data}
+            default_version = application.get_default_version()
             return [
-                ApplicationVersionListModel.model_validate(version, context={'authors_map': authors_map}).model_dump(mode='json')
+                {
+                    **ApplicationVersionListModel.model_validate(
+                        version, context={'authors_map': authors_map}).model_dump(mode='json'),
+                    'is_default': version is default_version,
+                }
                 for version in application.versions
             ]
             

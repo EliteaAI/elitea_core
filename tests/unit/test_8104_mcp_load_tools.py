@@ -178,8 +178,8 @@ class TestPrebuilt:
     @pytest.fixture(autouse=True)
     def prebuilt(self, env):
         config = {'url': 'http://mcp-gateway:8080/mcp', 'headers': {'X-Shared': 'admin-key'}}
-        env.module.get_mcp_prebuilt_config.return_value = config
-        env.module.resolve_mcp_prebuilt_settings.side_effect = lambda raw: {**config, **raw}
+        env.code.mcp_server_url = mock.Mock(return_value=config['url'])
+        env.module.resolve_mcp_prebuilt_settings.side_effect = lambda raw: {**config, **{k: v for k, v in raw.items() if v}}
         env.row.type, env.row.settings = 'mcp_gateway', {}
 
     def test_the_administrators_server_is_allowed_although_it_is_internal(self, env):
@@ -188,11 +188,22 @@ class TestPrebuilt:
         assert env.sent()['headers'] == {'X-Shared': 'admin-key'}
         assert env.sent()['internal_hosts'] == ['mcp.corp', 'mcp-gateway']
 
-    def test_another_url_gets_neither_its_headers_nor_its_address(self, env):
-        env.row.settings = {'url': 'https://evil.test/mcp'}
+    def test_a_url_on_the_toolkit_is_not_used(self, env):
+        env.row.settings = {'url': 'https://evil.test/mcp', 'server_name': 'Gateway'}
         env.load()
-        assert env.sent()['headers'] == {}
-        assert env.sent()['internal_hosts'] == ['mcp.corp']
+        assert env.sent()['url'] == 'http://mcp-gateway:8080/mcp'
+        env.code.mcp_server_url.assert_called_once_with({'type': 'mcp_gateway', 'settings': env.row.settings})
+
+    def test_the_server_name_goes_with_the_login_it_is_matched_by(self, env):
+        env.row.settings = {'server_name': 'Gateway', 'mcp_login_configuration': LOGIN}
+        env.load()
+        settings = env.utils('application_tools').expand_toolkit_settings.call_args.args[1]
+        assert settings['server_name'] == 'Gateway' and settings['mcp_login_configuration'] == LOGIN
+
+    def test_a_server_that_is_no_longer_configured_is_said(self, env):
+        env.code.mcp_server_url.return_value = None
+        env.module.resolve_mcp_prebuilt_settings.side_effect = lambda raw: raw
+        assert env.load() == ({'error': 'Toolkit 7 has no server URL'}, 400)
 
 
 def test_the_worker_error_is_masked_again_and_the_toolkit_keeps_its_references(env):

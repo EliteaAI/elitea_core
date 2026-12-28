@@ -464,7 +464,7 @@ class Method:
                 child_result = None
             if child_result is ...:  # stopped via stop_task / invalid — treat as terminal, no HITL
                 child_result = None
-            self.parallel_dispatch_on_child_terminal(meta, child_result)
+            self.parallel_dispatch_on_child_terminal(meta, child_result, task_id)
             return
 
         # Parent candidate: agent runners can park; every name here can fail visibly.

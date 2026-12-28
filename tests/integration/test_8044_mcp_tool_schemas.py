@@ -92,12 +92,14 @@ ADDED = {
     'delete_elitea_core_tool': {'project_id', 'tool_id'},
     'delete_elitea_core_version': {'project_id', 'application_id', 'version_id'},
     'get_elitea_core_agents_with_skill': {'project_id', 'skill_id'},
+    'get_elitea_core_index_meta': {'project_id', 'toolkit_id'},
     'get_elitea_core_mcp_exposed_versions': {'project_id'},
     'get_elitea_core_message': {'project_id', 'message_group_uid'},
     'get_elitea_core_messages': {'project_id', 'conversation_id'},
     'get_elitea_core_run_history_facets': {'project_id', 'participant_id'},
     'get_elitea_core_skill_categories': {'project_id'},
     'get_elitea_core_skill_file': {'project_id', 'skill_id', 'version_id', 'path'},
+    'get_elitea_core_task': {'project_id', 'message_group_uuid'},
     'get_elitea_core_versions': {'project_id', 'application_id'},
     'patch_elitea_core_default_version': {'project_id', 'application_id', 'version_id'},
     'patch_elitea_core_message': {'project_id', 'message_group_uid'},
@@ -106,13 +108,15 @@ ADDED = {
     'patch_elitea_core_skill_version_tags': {'project_id', 'skill_id', 'version_id'},
     'patch_elitea_core_version_tags': {'project_id', 'application_id', 'version_id'},
     'post_elitea_core_attach_public_skill': {'project_id'},
-    'post_elitea_core_pipeline_run': {'project_id'},
+    'post_elitea_core_pipeline_run': {'project_id', 'yaml'},
     'post_elitea_core_predict': {'project_id', 'version_id'},
     'post_elitea_core_regenerate': {'project_id', 'message_group_uuid'},
     'post_elitea_core_skill': {'project_id', 'skill_id', 'instructions'},
     'post_elitea_core_skill_import': {'project_id', 'content'},
     'post_elitea_core_toolkit_load_tools': {'project_id', 'toolkit_id'},
     'put_elitea_core_application': {'project_id', 'application_id'},
+    'put_elitea_core_index_config': {'project_id', 'toolkit_id', 'index_name', 'configuration',
+                                     'expected_configuration_sha256'},
 }
 
 
@@ -140,6 +144,13 @@ def test_the_published_schema_is_what_a_client_can_send(published, name):
     assert len(tool['description']) > 20
 
 
+def test_the_settings_kept_in_meta_are_offered_by_name(published):
+    properties = next(tool for tool in published if tool['value'] == 'put_elitea_core_version')['args_schema']['properties']
+    assert {'step_limit', 'internal_tools', 'ignore_project_context', 'meta'} <= set(properties)
+    limit = json.dumps(properties['step_limit'])
+    assert '"minimum": 1' in limit and '"maximum": 999' in limit
+
+
 def test_running_an_agent_offers_no_callback(published):
     tool = next(tool for tool in published if tool['value'] == 'post_elitea_core_predict')
     assert set(tool['args_schema']['properties']) == {
@@ -150,6 +161,13 @@ def test_renaming_an_agent_offers_no_version_whose_defaults_would_blank_it(publi
     tool = next(tool for tool in published if tool['value'] == 'put_elitea_core_application')
     assert set(tool['args_schema']['properties']) == {'project_id', 'application_id', 'name', 'description'}
     assert tool['path'].endswith('/{project_id}/{application_id}')
+
+
+def test_running_a_pipeline_offers_what_the_handler_reads_and_no_callback(published):
+    tool = next(tool for tool in published if tool['value'] == 'post_elitea_core_pipeline_run')
+    assert set(tool['args_schema']['properties']) == {
+        'project_id', 'yaml', 'user_input', 'variables', 'chat_history', 'llm_settings', 'async_mode',
+        'return_chat_history'}
 
 
 def test_no_tool_publishes_to_the_catalog(published):

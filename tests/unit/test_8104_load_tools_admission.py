@@ -29,7 +29,7 @@ def ns(tmp_path_factory):
     stubs = {"application_tools": ["expand_toolkit_settings"], "mcp_config": ["get_mcp_internal_hosts"],
              "mcp_sign_in": ["find_sign_in_needed", "public_origin"], "mcp_tool_list_store": ["store_discovered_tools"],
              "web_search": ["shared_toolkit_error"], "predict_utils": ["inject_stored_logins"],
-             "stored_oauth_tokens": ["MCP_LOGIN_KEY"]}
+             "stored_oauth_tokens": ["MCP_LOGIN_KEY", "mcp_server_url"]}
     for name, functions in stubs.items():
         # the admission fixture has some of these already, with what admission itself needs from them
         stub = sys.modules.get(f"{PKG}.utils.{name}") or types.ModuleType(f"{PKG}.utils.{name}")

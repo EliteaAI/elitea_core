@@ -20,7 +20,7 @@ from .mcp_sign_in import find_sign_in_needed, public_origin
 from .mcp_tool_list_store import store_discovered_tools
 from .predict_utils import STORED_LOGIN_USER_MARK
 from .run_id import stamp_predict_run_id
-from .stored_oauth_tokens import MCP_LOGIN_KEY
+from .stored_oauth_tokens import MCP_LOGIN_KEY, mcp_server_url
 from .web_search import shared_toolkit_error
 from ..models.elitea_tools import EliteATool
 from ..models.pd.admission import ENTRY_TOOLKIT_TEST, admission_request_from
@@ -91,11 +91,10 @@ def _connection(module, type_: str, stored: dict) -> tuple:
     """The settings the connection needs, and the hosts it may reach although they are internal."""
     source, internal_hosts = stored, get_mcp_internal_hosts()
     if type_ != "mcp":
-        prebuilt_url = (module.get_mcp_prebuilt_config(type_) or {}).get("url")
-        # A pre-built server is chosen by an administrator; its headers never go to a URL set on the toolkit
-        if prebuilt_url and stored.get("url") in (None, "", prebuilt_url):
-            source = module.resolve_mcp_prebuilt_settings({"toolkit_type": type_, **stored})
-            internal_hosts = [*internal_hosts, urlsplit(prebuilt_url).hostname or ""]
+        # A pre-configured server is chosen by an administrator: a URL on the toolkit is not used, as at run time
+        url = mcp_server_url({"type": type_, "settings": stored})
+        source = module.resolve_mcp_prebuilt_settings({"toolkit_type": type_, **stored, "url": url})
+        internal_hosts = [*internal_hosts, urlsplit(url or "").hostname or ""]
     headers = source.get("headers") or {}
     if isinstance(headers, str):
         try:
@@ -104,8 +103,9 @@ def _connection(module, type_: str, stored: dict) -> tuple:
             headers = None
     settings = {"url": source.get("url"), "headers": dict(headers) if isinstance(headers, dict) else None,
                 "ssl_verify": source.get("ssl_verify")}
-    if stored.get(MCP_LOGIN_KEY):
-        settings[MCP_LOGIN_KEY] = stored[MCP_LOGIN_KEY]
+    for key in (MCP_LOGIN_KEY, "server_name"):   # the name matches a saved login to a pre-configured server
+        if stored.get(key):
+            settings[key] = stored[key]
     return settings, internal_hosts
 
 

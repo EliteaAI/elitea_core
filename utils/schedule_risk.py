@@ -100,7 +100,7 @@ def _uses_personal_token(tool, expanded: dict) -> bool:
         login = expanded.get(MCP_LOGIN_KEY) or {}
         usable = (MCP_LOGIN_KEY in (tool.settings or {}) and login.get('saved_login') is True
                   and bool(LOGIN_RESOLVERS[MCP_LOGIN_KEY](login))
-                  and mcp_login_fits_tool({'settings': expanded}, login.get('url')))
+                  and mcp_login_fits_tool({'type': tool.type, 'settings': expanded}, login.get('url')))
         return not usable
     settings_key = f'{tool.type}_configuration'
     if tool.type != 'openapi' and settings_key not in LOGIN_RESOLVERS:

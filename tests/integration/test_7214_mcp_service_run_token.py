@@ -155,12 +155,12 @@ def service(mcp_service_module, monkeypatch):
             "MATERIAL_IN", "MATERIAL_OUT", "MATERIAL_NONE", "MATERIAL_PER_REQUEST", "DECLARED_MATERIAL",
             "MAX_SCHEMA_WALK", "_MATERIALS", "PER_REQUEST_FIELDS", "MATERIAL_UNREVIEWED", "MATERIAL_UNKNOWN",
             "TOOLKIT_WRITES", "VERSION_WRITES", "PIPELINE_SECRET_KEYS", "SECRET_REFERENCE", "SECRET_NAME",
-            "REVIEWED_FIELD_NAMES", "MAX_REDACT_NODES", "HEADER_MAP", "MAX_SETTINGS_DEPTH")
+            "REVIEWED_FIELD_NAMES", "EXTERNAL_ARGUMENT_FIELDS", "MAX_REDACT_NODES", "HEADER_MAP", "MAX_SETTINGS_DEPTH")
             for t in node.targets))
         or (isinstance(node, ast.FunctionDef) and node.name in (
             "endpoint_key", "operation_of", "projects_named_in", "material_of", "material_of_call", "listed_for_run",
             "_registry_materials", "schema_material", "_secret_typed", "_operation_schemas", "_secret_named",
-            "_plain_value", "_pipeline_holds_secret", "_version_holds_secret", "redact_for_run"))]
+            "_plain_value", "platform_arguments", "_pipeline_holds_secret", "_version_holds_secret", "redact_for_run"))]
     namespace = {"Optional": __import__("typing").Optional, "json": __import__("json"), "re": __import__("re"),
                  "log": sys.modules["pylon.core.tools"].log}
     exec(compile(ast.Module(wanted, []), "internal_obo.py", "exec"), namespace)  # pylint: disable=W0122
@@ -180,6 +180,7 @@ def service(mcp_service_module, monkeypatch):
     obo.operation_of = namespace["operation_of"]
     obo.material_of_call = namespace["material_of_call"]
     obo.listed_for_run = namespace["listed_for_run"]
+    obo.platform_arguments = namespace["platform_arguments"]
     obo.redact_for_run = namespace["redact_for_run"]
 
     def check_targets(arguments, target, tool_name):
@@ -250,6 +251,36 @@ def test_a_participant_from_a_project_outside_the_targets_is_refused_before_the_
         "project_id": 1, "conversation_id": 12,
         "participants": [{"entity_name": "application", "entity_meta": {"id": 7, "project_id": 5}}]})
     assert ok == {"result": {}} and len(service.sent) == 1
+
+
+@pytest.fixture()
+def save_index(service):
+    service.flask.g.internal_obo = dict(CLAIMS)
+    index = tool("PUT", "/api/v2/elitea_core/index_config/{mode}/{project_id}/{toolkit_id}/{index_name}")
+    index["parameters"] += [{"name": "toolkit_id", "in": "path", "schema": {"type": "integer"}},
+                            {"name": "index_name", "in": "path", "schema": {"type": "string"}}]
+
+    def save(**body):
+        return service.executor.execute(index, {"project_id": 1, "toolkit_id": 3, "index_name": "docs", **body})
+    return save
+
+
+@pytest.mark.parametrize("configuration", [{"project_id": "99", "suite_id": "4"}, '{"project_id": "99"}', {"project_id": "P-1"}])
+def test_the_project_of_an_external_system_in_an_index_configuration_is_not_an_elitea_one(service, save_index, configuration):
+    assert save_index(configuration=configuration) == {"result": {}}
+    assert len(service.sent) == 1
+
+
+def test_a_foreign_project_next_to_an_index_configuration_is_still_refused(service, save_index):
+    assert save_index(configuration={}, extra={"project_id": 99}) == {"error": "INTERNAL_TARGET_DENIED: readable text"}
+    assert service.sent == []
+
+
+def test_only_the_index_configuration_route_has_an_external_field(service):
+    service.flask.g.internal_obo = dict(CLAIMS)
+    result = service.executor.execute(tool("POST", "/api/v2/elitea_core/applications/{mode}/{project_id}"),
+                                      {"project_id": 1, "configuration": {"project_id": 99}})
+    assert result == {"error": "INTERNAL_TARGET_DENIED: readable text"} and service.sent == []
 
 
 @pytest.mark.parametrize("value", ["../secrets", "a/b", "..", ".", "x\\y", "x?y", "x#y", "x\ny", "x\r\ny", ""])
