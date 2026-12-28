@@ -47,10 +47,10 @@ class ProjectAPI(api_tools.APIModeHandler):
         mcp_description="""
         USE to enumerate all versions of an agent or pipeline, find their numeric IDs, and check publish statuses.
         DO NOT USE when:
-        - You need full version config (instructions, tools) → use get_version_details
-        - You need application metadata → use get_agent_details
+        - You need full version config (instructions, tools) → use get_elitea_core_version
+        - You need application metadata → use get_elitea_core_application
         
-        Typical workflow: call list_versions first → find version.id by name → pass that integer to execute_agent or get_version_details.
+        Typical workflow: call get_elitea_core_versions first → find version.id by name → pass that integer to post_elitea_core_predict or get_elitea_core_version.
         
         Examples:
         1. Find version_id of 'base' version:
@@ -59,7 +59,7 @@ class ProjectAPI(api_tools.APIModeHandler):
         → Use id=101 in POST /predict/101.
         
         2. Find published version: filter where status == 'published'.
-        3. Find draft version to update: filter where status == 'draft' → pass its id to update_version.
+        3. Find draft version to update: filter where status == 'draft' → pass its id to put_elitea_core_version.
         4. Find the default version: the one with is_default == true. No version has it when the default was never
            set and there is no 'base' version.""",
         tags=["elitea_core/applications"],
@@ -114,8 +114,8 @@ class ProjectAPI(api_tools.APIModeHandler):
         version's attached skills onto the new one — used by "Save As Version"; invalid/foreign ids are ignored.
 
         DO NOT USE when:
-        - Application does not exist yet → use create_agent
-        - Modifying an existing version → use update_version
+        - Application does not exist yet → use post_elitea_core_applications
+        - Modifying an existing version → use put_elitea_core_version
         - Name is 'base' → reserved, will be rejected
         
         New agent version example:

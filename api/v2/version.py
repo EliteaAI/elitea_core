@@ -44,9 +44,9 @@ class PromptLibAPI(api_tools.APIModeHandler):
         mcp_description="""
         USE when you have a numeric version_id and need full tool, configuration, or instruction details.
         DO NOT USE when:
-        - You only know the version name → use get_agent_details with version_name
-        - You need application metadata (name, description) → use get_agent_details
-        - You need a list of all versions → use list_versions
+        - You only know the version name → use get_elitea_core_application with version_name
+        - You need application metadata (name, description) → use get_elitea_core_application
+        - You need a list of all versions → use get_elitea_core_versions
 
         Reading the response by type:
         Agent: response.instructions = system prompt text; response.llm_settings = model config.
@@ -148,10 +148,10 @@ class PromptLibAPI(api_tools.APIModeHandler):
         mcp_description="""
         USE to modify non-instruction fields of an existing draft agent or pipeline version.
         DO NOT USE when:
-        - Renaming application or changing description → use update_agent
+        - Renaming application or changing description → use put_elitea_core_application
         - Changing agent instructions or pipeline YAML → use the safe instructions patch tool
         - Version is published or embedded → will fail; create a new version and change that one
-        - Creating a new version → use create_version
+        - Creating a new version → use post_elitea_core_versions
 
         REQUIRED path params: project_id, application_id, version_id (the numeric version ID).
         Only pass fields you want to change — unset fields are NOT overwritten. Identity,

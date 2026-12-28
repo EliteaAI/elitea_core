@@ -44,10 +44,9 @@ class PromptLibAPI(api_tools.APIModeHandler):  # pylint: disable=R0903
         mcp_description="""
         USE to run an agent or pipeline and get a response to user input. Primary 'invoke' tool.     
         DO NOT USE when:
-        - Direct LLM call without any agent → use predict_llm_direct
-        - Listing or reading agent config → use list_agents or get_agent_details
+        - Listing or reading agent config → use get_elitea_core_applications or get_elitea_core_application
         
-        CRITICAL: version_id is a numeric integer. Always call list_versions first to get it.
+        CRITICAL: version_id is a numeric integer. Always call get_elitea_core_versions first to get it.
         
         Classic agent (sync):
         Body: { 'user_input': 'Summarize this document.' }
@@ -57,6 +56,8 @@ class PromptLibAPI(api_tools.APIModeHandler):  # pylint: disable=R0903
         In the background (async):
         Body: { 'user_input': 'Process ticket JIRA-123', 'async_mode': true }
         → Returns { 'task_id': '...', 'run_id': '...' } immediately, without the answer.
+        Get the answer with get_elitea_core_task and stop the run with delete_elitea_core_task (both take the task_id as
+        message_group_uuid).
         
         Error in HTTP 200: response.error != null → treat as logical failure.
         HTTP 503: { 'retry_after': 5 } → wait 5 seconds then retry.""",

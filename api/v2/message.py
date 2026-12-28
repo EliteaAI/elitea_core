@@ -61,7 +61,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
         USE when you have a specific message uuid and need its full content and metadata — e.g., to check if
         streaming is complete or to read message items.
 
-        DO NOT USE to list all messages in a conversation → use get_messages.
+        DO NOT USE to list all messages in a conversation → use get_elitea_core_messages.
         DO NOT USE with a numeric ID — this endpoint requires the string UUID of the message group.
 
         Key field: is_streaming: true means the AI response is still being generated. Poll this endpoint until

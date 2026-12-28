@@ -51,10 +51,10 @@ class PromptLibAPI(api_tools.APIModeHandler):
         request_body=ApplicationVersionInstructionsPatchModel,
         mcp_description="""
         USE for every internal-MCP change to an existing agent prompt or pipeline YAML.
-        This is the only safe instruction-edit tool; do not send instructions to update_version.
+        This is the only safe instruction-edit tool; do not send instructions to put_elitea_core_version.
 
         REQUIRED workflow:
-        1. Call get_version_details immediately before this tool.
+        1. Call get_elitea_core_version immediately before this tool.
         2. Copy response.instructions_sha256 into expected_instructions_sha256.
         3. Prefer a small exact replacement: old_text must occur exactly once; replacement is the new text.
         4. Use replace_all=true only for an intentional complete rewrite; omit old_text in that case.
@@ -65,12 +65,12 @@ class PromptLibAPI(api_tools.APIModeHandler):
         or reconstruct a partially emitted tool call.
 
         Exact replacement example:
-        { 'expected_instructions_sha256': '<hash from get_version_details>',
+        { 'expected_instructions_sha256': '<hash from get_elitea_core_version>',
           'old_text': 'Always answer in prose.',
           'replacement': 'Answer with concise bullet points.' }
 
         Complete rewrite example:
-        { 'expected_instructions_sha256': '<hash from get_version_details>',
+        { 'expected_instructions_sha256': '<hash from get_elitea_core_version>',
           'replace_all': true,
           'replacement': 'You are a concise research assistant.' }
         """,

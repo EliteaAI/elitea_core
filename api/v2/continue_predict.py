@@ -41,7 +41,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
         returned by the pause. Do not set `hitl_resume` for this protocol.
 
         `await_task_timeout`: 30 (default) waits up to 30 s and returns the post-resume message_groups;
-        -1 returns immediately (poll with get_message); 0..300 is a custom timeout.
+        -1 returns immediately (poll with get_elitea_core_message); 0..300 is a custom timeout.
 
         Examples:
         1. Approve: { 'conversation_uuid': '550e...', 'message_id': 'a1b2...', 'hitl_action': 'approve' }

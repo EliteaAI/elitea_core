@@ -5,6 +5,7 @@ none of them may leak into the other suites.
 """
 import json
 import pathlib
+import re
 import subprocess
 import sys
 
@@ -82,6 +83,9 @@ for path in sorted((ROOT / 'api' / 'v2').glob('*.py')):
 print(json.dumps(registry.get_mcp_api_tools(['elitea_core']), default=str))
 '''
 
+# words of the descriptions that look like a tool name and are fields or a service prompt
+FIELDS = {'run_id', 'run_locked', 'run_settings', 'edit_skill_draft'}
+
 # tool: the arguments a model must send
 ADDED = {
     'delete_elitea_core_application': {'project_id', 'application_id'},
@@ -149,6 +153,23 @@ def test_the_settings_kept_in_meta_are_offered_by_name(published):
     assert {'step_limit', 'internal_tools', 'ignore_project_context', 'meta'} <= set(properties)
     limit = json.dumps(properties['step_limit'])
     assert '"minimum": 1' in limit and '"maximum": 999' in limit
+
+
+@pytest.mark.parametrize('name', ['post_elitea_core_predict', 'post_elitea_core_pipeline_run'])
+def test_a_background_run_names_the_tools_that_read_and_stop_it(published, name):
+    description = next(tool for tool in published if tool['value'] == name)['description']
+    for follow_up in ('get_elitea_core_task', 'delete_elitea_core_task'):
+        assert follow_up in description and follow_up in {tool['value'] for tool in published}
+
+
+def test_a_description_names_only_tools_that_exist(published):
+    tools = {tool['value'] for tool in published}
+    verbs = ('get|list|create|update|delete|add|send|execute|configure|run|post|put|patch|predict|fetch|find|search|read|'
+             'write|remove|set|edit|rename|attach|detach|link|start|stop|cancel|save|load|import|export|upload|download')
+    unknown = {(tool['value'], word) for tool in published
+               for word in re.findall(rf'\b(?:{verbs})_[a-z_-]+[a-z]', json.dumps([tool['description'], tool['args_schema']]))
+               if word not in tools and word not in tool['args_schema']['properties'] and word not in FIELDS}
+    assert not unknown
 
 
 def test_running_an_agent_offers_no_callback(published):

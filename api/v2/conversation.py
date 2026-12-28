@@ -22,10 +22,10 @@ class PromptLibAPI(api_tools.APIModeHandler):
         mcp_description="""
         USE to retrieve the full conversation record including its participants and recent messages in a single call.
 
-        DO NOT USE when you only need the message list without conversation metadata → use get_messages.
-        DO NOT USE to list all conversations → use list_conversations.
+        DO NOT USE when you only need the message list without conversation metadata → use get_elitea_core_messages.
+        DO NOT USE to list all conversations → use get_elitea_core_conversations.
 
-        Key distinction: this returns both the conversation record AND messages. get_messages returns only the
+        Key distinction: this returns both the conversation record AND messages. get_elitea_core_messages returns only the
         message list with richer filtering.
 
         Examples:
@@ -91,8 +91,8 @@ class PromptLibAPI(api_tools.APIModeHandler):
         USE to rename a conversation, add/change its system instructions, move it into a folder, or change its
         privacy setting.
 
-        DO NOT USE to send messages → use send_message.
-        DO NOT USE to change participant-level LLM settings → use configure_participant.
+        DO NOT USE to send messages → use post_elitea_core_messages.
+        DO NOT USE to change participant-level LLM settings → use patch_elitea_core_entity_settings.
 
         Folder movement: to move a conversation into folder 5: { 'folder_id': 5 }. To remove from folder:
         { 'folder_id': null }.

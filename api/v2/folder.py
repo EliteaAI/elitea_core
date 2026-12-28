@@ -98,7 +98,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
         USE to render the conversation sidebar (grouped mode), to list conversations inside a specific folder, or
         to paginate conversations by date group.
 
-        DO NOT USE for a flat conversation list without folder structure → use list_conversations instead.
+        DO NOT USE for a flat conversation list without folder structure → use get_elitea_core_conversations instead.
         DO NOT USE to get folder details only without conversations — this endpoint always returns conversations too.
 
         Mode selection guide:
@@ -580,8 +580,8 @@ class PromptLibAPI(api_tools.APIModeHandler):
         mcp_description="""
         USE to create a new folder for organizing conversations.
 
-        DO NOT USE to move a conversation into a folder → use update_conversation with folder_id.
-        DO NOT USE to rename or reorder an existing folder → use update_folder.
+        DO NOT USE to move a conversation into a folder → use put_elitea_core_conversation with folder_id.
+        DO NOT USE to rename or reorder an existing folder → use put_elitea_core_folder.
 
         Examples:
         1. Create folder at top: { 'name': 'Sprint 12' } → placed at top automatically.
@@ -637,7 +637,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
         USE to rename a folder or reorder it in the sidebar (e.g., after a drag-and-drop operation in the UI).
 
         DO NOT USE to delete a folder → use the folder DELETE endpoint.
-        DO NOT USE to move conversations between folders → use update_conversation with folder_id.
+        DO NOT USE to move conversations between folders → use put_elitea_core_conversation with folder_id.
 
         Reorder guidance: provide both position and neighbor_above_id/neighbor_below_id when available for most
         accurate placement. The backend will rebalance all positions automatically if needed.

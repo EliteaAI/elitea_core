@@ -33,9 +33,9 @@ class PromptLibAPI(api_tools.APIModeHandler):
         agents and pipelines.
 
         DO NOT USE when:
-        - You only have a numeric version_id → use get_version_details
-        - You need a list of agents → use list_agents
-        - You want to run an agent → use execute_agent
+        - You only have a numeric version_id → use get_elitea_core_version
+        - You need a list of agents → use get_elitea_core_applications
+        - You want to run an agent → use post_elitea_core_predict
 
         Agent vs. Pipeline in response:
         Check version_details.agent_type.

@@ -19,8 +19,8 @@ class PromptLibAPI(api_tools.APIModeHandler):
         USE to inspect a participant's current configuration in a conversation — including which agent version is 
         active, LLM settings overrides, and entity metadata.
         
-        DO NOT USE to list all participants in a conversation → that information is included in get_conversation. 
-        DO NOT USE to update participant settings → use configure_participant.
+        DO NOT USE to list all participants in a conversation → that information is included in get_elitea_core_conversation. 
+        DO NOT USE to update participant settings → use patch_elitea_core_entity_settings.
         
         Participant type guide (entity_name):
         - 'application' → an agent or pipeline; entity_meta.id = application_id

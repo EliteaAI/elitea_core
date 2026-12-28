@@ -28,9 +28,9 @@ class PromptLibAPI(api_tools.APIModeHandler):
         USE to add agents, pipelines, LLMs, toolkits, skills, or other users to an existing conversation so they can
         participate in the chat.
 
-        DO NOT USE when creating a conversation from scratch with initial participants → use create_conversation
+        DO NOT USE when creating a conversation from scratch with initial participants → use post_elitea_core_conversations
         with the participants field instead.
-        DO NOT USE to update existing participant settings → use configure_participant.
+        DO NOT USE to update existing participant settings → use patch_elitea_core_entity_settings.
 
         Agent vs Pipeline: both use entity_name: 'application'. The type (agent or pipeline) is determined by
         the application itself.
