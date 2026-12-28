@@ -1,6 +1,6 @@
 from traceback import format_exc
 
-from tools import api_tools, config as c, auth
+from tools import api_tools, config as c, auth, register_openapi
 
 from ...utils.skill_utils import get_agents_with_skill
 from ...utils.constants import PROMPT_LIB_MODE
@@ -9,6 +9,13 @@ from pylon.core.tools import log
 
 
 class PromptLibAPI(api_tools.APIModeHandler):
+    @register_openapi(
+        name="List agents that use a skill",
+        description="Returns the agents and pipelines in the project that have the given skill attached, with ids and names.",
+        tags=["elitea_core/skills"],
+        mcp_tool=True,
+        available_to_users=True,
+    )
     @auth.decorators.check_api(
         {
             "permissions": ["models.applications.applications.details"],

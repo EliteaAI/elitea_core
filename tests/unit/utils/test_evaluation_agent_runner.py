@@ -284,3 +284,52 @@ def test_usage_entity_omitted_defaults_to_none(runner):
 
     runner.run_agent(1, {'agent_type': 'openai'}, {'input': 'q'}, predict=predict)
     assert calls[0]['usage_entity'] is None
+
+
+# --- #7943: a failed model call that comes back as the agent's reply --------------
+
+MODEL_401 = "Error: Error code: 401 - {'error': {'message': 'litellm.AuthenticationError: ...'}}"
+RUN_FAILED = "The step 'model call' of LLM could not be completed. Open the run log or ask an administrator for details."
+
+
+def _reply_result(**extra):
+    return {'result': {'chat_history': [{'role': 'user', 'content': 'q'},
+                                        {'role': 'assistant', 'content': MODEL_401}], **extra}}
+
+
+def test_run_agent_run_failed_beats_the_reply(runner):
+    out = runner.run_agent(1, {'agent_type': 'openai'}, {'input': 'q'},
+                           predict=lambda **kw: _reply_result(error=None, run_failed=RUN_FAILED))
+    assert out['status'] == 'predict_error'
+    assert out['output'] is None
+    assert RUN_FAILED in out['error'] and 'AuthenticationError' in out['error']
+
+
+def test_run_agent_error_envelope_beats_the_reply(runner):
+    out = runner.run_agent(1, {'agent_type': 'openai'}, {'input': 'q'},
+                           predict=lambda **kw: _reply_result(error='model refused'))
+    assert out['status'] == 'predict_error'
+    assert out['output'] is None
+    assert 'model refused' in out['error']
+
+
+def test_run_agent_without_run_failed_still_scores_the_reply(runner):
+    # An indexer that predates run_failed: the case stays ok, as before
+    out = runner.run_agent(1, {'agent_type': 'openai'}, {'input': 'q'},
+                           predict=lambda **kw: _reply_result(error=None))
+    assert out['status'] == 'ok'
+    assert out['output'] == MODEL_401
+
+
+def test_run_failed_text_is_truncated(runner):
+    text = runner._run_failed_text({'result': {'chat_history': [], 'run_failed': 'x' * 2000}})
+    assert len(text) == runner._ERROR_TRUNCATE + 1
+
+
+def test_all_run_failed_cases_classify_agent_broken(utils_path, runner):
+    rules = load_utils_module(utils_path, 'eval_auto_rules')
+    outcome = runner.run_agent(1, {'agent_type': 'openai'}, {'input': 'q'},
+                               predict=lambda **kw: _reply_result(run_failed=RUN_FAILED))
+    executions = [{'status': outcome['status'], 'trajectory': {}}] * 3
+    reason = rules.classify_run({'status': 'finished'}, executions, 0.5)
+    assert reason == ('AGENT_BROKEN', '3 of 3 cases failed with an error')

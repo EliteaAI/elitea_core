@@ -1,7 +1,7 @@
 {
   "name": "elitea_core",
-  "version": "0.1120",
-  "ui_version": "0.4.2743",
+  "version": "0.1174",
+  "ui_version": "0.4.2785",
   "description": "Unified core plugin for Elitea core functionality",
   "depends_on": [
     "admin",

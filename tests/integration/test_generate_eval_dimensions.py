@@ -748,3 +748,36 @@ def test_an_agent_without_tools_passes_an_empty_list(api):
 
     assert status == 200
     assert generate_app_utils.last_build_kwargs['agent_tools'] == []
+
+
+# EL-7889: the draft is asked for through the structured path (forced tool / JSON schema + retries)
+
+def test_el_7889_output_schema_is_the_response_model_without_server_fields(api):
+    from jsonschema import Draft202012Validator
+
+    module, *_rest = api
+    module.request.json = {'application_id': 1}
+    handler = module.PromptLibAPI()
+    handler.module = _Handler(predict_result=_thinking_result(json.dumps(_VALID_DRAFT)))
+
+    _payload, status = handler.post(1)
+
+    assert status == 200
+    schema = handler.module.calls[0]['output_schema']
+    assert set(schema['properties']) == {'dimensions'}
+    assert 'version_id' not in schema.get('required', [])
+    Draft202012Validator.check_schema(schema)
+    Draft202012Validator(schema).validate(_VALID_DRAFT)
+
+
+def test_el_7889_prose_after_the_retries_keeps_todays_422(api):
+    module, *_rest = api
+    module.request.json = {'application_id': 1}
+    handler = module.PromptLibAPI()
+    handler.module = _Handler(predict_result=_continued_result('I am the support agent, how can I help?'))
+
+    payload, status = handler.post(1)
+
+    assert status == 422
+    assert payload['error'] == 'LLM returned unparseable output'
+    assert 'output_schema' in handler.module.calls[0]

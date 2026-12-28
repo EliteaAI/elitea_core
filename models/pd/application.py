@@ -359,6 +359,12 @@ class ApplicationUpdateModel(ApplicationArgsForwardingModel):
     webhook_secret: Optional[SecretString] = None
 
 
+class ApplicationMcpUpdateModel(BaseModel):
+    """The agent's own fields. A version is not taken here: its full-replace defaults would blank what a model omits."""
+    name: Optional[str] = Field(None, min_length=1, max_length=32)
+    description: Optional[str] = None
+
+
 class ApplicationCreateModel(ApplicationBaseModel, ApplicationArgsForwardingModel):
     model_config = ConfigDict(
         from_attributes=True,

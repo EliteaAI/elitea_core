@@ -2,7 +2,7 @@ from flask import request
 from pydantic import BaseModel, ValidationError
 
 from sqlalchemy.orm import selectinload, joinedload
-from tools import api_tools, config as c, db, auth
+from tools import api_tools, config as c, db, auth, register_openapi
 
 from ...models.all import Application, ApplicationVersion
 from ...models.pd.application import ApplicationDetailModel
@@ -18,6 +18,14 @@ class DefaultVersionUpdateModel(BaseModel):
 
 
 class PromptLibAPI(api_tools.APIModeHandler):
+    @register_openapi(
+        name="Set the default version of an agent or pipeline",
+        description="Marks an existing version as the application's default by storing its id in meta.default_version_id. The change applies to the application across conversations. The version must belong to this application.",
+        request_body=DefaultVersionUpdateModel,
+        tags=["elitea_core/applications"],
+        mcp_tool=True,
+        available_to_users=True,
+    )
     @auth.decorators.check_api(
         {
             "permissions": ["models.applications.version.update"],

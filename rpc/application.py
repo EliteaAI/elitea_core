@@ -44,8 +44,8 @@ from ..models.pd.admission import ENTRY_EDITOR_CHAT, ENTRY_INDEX_ON_DEMAND, ENTR
 from ..utils.mandate_admission import take_trigger_admission
 from ..utils.admission import CREDENTIAL_FREE, strip_platform_fields
 from ..utils.credential_slots import (
-    has_free_form_secret, has_secret_template, is_credential_type, mark_free_form_secret, mask_credential_values,
-    mask_schema_secrets,
+    has_free_form_secret, has_secret_template, is_credential_type, mark_free_form_secret,
+    mask_credential_values, mask_schema_secrets,
 )
 from ..utils.governance import is_governed
 from ..utils.exceptions import (
@@ -61,12 +61,14 @@ from ..utils.project_capabilities import ranking_offer_of, registry_of
 from ..utils.publish_utils import get_default_agent_validation_rules
 from ..utils.conversation_starters_utils import import_starters_errors
 from ..utils.skill_utils import (
-    detach_skills_for_entity_versions, delete_skill, SkillNotFoundError, SkillPublishedError,
+    detach_skills_for_entity_versions, delete_skill, published_agent_skill_ids, SkillNotFoundError,
+    SkillPublishedError, SkillUsedByPublishedAgentsError,
 )
 from ..models.skill import Skill, SkillVersion
 from ..utils.predict_utils import generate_predict_payload, PredictPayloadError, get_predict_base_url, \
     get_public_base_url, get_predict_token_and_session, get_session_cookie_name, resolve_request_user_id, \
-    load_context_settings_from_conversation, user_input_preview, inject_stored_logins
+    load_context_settings_from_conversation, user_input_preview, inject_stored_logins, \
+    inject_toolkit_run_logins, mcp_tokens_with_saved_login
 from ..utils.application_utils_general import deep_update
 from ..models.enums.all import PublishStatus, ToolEntityTypes
 from ..utils.searches import get_search_options_one_entity
@@ -479,6 +481,7 @@ class RPC:
                     authoring: bool = False,
                     unattended: bool = False,
                     owner_absent: bool = False,
+                    artifact_files: bool = True,
                     ) -> dict:
         if start_event_content is None:
             start_event_content = {}
@@ -637,6 +640,7 @@ class RPC:
                 project_skills=project_skills,
                 skill_argument=skill_argument,
                 auto_approve_sensitive_actions=auto_approve_sensitive_actions,
+                artifact_files=artifact_files,
             )
             if routing_projection is not None:
                 payload['routing_projection'] = routing_projection
@@ -949,9 +953,11 @@ class RPC:
             user_id = resolve_request_user_id()
 
         try:
-            # (#7228 follow-up) under enforce the participants are prefetched, so admission decides each with the chat
+            # The participants are prefetched whatever the governance mode: under enforce admission decides each with the
+            # chat (#7228 follow-up), and in every mode the stored logins of the credentials nested in them (a pipeline
+            # participant's own Dataverse toolkit) can only get their access tokens from the prefetched toolkits
             payload: dict = generate_predict_payload(parsed, user_id=user_id, sid=sid, is_system_user=is_system_user, skip_expansion=skip_expansion, return_chat_history=return_chat_history, chat_skills=chat_skills, invoked_skills=invoked_skills, project_skills=project_skills,
-                                                     prefetch_participants=is_governed(self))
+                                                     prefetch_participants=True)
             if routing_projection is not None:
                 payload['routing_projection'] = routing_projection
             if output_schema:
@@ -1292,31 +1298,13 @@ class RPC:
                 versions = deduplicated_versions
 
                 if not any(v['name'] == 'base' for v in versions):
-                    if len(versions) == 1:
-                        # Single version - just rename it to 'base' instead of duplicating
-                        original_name = versions[0].get('name', 'unknown')
-                        set_base(versions[0])
-                        log.info(f"[IMPORT] No 'base' version found for '{payload.get('name', '')}'. "
-                                 f"Renamed version '{original_name}' to 'base'.")
-                    else:
-                        # Multiple versions - duplicate one as 'base'
-                        # Sort by created_at if available (JSON export), otherwise use last in list
-                        versions_with_dates = [v for v in versions if v.get('created_at')]
-                        if versions_with_dates:
-                            source = sorted(
-                                versions_with_dates,
-                                key=lambda x: parser.parse(x['created_at']),
-                                reverse=False
-                            )[-1]
-                        else:
-                            source = versions[-1]
-                        latest_version = deepcopy(source)
-                        source_version_name = latest_version.get('name', 'unknown')
-                        set_base(latest_version)
-                        # Insert base as the first version so it becomes the default
-                        versions.insert(0, latest_version)
-                        log.info(f"[IMPORT] No 'base' version found for '{payload.get('name', '')}'. "
-                                 f"Created 'base' version from '{source_version_name}'.")
+                    versions_with_dates = [v for v in versions if v.get('created_at')]
+                    newest = sorted(versions_with_dates, key=lambda v: parser.parse(v['created_at']))[-1] \
+                        if versions_with_dates else versions[-1]
+                    log.info(f"[IMPORT] No 'base' version found for '{payload.get('name', '')}'. "
+                             f"Renamed version '{newest['name']}' to 'base'.")
+                    set_base(newest)
+                    versions = [newest, *(v for v in versions if v is not newest)]
 
                 payload['versions'] = versions
 
@@ -1482,7 +1470,7 @@ class RPC:
                 row[0] for row in session.query(SkillVersion.skill_id).filter(
                     SkillVersion.status.in_((PublishStatus.published, PublishStatus.embedded))
                 ).distinct().all()
-            }
+            } | published_agent_skill_ids(session)
             counts['skills'] = {
                 'count': len(skill_ids),
                 'blocked': sum(1 for skill_id in skill_ids if skill_id in blocked_skills),
@@ -1501,7 +1489,7 @@ class RPC:
 
     @web.rpc("skills_delete_all")
     def skills_delete_all(self, project_id: int, time_budget: float = None) -> dict:
-        """Bulk project data delete (#7242): every skill of the project; published or embedded ones are skipped.
+        """Bulk project data delete (#7242): every skill; those published or used by published agents are skipped.
 
         Stops once time_budget seconds have passed; the ones not reached are returned as remaining.
         """
@@ -1516,7 +1504,7 @@ class RPC:
             try:
                 delete_skill(project_id, skill_id)
                 deleted += 1
-            except SkillPublishedError:
+            except (SkillPublishedError, SkillUsedByPublishedAgentsError):
                 skipped += 1
             except SkillNotFoundError:
                 continue
@@ -2038,6 +2026,10 @@ class RPC:
         except Exception as e:
             log.warning(f"Failed to resolve internal MCP toolkit for test: {e}")
 
+        # A saved Microsoft/OAuth login answers the test like a browser token; the secrets never go to the runtime
+        if not platform_read:
+            inject_toolkit_run_logins(data, project_id, user_id)
+
         # Get project-specific auth_token from secrets (not exposed to user)
         try:
             data['project_auth_token'], data['auth_session'] = get_predict_token_and_session(
@@ -2270,6 +2262,10 @@ class RPC:
         """
         if start_event_content is None:
             start_event_content = {}
+        # as in test_toolkit_tool_sio: the caller never sets the run id or anything else only Main may set (#7191)
+        removed = strip_platform_fields(data)
+        if removed:
+            log.warning("test_mcp_connection_sio: platform fields removed from the caller's data: %s", removed)
 
         # Generate unique IDs for tracking
         data['message_id'] = data.get('message_id', str(uuid4()))
@@ -2500,6 +2496,10 @@ class RPC:
         """
         if start_event_content is None:
             start_event_content = {}
+        # as in test_toolkit_tool_sio: the caller never sets the run id or anything else only Main may set (#7191)
+        removed = strip_platform_fields(data)
+        if removed:
+            log.warning("mcp_sync_tools_sio: platform fields removed from the caller's data: %s", removed)
 
         # Generate unique IDs for tracking
         data['message_id'] = data.get('message_id', str(uuid4()))
@@ -2549,6 +2549,13 @@ class RPC:
             self.context.sio.enter_room(sid, room)
 
         log.debug(f"MCP sync tools request: url={data.get('url')}, project_id={project_id}")
+
+        login_reference = data.pop('mcp_login_configuration', None)
+        if login_reference:
+            data['mcp_tokens'] = mcp_tokens_with_saved_login(
+                data['url'], login_reference, data.get('mcp_tokens'), project_id, data.get('user_id'),
+                data.get('toolkit_type'),
+            )
 
         # Prepare kwargs without stream_id and message_id since they're passed as args
         task_kwargs = {k: v for k, v in data.items() if k not in ['stream_id', 'message_id']}
@@ -2921,6 +2928,7 @@ class RPC:
         application_id: int,
         version_id: int,
         user_id: int,
+        llm_project_id: Optional[int] = None,
         **kwargs
     ) -> dict:
         try:
@@ -2928,7 +2936,8 @@ class RPC:
                 project_id=project_id,
                 application_id=application_id,
                 version_id=version_id,
-                user_id=user_id
+                user_id=user_id,
+                llm_project_id=llm_project_id,
             )
         except (ApplicationVersionNonFoundError, ApplicationToolExpandedError) as e:
             return {'error': str(e)}

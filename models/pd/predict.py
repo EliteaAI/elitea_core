@@ -1,7 +1,7 @@
 import mimetypes
 import uuid
 from pathlib import Path
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any, List, Literal
 from uuid import UUID
 from pydantic import BaseModel, Field, field_validator, model_validator, ValidationInfo, ConfigDict
 from tools import db, VaultClient
@@ -12,13 +12,17 @@ from .attachment import AttachmentMessageItemPredict
 from .participant_settings import EntitySettingsLlm
 
 
-class ApplicationPredictRequest(BaseModel):
-    project_id: Optional[int] = None
-    callback_url: Optional[str] = None
-    callback_headers: Optional[Dict[str, str]] = None
+class ApplicationPredictMcpRequest(BaseModel):
+    """What a model may send."""
     async_mode: Optional[bool] = False
     user_input: Optional[str] = None
     return_chat_history: bool = False
+
+
+class ApplicationPredictRequest(ApplicationPredictMcpRequest):
+    project_id: Optional[int] = None
+    callback_url: Optional[str] = None
+    callback_headers: Optional[Dict[str, str]] = None
 
     model_config = ConfigDict(
         json_schema_extra={
@@ -202,14 +206,27 @@ class SioContinuePredictModel(BaseModel):
         return self
 
 
-class SioRegenerateModel(BaseModel):
-    payload: dict
-    sid: str
-    question_id: str
-    conversation_uuid: Optional[str]
-    updated_items: Optional[List[dict]] = None
-    # Each entry: {"uuid": "<item uuid>", "content": "<new text content>"}
-    # Only TextMessageItem is supported for now;
+MAX_EDIT_MESSAGE_CHARS = 200_000
+
+
+class EditedTextMessageItem(BaseModel):
+    uuid: UUID
+    item_type: Literal['text_message'] = 'text_message'
+    content: str = Field(max_length=MAX_EDIT_MESSAGE_CHARS)
+
+
+class RegenerateMcpModel(BaseModel):
+    """What a model may send: the socket and the ids around the message are the server's."""
+    updated_items: Optional[List[EditedTextMessageItem]] = Field(
+        default=None, description="Edited text of the question, by message item uuid. Omit to retry it unchanged.")
+
+
+class SioRegenerateModel(RegenerateMcpModel):
+    payload: dict = Field(default_factory=dict)
+    sid: Optional[str] = None
+    question_id: Optional[str] = None
+    conversation_uuid: Optional[str] = None
+    mentioned_user_ids: Optional[List[int]] = None
 
 
 class SioPredictContinueModel(BaseModel):

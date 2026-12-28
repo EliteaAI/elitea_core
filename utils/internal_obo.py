@@ -178,7 +178,33 @@ ENDPOINT_OPERATIONS = {
     ("POST", "elitea_core/builder_apply/{mode}/{project_id}"): "build",
     # (#7222) the Builder's pipeline validator: checks a YAML, writes nothing
     ("POST", "elitea_core/validate_pipeline/{mode}/{project_id}"): "read",
+    # (#8044) the MCP tools added for agents and skills; a plain edit is `build`, starting a model is `run`.
+    ("POST", "elitea_core/skill/{mode}/{project_id}/{skill_id}"): "build",
+    ("PATCH", "elitea_core/skill_default_version/{mode}/{project_id}/{skill_id}"): "build",
+    ("PATCH", "elitea_core/skill_file/{mode}/{project_id}/{skill_id}/{version_id}/{path}"): "build",
+    ("PUT", "elitea_core/skill_file/{mode}/{project_id}/{skill_id}/{version_id}/{path}"): "build",
+    ("POST", "elitea_core/attach_public_skill/{mode}/{project_id}"): "build",
+    ("POST", "elitea_core/skill_import/{mode}/{project_id}"): "build",
+    ("PUT", "elitea_core/index_config/{mode}/{project_id}/{toolkit_id}/{index_name}"): "build",
+    ("PATCH", "elitea_core/default_version/{mode}/{project_id}/{application_id}"): "build",
+    ("PATCH", "elitea_core/version_tags/{mode}/{project_id}/{application_id}/{version_id}"): "build",
+    ("PATCH", "elitea_core/skill_version_tags/{mode}/{project_id}/{skill_id}/{version_id}"): "build",
+    ("PATCH", "elitea_core/message/{mode}/{project_id}/{message_group_uid}"): "build",
+    ("POST", "elitea_core/toolkit_load_tools/{mode}/{project_id}/{toolkit_id}"): "build",
+    ("POST", "elitea_core/predict/{mode}/{project_id}/{version_id}"): "run",
+    ("POST", "elitea_core/pipeline_run/{mode}/{project_id}"): "run",
+    ("POST", "elitea_core/regenerate/{mode}/{project_id}/{message_group_uuid}"): "run",
 }
+# (#8044) MCP-exposed writes left out of the map on purpose: a run token is refused them until the platform decides how
+# destructive operations are classified. The startup check does not report them.
+REFUSED_FOR_RUNS = frozenset({
+    ("DELETE", "elitea_core/conversation/{mode}/{project_id}/{conversation_id}"),
+    ("DELETE", "elitea_core/message/{mode}/{project_id}/{message_group_uid}"),
+    ("DELETE", "elitea_core/skill_file/{mode}/{project_id}/{skill_id}/{version_id}/{path}"),
+    ("DELETE", "elitea_core/task/{mode}/{project_id}/{message_group_uuid}"),
+    ("DELETE", "elitea_core/tool/{mode}/{project_id}/{tool_id}"),
+    ("DELETE", "elitea_core/version/{mode}/{project_id}/{application_id}/{version_id}"),
+})
 # Credential material on the model path (#7228, C9-SEC-21). Every MCP-exposed route is ``material_in`` (its request
 # carries a secret value), ``material_out`` (its answer returns one) or ``none``. Derived from the OpenAPI registry: a
 # request or response schema with a secret-typed field (``format: password`` or ``writeOnly``, what ``SecretStr``
@@ -1133,6 +1159,19 @@ def projects_named_in(values) -> list:
     return found
 
 
+# Body fields that hold the arguments of an external system: a ``project_id`` in them is not an Elitea project (the one
+# of a TestRail index configuration is TestRail's). Such a route may act only on the project in its URL.
+EXTERNAL_ARGUMENT_FIELDS = {
+    ("PUT", "elitea_core/index_config/{mode}/{project_id}/{toolkit_id}/{index_name}"): ("configuration",),
+}
+
+
+def platform_arguments(method, path, arguments) -> dict:
+    """The arguments ``check_targets`` reads: without the fields that belong to an external system."""
+    external = EXTERNAL_ARGUMENT_FIELDS.get((str(method or "").upper(), endpoint_key(path)), ())
+    return {name: value for name, value in arguments.items() if name not in external}
+
+
 def check_targets(values, target, tool_name) -> None:
     """Refuse (``INTERNAL_TARGET_DENIED``) a call under a run token whose arguments name a project outside the
     token's ``tgt`` (e.g. a participant's ``entity_meta.project_id``); recorded. No run token: nothing is read."""
@@ -1153,13 +1192,16 @@ def check_targets(values, target, tool_name) -> None:
 
 
 def unmapped_writes(api_tools) -> list:
-    """The MCP-exposed writes (``openapi_registry.get_mcp_api_tools()``) the operation map does not know: each is
-    refused at run time. Checked at startup so a map that lags the registry shows up in the log, not in a chat."""
+    """The MCP-exposed writes (``openapi_registry.get_mcp_api_tools()``) neither in the operation map nor in
+    ``REFUSED_FOR_RUNS``: each is refused at run time by omission. Checked at startup so a map that lags the registry
+    shows up in the log, not in a chat."""
     missing = []
     for tool in api_tools or []:
-        method = str(tool.get("method", "")).upper()
-        if method and method not in READ_METHODS and operation_of(method, tool.get("path")) is None:
-            missing.append(f"{method} {endpoint_key(tool.get('path'))}")
+        method, key = str(tool.get("method", "")).upper(), endpoint_key(tool.get("path"))
+        if not method or method in READ_METHODS or (method, key) in REFUSED_FOR_RUNS:
+            continue
+        if operation_of(method, key) is None:
+            missing.append(f"{method} {key}")
     return sorted(set(missing))
 
 

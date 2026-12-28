@@ -4,6 +4,7 @@ from tools import VaultClient, serialize, this
 
 from ..models.pd.chat import ApplicationChatRequest
 from ..models.pd.llm import llm_settings_family_conflict
+from ..utils.draft_llm_utils import resolve_model
 from ..utils.pipeline_utils import validate_yaml_from_str
 from ..utils.run_id import task_run_id
 from ..utils.predict_utils import generate_predict_payload, PredictPayloadError, user_input_preview
@@ -50,6 +51,13 @@ class Method:
             if llm_settings:
                 default_model.update({k: v for k, v in llm_settings.items() if v is not None})
             llm_settings = default_model
+
+        # A model shared from another project is looked up in the caller's project unless its own one is named, and
+        # its capabilities are then lost
+        if llm_settings.get("model_project_id") is None and not llm_settings.get("selection"):
+            _, owning_project_id = resolve_model(project_id, llm_settings["model_name"])
+            if owning_project_id is not None:
+                llm_settings = {**llm_settings, "model_project_id": owning_project_id}
 
         # Normalize temperature/reasoning_effort against the resolved model's actual
         # capabilities, and re-resolve if model_name is no longer available (issue #5821).

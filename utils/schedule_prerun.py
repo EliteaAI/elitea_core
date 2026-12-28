@@ -198,7 +198,7 @@ def check_saved_logins(project_id: int, schedule, expanded: dict) -> str | None:
                 continue
             seen.add(uuid_)
             # Only this credential is checked; the toolkit URL stays, so an MCP login can be matched to its server
-            settings = {key: credential, 'url': (tool.get('settings') or {}).get('url')}
+            settings = {key: credential, **_server_fields(tool)}
             row = _connection_row(project_id, schedule.created_by, {**tool, 'settings': settings}, True)
             # A login never saved is not "lost": a schedule may wait for it (#7304); a webhook was refused at save
             if row.get('login') == LOGIN_EXPIRED or (row.get('login') == LOGIN_GONE and _was_tracked(schedule, uuid_)):
@@ -206,12 +206,17 @@ def check_saved_logins(project_id: int, schedule, expanded: dict) -> str | None:
     return None
 
 
+def _server_fields(tool: dict) -> dict:
+    settings = tool.get('settings') or {}
+    return {key: settings[key] for key in ('url', 'server_name') if key in settings}
+
+
 SAVED_LOGIN_RENEWED = "the saved login's token was refused and has been renewed; the next run will use it"
 
 
 def recheck_rejected_login(project_id: int, schedule, version_id: int, sign_in: dict) -> tuple[str | None, str]:
     """(login state, run reason) when the toolkit that asked to sign in has a saved login, else (None, '') (#7859)."""
-    from .stored_oauth_tokens import MCP_LOGIN_KEY, canonical_resource  # pylint: disable=C0415
+    from .stored_oauth_tokens import MCP_LOGIN_KEY, canonical_resource, mcp_server_url  # pylint: disable=C0415
     from .subagent_prefetch import expand_version_for_runtime  # pylint: disable=C0415
     expanded = expand_version_for_runtime(project_id, schedule.application_id, version_id, schedule.created_by)
     if 'error' in expanded:
@@ -222,12 +227,13 @@ def recheck_rejected_login(project_id: int, schedule, version_id: int, sign_in: 
         credential = settings.get(MCP_LOGIN_KEY)
         if not isinstance(credential, dict) or not credential.get('configuration_uuid'):
             continue
-        same_url = url and settings.get('url') and canonical_resource(url) == canonical_resource(settings['url'])
+        tool_url = mcp_server_url(tool)
+        same_url = url and tool_url and canonical_resource(url) == canonical_resource(tool_url)
         if not same_url and name not in (tool.get('toolkit_name'), tool.get('name')):
             continue
         # The server refused the cached token: only a refresh past the cache tells a revoke from a stale token
         row = _connection_row(project_id, schedule.created_by,
-                              {**tool, 'settings': {MCP_LOGIN_KEY: credential, 'url': settings.get('url')}},
+                              {**tool, 'settings': {MCP_LOGIN_KEY: credential, **_server_fields(tool)}},
                               True, fresh=True)
         state = row.get('login')
         if state == LOGIN_EXPIRED and getattr(schedule, 'id', None) is not None:
@@ -355,20 +361,22 @@ def run_prerun_check(project_id: int, schedule, run_id: int) -> PreRunResult:
 
 CONNECTION_OK, CONNECTION_SIGN_IN, CONNECTION_UNSUPPORTED = 'ok', 'sign_in_required', 'unsupported'
 LOGIN_OK, LOGIN_EXPIRED, LOGIN_GONE = 'ok', 'expired', 'gone'
-LOGIN_TRANSIENT, LOGIN_UNSUPPORTED = 'transient', 'unsupported'
+LOGIN_TRANSIENT, LOGIN_UNSUPPORTED, LOGIN_NO_APP = 'transient', 'unsupported', 'no_app'
 CREDENTIAL_EXPIRED = 'credential_expired'
 CONNECTIONS_CHANGED = 'connections_changed'
 NO_SAVED_LOGIN = 'no saved login: sign in on the credential'
 LOGIN_EXPIRED_TEXT = 'the saved login stopped working: sign in again'
 LOGIN_TRANSIENT_TEXT = 'the saved login could not be checked now; try again'
 LOGIN_UNSUPPORTED_TEXT = 'this credential cannot keep a saved login'
+LOGIN_NO_APP_TEXT = "the saved login uses the administrator's OAuth app of this MCP server, which is not configured now"
 # Shared with the risk scan, so one condition has one wording
 BROWSER_ONLY_TEXT = ('Webhooks cannot wait for a sign-in; use a toolkit with a saved login '
                      '(for MCP: a Team or Private MCP login instead of "Browser only").')
+NO_REFRESH_SERVER_TEXT = 'this MCP server supports the browser sign-in only, so it works in chats only'
 MCP_LOGIN_MISMATCH_TEXT = 'has a saved login for a different MCP server URL; pick the login made for this server'
 DELEGATED_TEXT = "acts with the signed-in person's Microsoft account; unattended runs cannot use it"
 LOGIN_TEXTS = {LOGIN_EXPIRED: LOGIN_EXPIRED_TEXT, LOGIN_GONE: NO_SAVED_LOGIN, LOGIN_TRANSIENT: LOGIN_TRANSIENT_TEXT,
-               LOGIN_UNSUPPORTED: LOGIN_UNSUPPORTED_TEXT}
+               LOGIN_UNSUPPORTED: LOGIN_UNSUPPORTED_TEXT, LOGIN_NO_APP: LOGIN_NO_APP_TEXT}
 
 
 def check_stored_login(project_id: int, owner_id: int, settings_key: str, configuration_uuid: str,
@@ -381,7 +389,7 @@ def check_stored_login(project_id: int, owner_id: int, settings_key: str, config
     """
     from .mcp_oauth import refresh_token  # late: pulls in requests
     from .stored_login_store import load_login  # pylint: disable=C0415
-    from .stored_oauth_tokens import LOGIN_RESOLVERS, StoredLoginExpired, get_access_token
+    from .stored_oauth_tokens import LOGIN_RESOLVERS, StoredLoginExpired, get_access_token, with_effective_client
     credential_type = settings_key.removesuffix('_configuration')
     try:
         login_data = load_login(project_id, owner_id, configuration_uuid, credential_type,
@@ -394,6 +402,8 @@ def check_stored_login(project_id: int, owner_id: int, settings_key: str, config
     login = LOGIN_RESOLVERS[settings_key](login_data)
     if login is None:
         return LOGIN_UNSUPPORTED
+    if login.get('mcp') and not with_effective_client(login_data).get('client_id'):
+        return LOGIN_NO_APP
     if not refresh:
         return LOGIN_OK
     from tools import this  # pylint: disable=C0415
@@ -402,7 +412,8 @@ def check_stored_login(project_id: int, owner_id: int, settings_key: str, config
         from .mcp_saved_login import discovered_token_endpoints  # pylint: disable=C0415
         token = get_access_token(this.module.get_redis_client(), login_data, login, refresh_token,
                                  save_fn=make_rotation_saver(rpc_tools.RpcMixin().rpc.timeout(5)),
-                                 discover_fn=discovered_token_endpoints, fresh=fresh)
+                                 discover_fn=discovered_token_endpoints,
+                                 fresh=fresh or login_data.get('token_kind') == 'access')
     except StoredLoginExpired:
         if settings_key == 'mcp_login_configuration':
             _drop_dead_login(project_id, configuration_uuid, credential_type, login_data['refresh_token'])
@@ -421,9 +432,9 @@ def _browser_only(tool: dict) -> bool:
     """A toolkit that signs in only through a browser: remote MCP, OpenAPI with OAuth."""
     type_, settings = tool.get('type') or '', tool.get('settings') or {}
     if type_ == 'mcp' or type_.startswith('mcp_') or (tool.get('meta') or {}).get('mcp'):
-        from .internal_tools import _INTERNAL_MCP_ENDPOINT_RE  # pylint: disable=C0415
-        # the platform's own MCP servers authenticate with the run token, no person
-        return not _INTERNAL_MCP_ENDPOINT_RE.search(str(settings.get('url') or ''))
+        from .toolkit_meta import mcp_runs_unattended  # pylint: disable=C0415
+        # The platform's own MCP, or a plain MCP without OAuth, needs nobody; others need a saved login (#7986)
+        return not mcp_runs_unattended(type_, settings)
     if type_ == 'openapi':
         return any(isinstance(value, dict) and value.get('oauth_discovery_endpoint') for value in settings.values()) \
             or bool(settings.get('oauth_discovery_endpoint'))
@@ -438,9 +449,12 @@ def _credentials(tool: dict) -> list:
 
 def _connection_row(project_id: int, owner_id: int, tool: dict, refresh: bool, fresh: bool = False) -> dict:
     from .credential_decision import DELEGATED_AUTH_MODE  # pylint: disable=C0415
-    from .stored_oauth_tokens import STATIC_LOGIN_RESOLVERS, UNATTENDED_LOGIN_TYPES, mcp_login_fits_tool  # pylint: disable=C0415
+    from .stored_oauth_tokens import (  # pylint: disable=C0415
+        STATIC_LOGIN_RESOLVERS, UNATTENDED_LOGIN_TYPES, mcp_login_fits_tool, saved_login_supported)
     name = tool.get('name') or tool.get('toolkit_name') or tool.get('type')
     row = {'toolkit': name, 'toolkit_type': tool.get('type'), 'status': CONNECTION_OK, 'reason': None}
+    if not saved_login_supported(tool):
+        return {**row, 'status': CONNECTION_UNSUPPORTED, 'reason': NO_REFRESH_SERVER_TEXT}
     credentials = _credentials(tool)
     for key, credential in credentials:
         row.update(credential_uuid=credential['configuration_uuid'], credential_type=key.removesuffix('_configuration'),
@@ -454,7 +468,7 @@ def _connection_row(project_id: int, owner_id: int, tool: dict, refresh: bool, f
         if key in UNATTENDED_LOGIN_TYPES and credential.get(login_field):
             state = check_stored_login(project_id, owner_id, key, credential['configuration_uuid'], refresh, fresh)
             if state != LOGIN_OK:
-                status = CONNECTION_UNSUPPORTED if state == LOGIN_UNSUPPORTED else CONNECTION_SIGN_IN
+                status = CONNECTION_UNSUPPORTED if state in (LOGIN_UNSUPPORTED, LOGIN_NO_APP) else CONNECTION_SIGN_IN
                 return {**row, 'status': status, 'reason': LOGIN_TEXTS[state], 'login': state}
             row['login'] = LOGIN_OK
     # An MCP toolkit with an OK saved login signs in without a browser
@@ -496,6 +510,21 @@ def check_connections(project_id: int, application_id: int, version_id: int, own
         log.exception('Connections check of version %s failed', version_id)
         return {'rows': [{'toolkit': None, 'status': CONNECTION_SIGN_IN, 'reason': PRERUN_FAILED}],
                 'credential_refs': None}
+
+
+def rows_with_lost_login(project_id: int, user_id: int, tools: list, fresh: bool = False):
+    """Rows of the expanded toolkits whose saved login is missing or refused, checked one by one as they are read."""
+    for tool in tools:
+        row = _connection_row(project_id, user_id, tool, refresh=True, fresh=fresh)
+        if row.get('login') in (LOGIN_EXPIRED, LOGIN_GONE) and row.get('credential_uuid'):
+            yield row
+
+
+def version_tools(project_id: int, application_id: int, version_id: int, user_id: int) -> list:
+    """The expanded toolkits of a version and its sub-agents; empty when it cannot be expanded."""
+    from .subagent_prefetch import expand_version_for_runtime  # pylint: disable=C0415
+    expanded = expand_version_for_runtime(project_id, application_id, version_id, user_id)
+    return [] if 'error' in expanded else _runtime_tools(project_id, expanded, user_id)
 
 
 def connections_ready(result: dict) -> bool:

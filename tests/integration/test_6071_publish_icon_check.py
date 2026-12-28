@@ -149,6 +149,7 @@ def pu():
             if not hasattr(tools_mod, attr):
                 setattr(tools_mod, attr, default)
 
+    _load('utils.discovery_switch', 'utils/discovery_switch.py')
     return _load('utils.publish_utils', 'utils/publish_utils.py')
 
 

@@ -41,7 +41,7 @@ class ImportVersionModel(BaseModel):
 class SelfImportToolSettings(BaseModel):
     import_uuid: str
     import_version_uuid: str
-    variables: List[dict]
+    variables: List[dict] = Field(default_factory=list)
 
 
 class ApplicationImportToolSettings(BaseModel):
@@ -94,6 +94,7 @@ class ApplicationToolImportModel(ToolImportModelBase):
 class OtherToolImportModel(ToolImportModelBase):
     type: str = Field(pattern=r'^(?!application).*')
     settings: dict
+    selected_tools: Optional[list] = None
 
     model_config = ConfigDict(regex_engine='python-re')
 

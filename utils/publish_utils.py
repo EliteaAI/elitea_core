@@ -40,6 +40,7 @@ from .create_utils import create_application, create_version
 from .export_import import PUBLISHED_PIPELINES_META_KEY, PUBLISHED_TOOLKITS_META_KEY, export_version_toolkit
 from .trigger_write_rule import strip_trigger_secrets
 from .toolkit_meta import drop_index_schedules
+from .discovery_switch import DISCOVERY_OFF_KEY, is_discovery_off, with_discovery_switch
 from .llm_judge import run_llm_judge
 from .utils import get_public_project_id
 from .category_utils import apply_category_to_tag_dicts, is_valid_category
@@ -75,6 +76,7 @@ _META_ALLOWLIST = frozenset({
     'internal_tools',
     'step_limit',
     'icon_meta',
+    DISCOVERY_OFF_KEY,
 })
 
 
@@ -1344,6 +1346,21 @@ def publish_first_version(
 # Additional version on existing public Application
 # ---------------------------------------------------------------------------
 
+def follow_newest_published_switch(session, application) -> None:
+    """Hold a published copy's stub default version back exactly when its newest published version is (#8019): the
+    public project discovers the copy by that stub, and the hub presents the copy by its newest published version.
+    An agent published in place has no source project and a real ``base`` version, which is left alone."""
+    if application is None or application.shared_owner_id is None:
+        return
+    versions = session.query(ApplicationVersion).filter(ApplicationVersion.application_id == application.id).all()
+    stub = next((version for version in versions if version.name == 'base'), None)
+    published = [version for version in versions if version.status == PublishStatus.published]
+    if stub is None or not published:
+        return
+    newest = max(published, key=lambda version: version.id)
+    stub.meta = with_discovery_switch(stub.meta, is_discovery_off(newest.meta))
+
+
 def publish_additional_version(
     public_project_id: int,
     public_app_id: int,
@@ -1371,6 +1388,8 @@ def publish_additional_version(
 
         new_version = create_version(model, application=application, session=session)
         new_version.status = PublishStatus.published
+        session.flush()
+        follow_newest_published_switch(session, application)
         result = {
             'application_id': application.id,
             'version_id': new_version.id,
@@ -1451,6 +1470,8 @@ def delete_public_version(
                     "[PUBLISH] Removed empty public app shell %d after unpublish",
                     app_id,
                 )
+        else:
+            follow_newest_published_switch(session, session.query(Application).get(app_id))
 
         session.commit()
 
@@ -1464,8 +1485,9 @@ def delete_inplace_admin_version(
     """Delete an in-place admin-published version (Bug #4643 flow).
 
     Hard-deletes ONLY the published version row + cascades embedded
-    sub-agents.  Never touches the parent Application, the ``base``
-    version, or any non-published siblings (drafts).
+    sub-agents.  Never touches the parent Application, a real ``base``
+    version, or any non-published siblings (drafts). A published copy's
+    stub ``base`` follows the newest published version it has left (#8019).
 
     Returns source linkage from ``version.meta`` so the caller can keep
     parity with the legacy ``delete_public_version`` response shape.
@@ -1497,8 +1519,12 @@ def delete_inplace_admin_version(
             'source_author_id': (version.meta or {}).get('source_author_id'),
         }
 
+        application_id = version.application_id
         session.delete(version)
-        # Intentionally NOT touching the application, base, or drafts.
+        session.flush()
+        # The application, its drafts and a real base version stay as they are; only a published copy's stub follows
+        # the newest published version it has left (#8019)
+        follow_newest_published_switch(session, session.query(Application).get(application_id))
         session.commit()
 
     return {'not_published': False, **source_meta}
@@ -1648,7 +1674,8 @@ def _build_base_version_dict(ver_info: dict, user_id: int, project_id: int) -> d
         'instructions': ver_info.get('instructions', ''),
         'agent_type': ver_info.get('agent_type', 'openai'),
         'llm_settings': {'model_name': ''},
-        'meta': {},
+        # The public project discovers a published agent by this version, so it is held back with its source (#8019)
+        'meta': with_discovery_switch({}, is_discovery_off(ver_info.get('meta'))),
         'status': PublishStatus.draft.value,
     }
 

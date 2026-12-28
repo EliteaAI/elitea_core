@@ -131,6 +131,12 @@ def exported(md, *, name='release-notes', description='Draft release notes.', ve
     return markdown, md.parse_skill_md(markdown)['frontmatter']
 
 
+def test_yaml_aliases_are_refused_because_they_expand_without_limit(md):
+    content = '---\nname: a\ndescription: b\nx: &x [1, 2]\ny: [*x, *x]\n---\n\nBody'
+    with pytest.raises(ValueError, match='aliases'):
+        md.parse_skill_md(content)
+
+
 class TestImportKeepsForeignKeys:
     def test_license_is_kept_on_the_version(self, md):
         result, _, version = imported_version(md, DOCX_SKILL)
@@ -573,6 +579,7 @@ def agent_markdown(monkeypatch, md):
     ):
         monkeypatch.setitem(sys.modules, name, AnyModule(name))
     _load(monkeypatch, 'utils/trigger_write_rule.py', f'{PKG}.utils.trigger_write_rule')
+    _load(monkeypatch, 'utils/discovery_switch.py', f'{PKG}.utils.discovery_switch')
     return _load(monkeypatch, 'utils/export_import.py', f'{PKG}.utils.export_import')
 
 
@@ -657,6 +664,7 @@ def agent_publish(monkeypatch, md):
     ):
         monkeypatch.setitem(sys.modules, name, AnyModule(name))
     sys.modules[f'{PKG}.utils.skill_utils'].attach_skill_to_public_copy = lambda **kwargs: None
+    _load(monkeypatch, 'utils/discovery_switch.py', f'{PKG}.utils.discovery_switch')
     return _load(monkeypatch, 'utils/publish_utils.py', f'{PKG}.utils.publish_utils')
 
 

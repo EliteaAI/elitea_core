@@ -11,6 +11,7 @@ import sys
 import types
 import uuid
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -76,14 +77,39 @@ def _load_runtool(ns):
     sys.modules["pylon.core.tools"].web = types.SimpleNamespace(method=lambda *a, **k: (lambda fn: fn))
     predict_utils = types.ModuleType(f"{PKG}.utils.predict_utils")
     predict_utils.generate_test_tool_payload = lambda project_id, **kw: dict(ns.next_payload, project_id=project_id)
+    ns.logins = _stored_logins(ns, predict_utils)
     sys.modules[predict_utils.__name__] = predict_utils
     return load_module_with_stubs(PLUGIN_ROOT / "methods" / "runtool.py", f"{PKG}.methods.runtool")
 
 
-def runtool(ns, env, cred, *, holder, module=None, **over):
+def _stored_logins(ns, predict_utils):
+    """The real injection helpers of ``predict_utils`` (too heavy to import here) over a recorder of the token lookup."""
+    logins = types.SimpleNamespace(calls=[], module=None)
+
+    def inject_tokens(payload, *_args, allowed_uuids=None, grant_scope=None, **_kwargs):
+        logins.calls.append({"allowed": allowed_uuids, "scope": grant_scope})
+        payload.setdefault("mcp_tokens", {})["login"] = {"access_token": "at"}
+        payload["_stored_login_grantable"] = "nonce"
+
+    nodes = [node for node in ast.parse((PLUGIN_ROOT / "utils" / "predict_utils.py").read_text()).body
+             if isinstance(node, ast.FunctionDef) and node.name in ("inject_stored_logins", "inject_toolkit_run_logins")]
+    vars(predict_utils).update(
+        this=logins, is_governed=lambda module: ns.adm.is_governed(module), inject_stored_oauth_tokens=inject_tokens,
+        rpc_tools=MagicMock(), refresh_token=None, load_login=None, make_rotation_saver=lambda rpc: None,
+        _discovered_token_endpoints=None, strip_mcp_login_secrets=lambda tools: None,
+        collect_payload_tools=lambda payload: payload.get("tools") or [], log=MagicMock(),
+        STORED_LOGIN_USER_MARK="_governed_stored_login_user", GRANTABLE_MARK="_stored_login_grantable")
+    exec(compile(ast.Module(nodes, []), "predict_utils.py", "exec"), vars(predict_utils))  # pylint: disable=W0122
+    return logins
+
+
+def runtool(ns, env, cred, *, holder, module=None, forged=None, **over):
     module = module or env.module(allow_development_runs=True)
     module.task_node = TaskNode(ns, module)
-    ns.next_payload = {"toolkit_config": cred.tool(), "tool_name": "get_issues", "tool_params": {}}
+    module.get_redis_client = lambda: None
+    ns.logins.module, ns.logins.calls[:] = module, []
+    ns.next_payload = {"toolkit_config": cred.tool(), "tool_name": "get_issues", "tool_params": {},
+                       **(forged or {})}
     env.in_request, env.g.auth = True, holder
     values = dict(project_id=1, user_id=999, toolkit_id=1, tool_name="get_issues", tool_params={})
     values.update(over)
@@ -142,6 +168,36 @@ def test_do_runtool_from_a_webhook_needs_a_mandate(ns, env):
     assert result["code"] == "MANDATE_REQUIRED" and started == []
 
 
+# --- #8085: do_runtool uses the saved login ------------------------------------------------------------------------------
+
+COOKIE = types.SimpleNamespace(type="user", id=42, reference="cookie")
+
+
+def test_8085_do_runtool_adds_the_saved_login_after_the_strip(ns, env):
+    # governance off: the token and the mid-run refresh mark reach the dispatch; forged marks do not survive
+    forged = {"_stored_login_grantable": "forged", "_governed_stored_login_user": 7}
+    result, [call] = runtool(ns, env, Credential(env, uuid.uuid4()), holder=COOKIE, user_id=42, forged=forged,
+                             module=env.module(governed=False))
+    assert result == {"ok": True}
+    assert call["kwargs"]["mcp_tokens"] == {"login": {"access_token": "at"}}
+    assert call["kwargs"]["_stored_login_grantable"] == "nonce"
+    assert "_governed_stored_login_user" not in call["kwargs"]
+    assert ns.logins.calls == [{"allowed": None, "scope": (1, 42)}]
+
+
+def test_8085_under_enforce_do_runtool_adds_the_token_only_for_the_allowed_credential(ns, env):
+    cred = Credential(env, uuid.uuid4())
+    _, [call] = runtool(ns, env, cred, holder=COOKIE, user_id=42)
+    assert ns.logins.calls == [{"allowed": {cred.uuid}, "scope": (1, 42)}]   # once: at dispatch, after the decision
+    assert call["kwargs"]["mcp_tokens"] == {"login": {"access_token": "at"}}
+    assert "_governed_stored_login_user" not in call["kwargs"]
+
+
+def test_8085_under_enforce_a_refused_credential_gets_no_token(ns, env):
+    result, started = runtool(ns, env, Credential(env, uuid.uuid4(), reference=False), holder=COOKIE, user_id=42)
+    assert result["code"] and started == [] and ns.logins.calls == []
+
+
 # --- _toolkit_run_refused ----------------------------------------------------------------------------------------------
 
 class SioValidationError(Exception):
@@ -191,12 +247,13 @@ def _load_rest(ns):
     tools.serialize = lambda value: value
     ns.rest_auth = types.SimpleNamespace(decorators=types.SimpleNamespace(check_api=passthrough))
     tools.auth.decorators = ns.rest_auth.decorators
+    predict_utils = sys.modules[f"{PKG}.utils.predict_utils"]
+    predict_utils.resolve_test_tool_llm = lambda project_id, model, settings: (model, settings)
     stubs = {
         f"{PKG}.utils.constants": types.SimpleNamespace(PROMPT_LIB_MODE="prompt_lib"),
         f"{PKG}.utils.sio_utils": types.SimpleNamespace(SioValidationError=SioValidationError),
         f"{PKG}.models.pd.test_toolkit_tool": types.SimpleNamespace(TestToolkitToolInputModel=TestInput),
-        f"{PKG}.utils.predict_utils": types.SimpleNamespace(
-            resolve_test_tool_llm=lambda project_id, model, settings: (model, settings)),
+        predict_utils.__name__: predict_utils,   # the same stub do_runtool uses: admission imports the injector from it
     }
     return load_module_with_stubs(PLUGIN_ROOT / "api" / "v2" / "test_toolkit_tool.py", f"{PKG}.api.v2.test_toolkit_tool",
                                   stubs)

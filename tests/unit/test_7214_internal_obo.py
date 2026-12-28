@@ -595,6 +595,22 @@ EXPOSED_WRITES = [
     # (#7228, live registry 2026-11-27) the folder create under its item path; the Builder's pipeline validator
     ("POST", "elitea_core/folder/{mode}/{project_id}/{folder_id}", "build"),
     ("POST", "elitea_core/validate_pipeline/{mode}/{project_id}", "read"),
+    # (#8044) added by hand, not from a live registry; see the fixture's "hand_added" note
+    ("POST", "elitea_core/skill/{mode}/{project_id}/{skill_id}", "build"),
+    ("PATCH", "elitea_core/skill_default_version/{mode}/{project_id}/{skill_id}", "build"),
+    ("PATCH", "elitea_core/skill_file/{mode}/{project_id}/{skill_id}/{version_id}/{path}", "build"),
+    ("PUT", "elitea_core/skill_file/{mode}/{project_id}/{skill_id}/{version_id}/{path}", "build"),
+    ("POST", "elitea_core/attach_public_skill/{mode}/{project_id}", "build"),
+    ("POST", "elitea_core/skill_import/{mode}/{project_id}", "build"),
+    ("PUT", "elitea_core/index_config/{mode}/{project_id}/{toolkit_id}/{index_name}", "build"),
+    ("PATCH", "elitea_core/default_version/{mode}/{project_id}/{application_id}", "build"),
+    ("PATCH", "elitea_core/version_tags/{mode}/{project_id}/{application_id}/{version_id}", "build"),
+    ("PATCH", "elitea_core/skill_version_tags/{mode}/{project_id}/{skill_id}/{version_id}", "build"),
+    ("PATCH", "elitea_core/message/{mode}/{project_id}/{message_group_uid}", "build"),
+    ("POST", "elitea_core/toolkit_load_tools/{mode}/{project_id}/{toolkit_id}", "build"),
+    ("POST", "elitea_core/predict/{mode}/{project_id}/{version_id}", "run"),
+    ("POST", "elitea_core/pipeline_run/{mode}/{project_id}", "run"),
+    ("POST", "elitea_core/regenerate/{mode}/{project_id}/{message_group_uuid}", "run"),
 ]
 
 
@@ -923,6 +939,13 @@ def test_the_startup_check_names_unmapped_writes(ns):
              {"method": "get", "path": "/api/v2/x/{project_id}"},
              {"method": "post", "path": "/api/v2/elitea_core/new_thing/{mode}/{project_id}"}]
     assert obo(ns).unmapped_writes(tools) == ["POST elitea_core/new_thing/{mode}/{project_id}"]
+
+
+def test_a_write_refused_on_purpose_is_unknown_to_the_map_and_not_reported_at_startup(ns):
+    refused = {tuple(entry.split(" ", 1)) for entries in REGISTRY["refused_for_runs"].values() for entry in entries}
+    assert obo(ns).REFUSED_FOR_RUNS == refused
+    assert {obo(ns).operation_of(method, path) for method, path in refused} == {None}
+    assert obo(ns).unmapped_writes([{"method": m.lower(), "path": f"/api/v2/{p}"} for m, p in refused]) == []
 
 
 # --- round 2: log volume ------------------------------------------------------------------------------------------

@@ -1,5 +1,8 @@
 """Helpers for toolkit ``meta``."""
 
+import json
+import re
+
 
 def drop_index_schedules(meta):
     """Return ``meta`` without ``indexes_meta``, for a toolkit entering another project.
@@ -60,3 +63,79 @@ def with_local_mcp(meta, local_mcp: bool) -> dict:
         if decided.get('mcp') is True:
             decided.pop('mcp')
     return decided
+
+MCP_LOGIN_KEY = 'mcp_login_configuration'
+# Saved MCP toolkit settings that mean the server is signed into with OAuth (the toolkit schema's OAuth fields)
+_MCP_OAUTH_FIELDS = ('client_id', 'client_secret', 'scopes')
+
+
+def mcp_needs_sign_in(settings) -> bool:
+    """Whether a remote MCP toolkit is set up for OAuth; fixed headers or no auth run unattended (#7986)."""
+    settings = settings if isinstance(settings, dict) else {}
+    # Expansion fills an empty login reference (None) into every MCP toolkit, so the value decides, not the key
+    return any(settings.get(field) for field in (*_MCP_OAUTH_FIELDS, MCP_LOGIN_KEY))
+
+
+def without_own_oauth_client(settings):
+    """Settings minus the toolkit's own OAuth client and scopes when a saved login is linked: the login owns them."""
+    login = settings.get(MCP_LOGIN_KEY) if isinstance(settings, dict) else None
+    if not isinstance(login, dict) or not (login.get('elitea_title') or login.get('configuration_uuid')):
+        return settings
+    return {key: value for key, value in settings.items() if key not in _MCP_OAUTH_FIELDS}
+
+
+def with_login_oauth_client(settings):
+    """Expanded settings whose OAuth client and scopes come from the linked login; a DCR client is never reused."""
+    owned = without_own_oauth_client(settings)
+    if owned is settings:
+        return settings
+    login = settings[MCP_LOGIN_KEY]
+    client_id = None if login.get('used_dcr') else login.get('client_id')
+    scopes = (login.get('scopes') or '').split()
+    return {**owned, **{k: v for k, v in (('client_id', client_id), ('scopes', scopes)) if v}}
+
+
+# Same shape as internal_tools._INTERNAL_MCP_ENDPOINT_RE; kept here so this module stays import-free
+_INTERNAL_MCP_URL_RE = re.compile(r'/app/(?:\{project_id\}|\d+)/mcp/(?P<suffix>[^?#]+)')
+
+
+def mcp_runs_unattended(toolkit_type, settings) -> bool:
+    """Whether an MCP toolkit can run with nobody signed in, before any saved login is considered (#7986)."""
+    if is_internal_mcp(settings):
+        return True
+    # A prebuilt server can get OAuth from the admin config or a 401 at run time, so only a plain MCP is judged here
+    if (toolkit_type or '') != 'mcp':
+        return False
+    # The runtime sends a configured Authorization header and never starts OAuth, whatever OAuth fields are set (#7988)
+    headers = settings.get('headers') if isinstance(settings, dict) else None
+    return has_configured_authorization(headers) or not mcp_needs_sign_in(settings)
+
+
+# Twin of elitea_sdk.runtime.utils.mcp_oauth (has_configured_authorization); tests share its cases (#7988)
+_AUTHORIZATION_SCHEMES = frozenset({'bearer', 'basic', 'token'})
+_MCP_PARAM_PLACEHOLDER_RE = re.compile(r'(?<!\{)\{(\w+)\}(?!\})')
+
+
+def has_configured_authorization(headers) -> bool:
+    """Whether MCP headers carry an ``Authorization`` credential the runtime sends instead of starting OAuth."""
+    if isinstance(headers, str) and headers.strip():
+        try:
+            headers = json.loads(headers)
+        except ValueError:
+            return False
+    if not isinstance(headers, dict):
+        return False
+    key = next((k for k in headers if isinstance(k, str) and k.lower() == 'authorization'), None)
+    if key is None:
+        return False
+    value = headers[key]
+    if isinstance(value, str) and _MCP_PARAM_PLACEHOLDER_RE.search(value):
+        return False
+    parts = str(value or '').split()
+    return bool(parts) and not (len(parts) == 1 and parts[0].lower() in _AUTHORIZATION_SCHEMES)
+
+
+def is_internal_mcp(settings) -> bool:
+    """The platform's own MCP server, which gets its token from the platform at dispatch."""
+    url = (settings or {}).get('url') if isinstance(settings, dict) else None
+    return bool(_INTERNAL_MCP_URL_RE.search(str(url or '')))

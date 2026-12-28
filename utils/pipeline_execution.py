@@ -253,6 +253,7 @@ def execute_pipeline_via_predict_sio(
     auto_approve_sensitive_actions: bool | list[tuple[str, str]] = False,
     mandate_ticket: str | None = None,
     unattended: bool = False,
+    platform_run_id: str | None = None,
 ) -> dict:
     """
     Execute a pipeline using the applications_predict_sio RPC.
@@ -280,6 +281,8 @@ def execute_pipeline_via_predict_sio(
     extra = {"mandate_ticket": mandate_ticket} if mandate_ticket is not None else {}
     if unattended:
         extra["unattended"] = True
+    if platform_run_id:  # the id minted at admission (#7989), so start_task keeps it
+        extra["platform_run_id"] = platform_run_id
     result = rpc_tools.RpcMixin().rpc.timeout(5).applications_predict_sio(
         sid=None,  # No socket connection for triggered runs
         sio_event=SioEvents.chat_predict.value,  # Required for metadata persistence

@@ -36,6 +36,18 @@ def sanitize_mcp_settings_update(payload: dict, current_instructions: str | None
     return sanitized
 
 
+def merge_mcp_meta(payload: dict, settings: dict, stored_meta: dict | None) -> dict:
+    """Put the settings a model sent into ``meta`` and keep every stored key it did not name.
+
+    ``meta`` of a general save replaces the stored one. That suits the form, which sends all of it; a model sends only
+    what it wants to change, and would erase the notes, the icon and the other settings.
+    """
+    merged = {key: value for key, value in payload.items() if key not in settings}
+    changes = {**(payload.get('meta') or {}), **{key: value for key, value in settings.items() if value is not None}}
+    merged.pop('meta', None)
+    return {**merged, 'meta': {**(stored_meta or {}), **changes}} if changes else merged
+
+
 def apply_instructions_patch(
     current: str | None,
     *,
@@ -137,3 +149,10 @@ def build_enhance_fork_version_name(version_id: int, now: datetime | None = None
     override, not an internal artifact, so it reads as a version rather than as a backup.
     """
     return _build_backup_version_name('enhanced', version_id, now)
+
+
+def callback_refusal(environ, callback_url):
+    """Error answer for an MCP call that names a callback, else None: the executor passes on arguments no schema lists."""
+    if callback_url is not None and environ.get(INTERNAL_MCP_ENVIRON_KEY):
+        return {'error': "'callback_url' is not accepted here: use async_mode to run in the background"}, 400
+    return None

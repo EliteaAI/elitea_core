@@ -531,7 +531,7 @@ def execute_run_task(module, project_id: int, run_id: int,
         return {'ok': False, 'run_id': run_id, 'error': str(exc)}
 
 
-def launch_run(project_id: int, run_id: int, *, eval_task_node,
+def launch_run(project_id: int, run_id: int, *, eval_task_node, user_id: int,
                judge_llm_settings: Optional[dict] = None,
                case_concurrency: Optional[int] = None) -> Optional[str]:
     """Submit the run to the eval pool. Returns the task id, or ``None`` if it was not accepted.
@@ -555,7 +555,9 @@ def launch_run(project_id: int, run_id: int, *, eval_task_node,
             EVAL_RUN_TASK_NAME,
             kwargs=kwargs,
             pool=EVAL_RUN_POOL,
-            meta={'task': EVAL_RUN_TASK_NAME, 'project_id': project_id, 'run_id': run_id},
+            # user_id is who the start gate checks the member budget of
+            meta={'task': EVAL_RUN_TASK_NAME, 'project_id': project_id, 'run_id': run_id,
+                  'user_id': user_id},
         )
     except MaintenanceInProgressError:
         log.info('Eval run %s (project %s) not started: maintenance mode', run_id, project_id)

@@ -35,6 +35,7 @@ _TOOL_METADATA_KEYS = (
     # #6748: the "using your personal credential" label survives reload, and the registry reads the consent back
     # with the reference it was given for (a discovered agent runs with its own arguments, which do not hold it)
     'personal_credential', 'credential_consent', 'discovered_ref',
+    'ran_agent',
 )
 _BOOL_METADATA_KEYS = frozenset({'hitl_deferred', 'via_code_mode', 'personal_credential'})
 CREDENTIAL_CONSENT_META = 'credential_consent'

@@ -440,6 +440,7 @@ class ExportModel:
 
 @pytest.fixture
 def agent_export(env, monkeypatch):
+    load(monkeypatch, 'utils/discovery_switch.py', f'{PKG}.utils.discovery_switch')
     module = load(monkeypatch, 'utils/export_import.py', f'{PKG}.utils.export_import')
     monkeypatch.setattr(module, 'SkillExportModel', ExportModel)
     monkeypatch.setattr(FakeSkill, 'to_json', lambda self: {'id': self.id, 'name': self.name}, raising=False)
@@ -665,7 +666,7 @@ def _skill_entry(version_name, data, path):
 
 
 def _agent(app_id, name, skill_version_name):
-    return {'id': app_id, 'name': name, 'description': f'{name}.', 'versions': [{
+    return {'id': app_id, 'import_uuid': f'agent-{app_id}', 'name': name, 'description': f'{name}.', 'versions': [{
         'name': 'base', 'agent_type': 'react', 'instructions': 'Help.', 'llm_settings': {'model_name': 'gpt-x'},
         'meta': {}, 'tools': [], 'skills': [{'import_uuid': 'uuid-3-0000', 'version_name': skill_version_name}],
     }]}

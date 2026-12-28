@@ -427,6 +427,9 @@ def parse_skill_md(content: str) -> dict:
     body = parts[2].strip()
 
     try:
+        # A few nested aliases expand to gigabytes once the values are stored as JSON
+        if any(isinstance(event, yaml.AliasEvent) for event in yaml.parse(frontmatter_str)):
+            raise ValueError('YAML aliases (*name) are not supported in frontmatter')
         frontmatter = yaml.safe_load(frontmatter_str)
     except yaml.YAMLError as exc:
         raise ValueError(f'Invalid YAML in frontmatter: {exc}')

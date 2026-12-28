@@ -148,11 +148,7 @@ def _make_fork(module, forwarded):
         handler.module = types.SimpleNamespace(
             find_existing_toolkit_fork=lambda **kw: None,
             get_toolkit_by_id=lambda *a, **kw: {},
-            context=types.SimpleNamespace(
-                rpc_manager=types.SimpleNamespace(
-                    call=types.SimpleNamespace(prompt_lib_import_wizard=_import_wizard)
-                )
-            ),
+            import_wizard=_import_wizard,
         )
         module.request.json = {
             'toolkits': [{

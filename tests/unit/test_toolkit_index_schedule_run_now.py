@@ -115,7 +115,8 @@ def index(harness, monkeypatch):
 def test_run_now_of_an_index_answers_202_with_the_toolkit_and_the_index(harness, index):
     body, status = index.run()
     assert status == 202
-    assert body == {'run_id': body['run_id'], 'toolkit_id': TOOLKIT_ID, 'index_name': INDEX}
+    # An index task never runs under a platform run id, so the field is null (#7989)
+    assert body == {'run_id': body['run_id'], 'platform_run_id': None, 'toolkit_id': TOOLKIT_ID, 'index_name': INDEX}
     assert index.runs() == [(body['run_id'], index.schedule_id, 'manual', 'running')]
     assert index.starts == [('toolkit_index', PROJECT_ID, index.schedule_id, body['run_id'], None)]
 
@@ -124,7 +125,8 @@ def test_run_now_of_an_agent_still_names_the_application(harness, index):
     schedule_id = harness.seed()
     body, status = index.run(schedule_id)
     assert status == 202
-    assert body == {'run_id': body['run_id'], 'application_id': 1}
+    assert body == {'run_id': body['run_id'], 'platform_run_id': body['platform_run_id'], 'application_id': 1}
+    assert body['platform_run_id']  # an agent run gets one (#7989)
 
 
 def test_run_now_of_an_index_is_admitted_as_the_on_demand_index_run(harness, index):

@@ -113,7 +113,7 @@ def test_expanded_agent_details_always_resolve_effective_default(models_path):
     calls=[n for n in ast.walk(fn) if isinstance(n,ast.Assign) and isinstance(n.value,ast.Call) and isinstance(n.value.func,ast.Name) and n.value.func.id=='validate_and_resolve_llm_settings']
     assert len(calls)==1
     namespace={'result':{'llm_settings':None},'validate_and_resolve_llm_settings':MagicMock(return_value={'model_name':'default'}),
-               'project_id':42,'application_id':1,'version_id':2}
+               'project_id':42,'llm_project_id':None,'application_id':1,'version_id':2}
     exec(compile(ast.Module(body=calls,type_ignores=[]),str(path),'exec'),namespace)
     assert namespace['result']['llm_settings']=={'model_name':'default'}
     for n in ast.walk(fn):

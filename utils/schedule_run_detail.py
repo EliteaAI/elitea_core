@@ -51,6 +51,12 @@ def _toolkit(attrs) -> str | None:
     return None
 
 
+def _ran_agent(attrs) -> str | None:
+    """The agent an Elitea Builder step ran; None for any other tool call."""
+    metadata = attrs.get('metadata') if isinstance(attrs, dict) else None
+    return metadata.get('ran_agent') if isinstance(metadata, dict) else None
+
+
 def _tool_event(row, with_output: bool = True) -> dict:
     """One tool call line: toolkit, tool, the start of its result on one line, and its duration.
 
@@ -62,7 +68,8 @@ def _tool_event(row, with_output: bool = True) -> dict:
     duration_ms = (round((row.finished_at - row.started_at).total_seconds() * 1000)
                    if row.started_at and row.finished_at else None)
     toolkit, tool = _toolkit(row.attrs), row.tool_name or '?'
-    text = f"Tool call: {f'{toolkit} · ' if toolkit else ''}{tool}"
+    ran_agent = _ran_agent(row.attrs) if with_output else None
+    text = f"Run agent: {ran_agent}" if ran_agent else f"Tool call: {f'{toolkit} · ' if toolkit else ''}{tool}"
     if duration_ms is not None:
         text += f' ({duration_ms} ms)'
     if preview:

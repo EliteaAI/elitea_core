@@ -256,6 +256,17 @@ def test_sub_agent_tools_from_prefetch_are_covered(svc):
     assert f"uuid-sub:{AUTHORITY}" in payload["mcp_tokens"]
 
 
+def test_a_participants_nested_dataverse_login_gets_its_token_without_governance(svc):
+    # A plain chat's pipeline participant holds the Dataverse toolkit one level down (prefetched sub-agent tools)
+    payload = {"tools": [], "application": {"subagent_version_details": {
+        "58:153": {"version_details": {"tools": [{"type": "application", "settings": {}}]}},
+        "53:134": {"version_details": {"tools": [dataverse_tool(uuid="uuid-nested")]}}}}}
+
+    assert inject(svc, payload, FakeRedis(), Refresh()) == 1
+
+    assert payload["mcp_tokens"] == {f"uuid-nested:{svc.ENTRA_AUTHORITY}tenant-1": {"access_token": "at-1"}}
+
+
 def test_7309_v2_discovery_endpoint_does_not_double_the_version_in_the_token_url(svc):
     # The browser login accepts ".../<tenant>/v2.0"; the refresh must not hit ".../v2.0/oauth2/v2.0/token" (404)
     tool = outlook_tool()

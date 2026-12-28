@@ -9,6 +9,8 @@ from pydantic import (
     ValidationInfo,
 )
 
+from pydantic.json_schema import SkipJsonSchema
+
 from .collection_base import TagBaseModel, AuthorBaseModel, PromptTagUpdateModel, VersionAuthorMixin
 from .skill_run_settings import SkillRunSettingsModel, SkillRunSettingsWriteModel
 from .tag import TagDetailModel
@@ -18,7 +20,7 @@ from ...utils.authors import get_authors_data
 class SkillVersionCreateModel(BaseModel):
     name: str = Field(default='base', min_length=1, max_length=128)
     instructions: str = Field(min_length=1)
-    author_id: Optional[int] = Field(None, exclude=True)
+    author_id: SkipJsonSchema[Optional[int]] = Field(None, exclude=True)  # set by the server
     tags: Optional[List[TagBaseModel]] = None
     meta: Optional[dict] = None
     run_settings: Optional[SkillRunSettingsWriteModel] = None

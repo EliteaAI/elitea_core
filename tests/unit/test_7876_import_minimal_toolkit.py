@@ -72,6 +72,7 @@ def env(isolated_sys_modules):
     _module(f'{PKG}.models.pd.tool', local_mcp_claim_holds=claim_holds)
     _module(f'{PKG}.models.pd.import_wizard', IMPORT_MODEL_ENTITY_MAPPER={}, DEPRECATED_ENTITIES=())
     _module(f'{PKG}.models.pd.skill', SkillImportResultModel=None)
+    _module(f'{PKG}.utils.application_tools', wrap_provider_hub_secret_fields=None)
     _module(f'{PKG}.utils.skill_utils', attach_skill_to_agent=None, SkillError=Exception,
             SkillLimitExceededError=Exception)
     _module(f'{PKG}.utils.export_import_utils', ENTITY_IMPORT_MAPPER={}, _wrap_import_error=None,

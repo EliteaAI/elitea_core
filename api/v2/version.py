@@ -13,6 +13,7 @@ from tools import api_tools, auth, config as c, db, VaultClient, register_openap
 from ...models.all import Application, ApplicationVersion
 from ...models.pd.version import (
     ApplicationVersionDetailModel,
+    ApplicationVersionMcpSettings,
     ApplicationVersionMcpUpdateModel,
     ApplicationVersionUpdateModel
 )
@@ -27,6 +28,7 @@ from ...utils.mcp_versioning import (
     InstructionsPatchConflictError,
     build_mcp_backup_version_name,
     instructions_sha256,
+    merge_mcp_meta,
     sanitize_mcp_settings_update,
 )
 from ...utils.subagent_prefetch import expand_version_for_runtime
@@ -148,7 +150,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
         DO NOT USE when:
         - Renaming application or changing description → use update_agent
         - Changing agent instructions or pipeline YAML → use the safe instructions patch tool
-        - Version is published or embedded → will fail; unpublish first or use create_version
+        - Version is published or embedded → will fail; create a new version and change that one
         - Creating a new version → use create_version
 
         REQUIRED path params: project_id, application_id, version_id (the numeric version ID).
@@ -160,6 +162,8 @@ class PromptLibAPI(api_tools.APIModeHandler):
         instructions_sha256.
         This tool automatically creates a backup version before other internal-MCP edits.
 
+        Step limit of a run: { 'step_limit': 50 }. Built-in tools: { 'internal_tools': ['planner', 'pyodide'] }.
+
         Agent settings example:
         { 'llm_settings': { 'model_name': 'gpt-5-mini', 'temperature': 0.1 } }
 
@@ -167,7 +171,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
         { 'welcome_message': 'Pipeline ready.' }
         → Omit instructions and pipeline_settings to preserve the graph and trigger.
 
-        Error: HTTP 400 'Version is published' → unpublish first, then update.""",
+        Error: HTTP 400 'Version is published' → create a new version and change that one.""",
         tags=["elitea_core/applications"],
         mcp_tool=True,
         available_to_users=True,
@@ -206,6 +210,11 @@ class PromptLibAPI(api_tools.APIModeHandler):
                         version_data, source_version.instructions
                     )
                     version_data.setdefault('name', source_version.name)
+                    version_data = merge_mcp_meta(
+                        version_data,
+                        ApplicationVersionMcpSettings.model_validate(version_data).model_dump(),
+                        source_version.meta,
+                    )
 
                 version_data = ApplicationVersionUpdateModel.model_validate(version_data)
                 if internal_mcp_request:
@@ -246,12 +255,13 @@ class PromptLibAPI(api_tools.APIModeHandler):
         return res['data'], 201
 
     @register_openapi(
+        mcp_tool=True,
         name="Delete a specific agent or pipeline version by numeric version ID — optionally reassign dependents to a replacement version",
         description="Deletes a specific agent or pipeline version. If the version is referenced by other entities, provide a replacement_version_id to reassign dependents before deletion.",
         mcp_description="""
         USE to permanently delete a draft or unpublished agent or pipeline version.
         DO NOT USE when:
-        - You want to archive or unpublish a version → use update_version instead
+        - You want to unpublish a version → not possible through MCP, it is done in the UI
         - The version is currently published or embedded and referenced — provide replacement_version_id to safely reassign dependents
 
         REQUIRED path params: project_id, application_id, version_id (the numeric version ID).
@@ -281,6 +291,10 @@ class PromptLibAPI(api_tools.APIModeHandler):
             except (ValueError, TypeError):
                 return {"ok": False, "error": "Invalid replacement_version_id"}, 400
 
+        if request.environ.get(INTERNAL_MCP_ENVIRON_KEY):
+            from ...utils.mcp_delete_guard import version_delete_refusal  # pylint: disable=C0415
+            if reason := version_delete_refusal(project_id, version_id, bool(replacement_version_id)):
+                return {"ok": False, "error": reason}, 409
         result = self.module.delete_application_version(
             project_id, version_id, replacement_version_id=replacement_version_id
         )

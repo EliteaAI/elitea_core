@@ -33,6 +33,10 @@ from ...models.pd.generate_pipeline_draft import (
     GeneratePipelineDraftResponse,
 )
 from ...utils.constants import PROMPT_LIB_MODE
+from ...utils.conversation_starters_utils import (
+    count_conversation_starters,
+    get_max_conversation_starters,
+)
 from ...utils.draft_llm_utils import (
     DraftSettingsError,
     answer_was_cut_short,
@@ -128,8 +132,13 @@ class PromptLibAPI(api_tools.APIModeHandler):
         except DraftSettingsError as exc:
             return exc.body, exc.status
 
+        max_starters = get_max_conversation_starters()
         max_skills = get_max_skills_per_agent()
         if current_config:
+            # Same rule as saving: a version above the limit keeps its starters through an AI edit
+            max_starters = max(
+                max_starters, count_conversation_starters(current_config.get("conversation_starters"))
+            )
             max_skills = max(max_skills, len(current_config.get("attached_skills") or []))
         try:
             toolkits, mcp, agents, pipelines, skills = fetch_project_resources(
@@ -157,11 +166,13 @@ class PromptLibAPI(api_tools.APIModeHandler):
             return {"error": f"Service prompt '{template_key}' is not configured."}, 500
         if req.is_edit_mode:
             system_prompt = build_edit_pipeline_system_prompt(
-                template, reference, project_id, current_config, toolkits, mcp, agents, pipelines, skills
+                template, reference, project_id, current_config, toolkits, mcp, agents, pipelines, skills,
+                max_conversation_starters=max_starters,
             )
         else:
             system_prompt = build_pipeline_system_prompt(
-                template, reference, project_id, toolkits, mcp, agents, pipelines, skills
+                template, reference, project_id, toolkits, mcp, agents, pipelines, skills,
+                max_conversation_starters=max_starters,
             )
         log.debug("generate_pipeline_draft: system_prompt length=%d", len(system_prompt))
 
@@ -184,7 +195,9 @@ class PromptLibAPI(api_tools.APIModeHandler):
         apply_offered_origins(parsed, project_id, agents, pipelines, skills, current_config=current_config)
 
         try:
-            draft = GeneratePipelineDraftResponse.model_validate(parsed)
+            draft = GeneratePipelineDraftResponse.model_validate(
+                parsed, context={"max_conversation_starters": max_starters}
+            )
         except ValidationError as exc:
             log.warning("generate_pipeline_draft: response validation failed: %s", exc.errors())
             return {

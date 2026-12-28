@@ -306,7 +306,9 @@ def skill_modules(isolated_sys_modules):
                list_version_manifest=lambda session, version_id: [])
     _auto_stub(f'{PACKAGE}.models.skill', Skill=_model('Skill'), SkillVersion=_model('SkillVersion'),
                EntitySkillMapping=_model('EntitySkillMapping'), SkillVersionFile=_model('SkillVersionFile'))
-    for name in ('all', 'pd.collection_base', 'pd.skill_publish', 'pd.skill_run_settings'):
+    _auto_stub(f'{PACKAGE}.models.all', Application=_model('Application'),
+               ApplicationVersion=_model('ApplicationVersion'))
+    for name in ('pd.collection_base', 'pd.skill_publish', 'pd.skill_run_settings'):
         _auto_stub(f'{PACKAGE}.models.{name}')
 
     _load('utils/skill_frontmatter.py', f'{PACKAGE}.utils.skill_frontmatter')
@@ -419,16 +421,28 @@ class TestSkillUpdatedEvent:
         assert _skill_events(skill_modules, 'skill_updated')[0]['data']['icon_meta'] == {'url': 'b.png'}
 
 
+class TestSkillSavedEvent:
+    """#6746: the description check re-runs when a description changes, which ``skill_updated`` never tells of."""
+
+    def test_a_description_only_edit_tells_of_the_save_for_the_owner_project(self, skill_modules):
+        _update(skill_modules, FakeSkillRow('Same', {}), description='other')
+
+        assert _skill_events(skill_modules, 'skill_saved') == [{'id': 10, 'owner_id': CHAT_PROJECT_ID}]
+        assert _skill_events(skill_modules, 'skill_updated') == []
+
+
 class TestSkillDeletedEvent:
     def test_payload_names_the_owner_project(self, skill_modules):
         skill = FakeSkillRow('Gone', {})
 
         class DeleteSession:
-            def query(self, model):
-                return types.SimpleNamespace(
-                    filter=lambda *a: types.SimpleNamespace(first=lambda: None if model is not skill_modules.skill_utils.Skill else skill,
-                                                            delete=lambda **k: 0, all=lambda: []),
+            def query(self, model, *more_columns):
+                rows = types.SimpleNamespace(
+                    first=lambda: None if model is not skill_modules.skill_utils.Skill else skill,
+                    delete=lambda **k: 0, all=lambda: [],
                 )
+                rows.filter = rows.join = rows.order_by = lambda *a: rows
+                return rows
 
             def delete(self, row):
                 pass

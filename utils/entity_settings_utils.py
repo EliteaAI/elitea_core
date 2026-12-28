@@ -11,3 +11,13 @@ def coerce_version_id(data: dict) -> None:
     """
     if data.get('version_id') is not None:
         data['version_id'] = int(data['version_id'])
+
+
+def describe_validation_error(validation_error) -> str:
+    """Tell the user what to correct without exposing model class names, raw input or library links."""
+    descriptions = []
+    for error in validation_error.errors():
+        field = '.'.join(str(part) for part in error['loc'])
+        reason = error['msg'].removeprefix('Value error, ')
+        descriptions.append(f'{field}: {reason}' if field else reason)
+    return '; '.join(descriptions)

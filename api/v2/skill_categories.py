@@ -8,6 +8,7 @@ from ...utils.skill_category_utils import get_skill_categories_detailed
 
 class PromptLibAPI(api_tools.APIModeHandler):
     @register_openapi(
+        mcp_tool=True,
         name="List skill categories",
         description=(
             "Returns the predefined skill categories available for publishing. "

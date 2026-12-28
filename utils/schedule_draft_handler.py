@@ -23,7 +23,7 @@ import time
 from collections import deque
 
 from flask import request
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 from pylon.core.tools import log
 from tools import auth, rpc_tools
 
@@ -34,6 +34,7 @@ from ..models.pd.generate_schedule_draft import (
 from .draft_llm_utils import (
     describe_predict_failure,
     extract_answer,
+    llm_schema,
     timeout_response,
 )
 from .exceptions import PoolSaturationError
@@ -58,6 +59,28 @@ _DRAFTS_PER_WINDOW = 10
 _WINDOW_SECONDS = 60
 _recent_drafts: dict[tuple[int, int], deque] = {}
 _recent_lock = threading.Lock()
+
+
+class _ScheduleDraftAnswer(BaseModel):
+    """What the model answers (EL-7889): the fields of the generate_schedule_draft service prompt.
+
+    The entity is named, not given by id, and variables are a ``{name: value}`` object;
+    ``validate_schedule_draft`` resolves both into a ``ScheduleDraft``. All optional, as the checks clear
+    an unusable field with a warning rather than failing the draft.
+    """
+    name: str | None = None
+    description: str | None = None
+    entity_type: str | None = None
+    entity_name: str | None = None
+    version_name: str | None = None
+    index_name: str | None = None
+    run_mode: str | None = None
+    prompt: str | None = None
+    variables: dict | None = None
+    cron: str | None = None
+    timezone: str | None = None
+    expires_at: str | None = None
+    approval_rule: str | None = None
 
 
 def _drop_idle_keys(now: float) -> None:
@@ -144,6 +167,7 @@ class ScheduleDraftHandler:
                     "await_task_timeout": _AWAIT_TASK_TIMEOUT,
                 },
                 await_task_timeout=_AWAIT_TASK_TIMEOUT,
+                output_schema=llm_schema(_ScheduleDraftAnswer),
                 user_id=user_id,
                 skip_expansion=True,
                 return_chat_history=True,

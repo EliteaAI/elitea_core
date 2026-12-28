@@ -10,8 +10,6 @@ Project admins only: history results hold private chat turns, which only their a
 project admins may read (the history evaluation consent).
 """
 
-import json
-
 from flask import request
 from pydantic import ValidationError
 
@@ -25,6 +23,8 @@ from ...models.pd.analyze_monitoring import (
 from ...models.pd.enhance_from_eval import MAX_AGENT_FIXES
 from ...utils import monitoring_analysis as analysis
 from ...utils.constants import PROMPT_LIB_MODE
+from ...utils.draft_llm_utils import llm_schema
+from ...utils.enhancement_llm import call_llm_json, resolve_llm_settings
 from ...utils.enhancement_validation import _patch_applies
 from ...utils.eval_auto_service import get_config
 from ...utils.evaluation_masking import mask_text
@@ -34,12 +34,13 @@ from ...utils.monitoring_analysis_service import (
 from ...utils.pii_masking import mask_pii
 from ...utils.project_settings_access import require_project_settings_admin
 from ...utils.service_prompt_utils import get_service_prompt
-from ...utils.utils import extract_json_from_text
-from .enhance_from_eval import PromptLibAPI as EnhanceAPI
 from .eval_monitoring_agents import MONITORING_READ, MONITORING_ROLES
 
 SERVICE_PROMPT_KEY = 'analyze_agent_from_monitoring'
 NO_RESULTS = 'NO_MONITORING_RESULTS'
+LABEL = 'analyze_monitoring'
+AWAIT_TASK_TIMEOUT = 90
+DEFAULT_MAX_TOKENS = 8192
 
 
 def _mask(text):
@@ -57,21 +58,6 @@ def build_prompt(template: str, *, agent: dict, turns: list, aggr: dict, coverag
         aggregates=analysis.render_aggregates(aggr),
         turns=analysis.render_turns(turns),
     )
-
-
-def parse_answer(raw_text: str):
-    """The model's JSON answer. Unlike Enhance's parser, never logs the raw text: it quotes chat
-    turns, and the logs are not where private chats may go."""
-    try:
-        parsed = json.loads(extract_json_from_text(raw_text))
-    except json.JSONDecodeError:
-        log.warning("analyze_monitoring: the model answer is not valid JSON (%s chars)", len(raw_text or ''))
-        if raw_text.count('{') > raw_text.count('}') or raw_text.count('[') > raw_text.count(']'):
-            return None, ({"error": "The model answer was cut short. Increase max_tokens in llm_settings."}, 422)
-        return None, ({"error": "The model returned an answer that is not JSON"}, 422)
-    if not isinstance(parsed, dict):
-        return None, ({"error": "The model returned a JSON value that is not an object"}, 422)
-    return parsed, None
 
 
 class PromptLibAPI(api_tools.APIModeHandler):
@@ -148,14 +134,14 @@ class PromptLibAPI(api_tools.APIModeHandler):
             return {"error": "Too many analyses in this project", "reason": "rate_limited",
                     "retry_after": wait}, 429, {"Retry-After": str(wait)}
 
-        # Same model resolution, call and JSON parsing as Enhance with AI (a shared helper is #7945)
-        llm_settings, error = EnhanceAPI._resolve_llm_settings(project_id, req)  # pylint: disable=W0212
+        llm_settings, error = resolve_llm_settings(
+            project_id, req.llm_settings, label=LABEL, max_tokens=DEFAULT_MAX_TOKENS)
         if error:
             return error
-        raw_text, error = EnhanceAPI._call_llm(self, project_id, user_id, system_prompt, llm_settings)  # pylint: disable=W0212
-        if error:
-            return error
-        parsed, error = parse_answer(raw_text)
+        parsed, error = call_llm_json(
+            self.module, project_id, user_id, system_prompt, llm_settings, label=LABEL,
+            output_schema=llm_schema(AnalyzeMonitoringResponse, exclude=_SERVER_FIELDS),
+            timeout=AWAIT_TASK_TIMEOUT, max_tokens=DEFAULT_MAX_TOKENS)
         if error:
             return error
 
@@ -195,6 +181,8 @@ _ITEM_MODELS = {
     'dataset_cases': (DatasetCaseProposal, MAX_DATASET_CASES),
     'advisory': (AdvisoryItem, MAX_ADVISORY),
 }
+# The model answers with the diagnosis and those lists; everything else is set here
+_SERVER_FIELDS = set(AnalyzeMonitoringResponse.model_fields) - {'diagnosis', *_ITEM_MODELS}
 
 
 class _Patch:  # pylint: disable=R0903

@@ -207,11 +207,12 @@ def exchange_token(
         token_data = {k: v[0] if len(v) == 1 else v 
                      for k, v in parse_qs(response.text).items()}
     
-    if response.ok:
+    # GitHub refuses a bad code with 200 and an `error` body, like a refused refresh (#7923)
+    refused = isinstance(token_data, dict) and token_data.get("error") and not token_data.get("access_token")
+    if response.ok and not refused:
         return token_data
-    else:
-        error_msg = token_data.get("error_description") or token_data.get("error") or response.text
-        raise ValueError(f"Token exchange failed: {error_msg}")
+    error_msg = token_data.get("error_description") or token_data.get("error") or response.text
+    raise ValueError(f"Token exchange failed: {error_msg}")
 
 
 def refresh_token(
@@ -283,6 +284,8 @@ def refresh_token(
         return token_data
     error_msg = token_data.get("error_description") or token_data.get("error") or response.text
     error = token_data.get("error") if isinstance(token_data.get("error"), str) else None
+    if error is None and isinstance(token_data.get("message"), str):
+        error = token_data["message"]  # Jira DC: no OAuth code; the provider's expired_errors decide (#7920)
     raise TokenRefreshError(f"Token refresh failed: {error_msg}", error, response.status_code)
 
 

@@ -12,6 +12,7 @@ from ...utils.constants import PROMPT_LIB_MODE
 
 class PromptLibAPI(api_tools.APIModeHandler):
     @register_openapi(
+        mcp_tool=True,
         name="Run History Filter Options",
         description="The versions, schedules and tool names that have runs for one agent or pipeline",
         mcp_description="""

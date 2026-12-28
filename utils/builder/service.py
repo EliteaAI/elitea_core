@@ -12,7 +12,9 @@ from . import changeset as cs
 from . import limits
 from . import pipelines
 from .catalog import UnknownOperation
-from .prompts import playbook
+from .prompts import (
+    RUN_ANSWERED_NOTE, RUN_EMPTY_NOTE, RUN_FAILED_NOTE, RUN_PAUSED_NOTE, RUN_STARTED_NOTE, playbook,
+)
 
 TYPED = ('agent', 'pipeline', 'skill', 'project_context')
 LOOKUP = ('toolkit', 'model', 'configuration')
@@ -38,6 +40,13 @@ SKILL_FIELDS = SKILL_LEVEL_FIELDS | SKILL_VERSION_FIELDS
 PROJECT_CONTEXT_FIELDS = frozenset({'content', 'enabled', 'activation_description'})
 APPLICATION_RELATION_OP = 'patch_elitea_core_application_relation'
 SKILL_RELATION_OP = 'patch_elitea_core_skill'
+RUN_AGENT_OP = 'post_elitea_core_predict'
+# Raw operations that write a pipeline version (stage2 chat 869: the model called the create operation with the
+# YAML under `pipeline_settings`, and an empty pipeline was saved). They get the checks of propose('pipeline').
+PIPELINE_WRITE_OPS = frozenset({'post_elitea_core_applications', 'post_elitea_core_versions',
+                                'put_elitea_core_version'})
+# What pipeline_settings holds; graph keys there mean the YAML was put in the wrong field.
+PIPELINE_GRAPH_KEYS = frozenset({'nodes', 'entry_point', 'state', 'interrupt_before', 'interrupt_after'})
 LOOKUP_OPS = {'toolkit': 'list_toolkits', 'model': 'list_models', 'configuration': 'list_configurations'}
 
 
@@ -99,6 +108,21 @@ def _selected_tools(row) -> list:
     """The tools a toolkit row exposes (`settings.selected_tools`); [] when it lists none (e.g. "all tools")."""
     tools = ((row or {}).get('settings') or {}).get('selected_tools') or []
     return [t for t in tools if isinstance(t, str)]
+
+
+def _run_note(response, name) -> str:
+    """What the model must tell the user about an agent run, by how the run ended."""
+    if response.get('error') or response.get('run_failed'):
+        note = RUN_FAILED_NOTE
+    elif response.get('paused'):
+        note = RUN_PAUSED_NOTE
+    elif (response.get('output_text') or '').strip():
+        note = RUN_ANSWERED_NOTE
+    elif response.get('task_id'):
+        note = RUN_STARTED_NOTE
+    else:
+        note = RUN_EMPTY_NOTE
+    return note.format(name=name)
 
 
 def _invalid(message, errors=None):
@@ -517,13 +541,27 @@ class BuilderService:
         mismatch = self._version_mismatch(dispatch_args)
         if mismatch:
             return _invalid(mismatch, [{'field': 'entity_version_id', 'message': mismatch}])
+        refusal = self._pipeline_operation_refusal(op_id, dispatch_args)
+        if refusal:
+            return refusal
         if self.material is not None and self.material(self.catalog.tool(op_id), dispatch_args):
             # (#7228) a credential value never goes through the model: refused before anything is stored
             return {'status': 'refused', 'code': 'CREDENTIALS_VIA_FORM',
                     'message': 'Credentials are entered by the user in the credential form, never passed as '
                                'arguments; nothing was saved.'}
         return self._store({'entity_type': 'operation', 'op': 'call', 'entity_id': op_id, 'before': None,
-                            'after': dispatch_args, 'destructive': kind == 'destructive', 'name': op_id})
+                            'after': dispatch_args, 'destructive': kind == 'destructive', 'name': op_id,
+                            'run': self._run_target(op_id, dispatch_args)})
+
+    def _run_target(self, op_id, args):
+        """The agent a run operation starts, as far as the caller may read it; None for any other operation."""
+        version_id = args.get('version_id')
+        if op_id != RUN_AGENT_OP or not self.agent_of_version:
+            return None
+        agent_id = self.agent_of_version(version_id)
+        agent = self.call('get_application', {'application_id': agent_id}) if agent_id else None
+        name = ' '.join(str((agent or {}).get('name') or '').split())[:128]
+        return {'id': agent_id, 'version_id': version_id, 'name': name} if name else None
 
     def _store(self, row):
         # The same pending proposal (e.g. re-issued when a HITL card resumes the run) keeps its changeset, so a
@@ -547,6 +585,8 @@ class BuilderService:
             else [],
             'summary': self._describe(row),
         }
+        if row.get('run'):
+            proposal['run'] = row['run']
         if row['op'] == 'call':
             proposal['arguments'] = _masked(row['after'], self._op_path(row['entity_id']))
         return proposal
@@ -691,19 +731,27 @@ class BuilderService:
     def _failed(responses):
         return any(isinstance(r, dict) and r.get('error') for r in responses)
 
+    @staticmethod
+    def _subject(row):
+        """What a summary calls the changed or run thing: its kind and its name."""
+        if row.get('run'):
+            return 'agent', row['run']['name']
+        return row['entity_type'].replace('_', ' '), row.get('name')
+
     def _describe(self, row):
         verb = {'create': 'Create', 'update': 'Update', 'delete': 'Delete', 'call': 'Run'}[row['op']]
-        label = 'operation' if row['entity_type'] == 'operation' else row['entity_type'].replace('_', ' ')
-        name = row.get('name')
+        label, name = self._subject(row)
         return f'{verb} {label} "{name}"' if name else f'{verb} {label}'
 
     def _result(self, row, response):
         response = response if isinstance(response, dict) else {}
+        run = row.get('run')
+        run_outcome = {'run': run, 'note': _run_note(response, run['name'])} if run else {}
         if response.get('error'):
-            return {'status': 'error', 'message': str(response['error'])}
+            return {'status': 'error', 'message': str(response['error']), **run_outcome}
         verb = {'create': 'Created', 'update': 'Updated', 'delete': 'Deleted', 'call': 'Ran'}[row['op']]
-        label = 'operation' if row['entity_type'] == 'operation' else row['entity_type'].replace('_', ' ')
-        name = response.get('name') or row.get('name')
+        label, name = self._subject(row)
+        name = response.get('name') or name
         lines = [f'**{verb} {label} "{name}"**' if name else f'**{verb} {label}**']
         for entry in cs.diff(row['before'], row['after']) if row['before'] and row['after'] else []:
             if 'added_lines' in entry:
@@ -713,7 +761,7 @@ class BuilderService:
         backup = (response.get('mcp_backup_version') or {}).get('name')
         if backup:
             lines.append(f'- Backup: `{backup}`')
-        result = {'status': 'applied', 'summary': '\n'.join(lines), 'result': masked(response)}
+        result = {'status': 'applied', 'summary': '\n'.join(lines), **run_outcome, 'result': masked(response)}
         if response.get('governance_requests'):
             result['governance_requests'] = response['governance_requests']
         if backup:
@@ -737,6 +785,54 @@ class BuilderService:
             if chip:
                 result['chip'] = chip
         return result
+
+    def _pipeline_versions(self, op_id, args):
+        """The version bodies an operation would write: ``[(field prefix, version dict, is a pipeline)]``.
+        A version update may leave `agent_type` out (it sends only what changes), so then the stored version's
+        type decides."""
+        if op_id == 'post_elitea_core_applications':
+            versions = args.get('versions') if isinstance(args.get('versions'), list) else []
+            return [(f'versions[{i}]', v, v.get('agent_type') == 'pipeline')
+                    for i, v in enumerate(versions) if isinstance(v, dict)]
+        if op_id not in PIPELINE_WRITE_OPS:
+            return []
+        agent_type = args.get('agent_type')
+        if agent_type is None and op_id == 'put_elitea_core_version' and args.get('version_id'):
+            stored = self.call('get_version', {'application_id': args.get('application_id'),
+                                               'version_id': args.get('version_id')})
+            agent_type = stored.get('agent_type') if isinstance(stored, dict) else None
+        return [('', args, agent_type == 'pipeline')]
+
+    def _pipeline_operation_refusal(self, op_id, args):
+        """A pipeline written through a raw operation gets what propose('pipeline', ...) checks: YAML in
+        `instructions` (not in `pipeline_settings`), and YAML that builds and runs. The model is pointed back to
+        propose('pipeline'), which also attaches toolkits and keeps the instructions backup."""
+        hint = ("Create or change pipelines with post_elitea_core_builder_propose type 'pipeline' "
+                "(changes: {name, instructions: <YAML>, toolkits: [<id>]}), not with this operation.")
+        errors = []
+        for prefix, version, is_pipeline in self._pipeline_versions(op_id, args):
+            at = f'{prefix}.' if prefix else ''
+            settings = version.get('pipeline_settings')
+            # Graph keys there are wrong for any type, so they are refused even when the type is unknown.
+            misplaced = sorted(PIPELINE_GRAPH_KEYS & set(settings)) if isinstance(settings, dict) else []
+            if misplaced:
+                errors.append({'field': f'{at}pipeline_settings', 'message': (
+                    f"{', '.join(misplaced)} belong in `instructions` as YAML; pipeline_settings holds only the "
+                    f"trigger. Saved like this, the pipeline has no nodes.")})
+            if not is_pipeline:
+                continue
+            instructions = version.get('instructions')
+            if op_id == 'put_elitea_core_version' and 'instructions' not in version:
+                continue  # a settings-only update keeps the stored YAML
+            if not (isinstance(instructions, str) and instructions.strip()):
+                if not misplaced:
+                    errors.append({'field': f'{at}instructions', 'message': 'a pipeline needs its YAML here'})
+                continue
+            for finding in pipelines.as_errors(pipelines.new_errors(None, instructions)):
+                errors.append({**finding, 'field': f'{at}{finding["field"]}'})
+        if not errors:
+            return None
+        return _invalid(f'This would save a pipeline that cannot run; nothing was called. {hint}', errors)
 
     def _version_mismatch(self, args):
         """A link names the agent (entity_id) and one of its versions (entity_version_id); both must match."""

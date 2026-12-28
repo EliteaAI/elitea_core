@@ -29,7 +29,7 @@ harness = _crud_harness  # the CRUD harness fixture, shared
 FIELDS = {
     'id', 'trigger', 'status', 'reason', 'conversation_id', 'requested_by', 'started_at', 'finished_at',
     'version_id', 'duration_ms',  # owner CR 2026-10-21: the Version and Duration columns of the Runs table
-    'version_label', 'tokens', 'cost_usd',
+    'version_label', 'tokens', 'cost_usd', 'platform_run_id',  # #7989: the id run_progress takes
 }
 
 

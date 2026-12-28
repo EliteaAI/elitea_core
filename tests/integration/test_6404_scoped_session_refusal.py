@@ -106,6 +106,12 @@ def mcp_service_module(monkeypatch):
     mcp_versioning.INTERNAL_MCP_ENVIRON_KEY = 'elitea.internal_mcp_request'
     monkeypatch.setitem(sys.modules, "plugins.elitea_core.utils.mcp_versioning", mcp_versioning)
 
+    raw_spec = importlib.util.spec_from_file_location(
+        "plugins.elitea_core.utils.mcp_raw_file", PLUGIN_ROOT / "utils" / "mcp_raw_file.py")
+    raw_module = importlib.util.module_from_spec(raw_spec)
+    monkeypatch.setitem(sys.modules, raw_spec.name, raw_module)
+    raw_spec.loader.exec_module(raw_module)
+
     spec = importlib.util.spec_from_file_location(
         "plugins.elitea_core.utils.mcp_service", PLUGIN_ROOT / "utils" / "mcp_service.py",
     )
@@ -135,7 +141,7 @@ def _call_tool(mcp_service_module, entity_category, scope_project_id, arguments,
 
     mcp_service_module.McpApiToolExecutor._execute_wsgi_request = staticmethod(_fake_wsgi)
     mcp_service_module.McpApiToolExecutor._build_wsgi_environ = staticmethod(
-        lambda method, url_path, query_params, body_params: {'PATH_INFO': url_path}
+        lambda method, url_path, *_: {'PATH_INFO': url_path}
     )
 
     request = types.SimpleNamespace(

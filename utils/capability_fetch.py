@@ -34,6 +34,8 @@ from tools import VaultClient, db, rpc_tools
 from . import admission as adm
 from .capability_ticket import is_row_id, keep_capability_offer, keep_capability_ticket, read_capability_ticket, ticket_ttl_s
 from .credential_slots import has_free_form_secret
+from .discovery_switch import is_discovery_off
+from .discovery_switch_store import off_version_ids
 from .folder_access import APPLICATION_ENTITY_TYPES, TOOLKIT_ENTITY_TYPES
 from .governance import is_auditing, is_governed
 from .internal_obo import ForeignInternalMcp, _tool_lists, has_internal_mcp, police_internal_mcp
@@ -222,7 +224,8 @@ def check_toolkit(session, run: AdmittedRun, conversation, toolkit_id: int, gove
     """Every registry rule for one toolkit."""
     found = session.query(EliteATool.type, EliteATool.meta, EliteATool.settings['url'].label('url')).filter(
         EliteATool.id == toolkit_id).first()
-    if found is None or is_internal_resource(found.meta) or is_internal_mcp_toolkit(found.type, found.url, found.meta):
+    if found is None or is_internal_resource(found.meta) or is_discovery_off(found.meta) \
+            or is_internal_mcp_toolkit(found.type, found.url, found.meta):
         raise FetchRefused(NOT_FOUND)
     if found.type == APPLICATION_TOOLKIT_TYPE:
         raise FetchRefused(WRONG_KIND)
@@ -253,7 +256,7 @@ def check_application(session, run: AdmittedRun, conversation, kind: str, applic
     """Every registry rule for one agent or pipeline; ``(application, what was checked)``."""
     found = applications_query(session, []).filter(Application.id == application_id).first()
     application = None if found is None or is_internal_resource(found.meta) else default_application(found)
-    if application is None:
+    if application is None or off_version_ids(session, [application['version_id']]):
         raise FetchRefused(NOT_FOUND)
     if application['kind'] != kind:
         raise FetchRefused(WRONG_KIND)

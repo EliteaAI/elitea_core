@@ -164,7 +164,7 @@ class FakeQuery:
             return [getattr(row, 'rows_by_model', {self.model: row})[self.model] for row in self._rows()]
         if isinstance(self.target, tuple):
             return [tuple(column.read(row) for column in self.target) for row in self._rows()]
-        results = [Row(self.target.name, getattr(row, self.target.name)) for row in self._rows()]
+        results = [Row(self.target.name, self.target.read(row)) for row in self._rows()]
         if self.is_distinct:
             results = list(dict.fromkeys(results))
         return results
@@ -204,6 +204,8 @@ FakeSkillVersionFile = _model('SkillVersionFile', ['id', 'skill_version_id', 'pa
 FakeEntitySkillMapping = _model(
     'EntitySkillMapping', ['skill_version_id', 'skill_id', 'entity_version_id', 'entity_type'],
 )
+FakeApplication = _model('Application', ['id', 'name'])
+FakeApplicationVersion = _model('ApplicationVersion', ['id', 'application_id', 'name', 'status'])
 
 
 class FakeSession:
@@ -213,7 +215,10 @@ class FakeSession:
 
     def __init__(self, project_id):
         self.project_id = project_id
-        self.rows = {FakeSkill: [], FakeSkillVersion: [], FakeSkillVersionFile: [], FakeEntitySkillMapping: []}
+        self.rows = {
+            FakeSkill: [], FakeSkillVersion: [], FakeSkillVersionFile: [], FakeEntitySkillMapping: [],
+            FakeApplication: [], FakeApplicationVersion: [],
+        }
         self.next_id = 100
         self.commits = 0
         self.locked_rows = []
@@ -297,8 +302,17 @@ def _skill_versions(self):
     return [v for v in self.session.rows[FakeSkillVersion] if v.skill_id == self.id]
 
 
-def _init_mapping(self, skill_version_id, skill_id=3):
+def _init_mapping(self, skill_version_id, skill_id=3, entity_version_id=None, entity_type='agent'):
     self.id, self.skill_version_id, self.skill_id = None, skill_version_id, skill_id
+    self.entity_version_id, self.entity_type = entity_version_id, entity_type
+
+
+def _init_application(self, id=None, name='agent'):
+    self.id, self.name = id, name
+
+
+def _init_application_version(self, id=None, application_id=None, name='base', status='draft'):
+    self.id, self.application_id, self.name, self.status = id, application_id, name, status
 
 
 FakeSkillVersion.__init__ = _init_version
@@ -307,6 +321,8 @@ FakeSkillVersionFile.__init__ = _init_file
 FakeSkill.__init__ = _init_skill
 FakeSkill.versions = property(_skill_versions)
 FakeEntitySkillMapping.__init__ = _init_mapping
+FakeApplication.__init__ = _init_application
+FakeApplicationVersion.__init__ = _init_application_version
 
 
 class Storage:
@@ -449,6 +465,10 @@ class SkillCreateModel(BaseModel):
     description: str = Field(min_length=1, max_length=2304)
 
 
+class SkillEntityTypes:
+    agent = 'agent'
+
+
 class PublishStatus:
     draft = 'draft'
     published = 'published'
@@ -583,6 +603,9 @@ def install(monkeypatch, limits: dict):
     load(monkeypatch, 'utils/platform_buckets.py', f'{PKG}.utils.platform_buckets')
     store = load(monkeypatch, 'utils/skill_file_store.py', f'{PKG}.utils.skill_file_store')
     skill_utils = load(monkeypatch, 'utils/skill_utils.py', f'{PKG}.utils.skill_utils')
+    monkeypatch.setattr(skill_utils, 'Application', FakeApplication)
+    monkeypatch.setattr(skill_utils, 'ApplicationVersion', FakeApplicationVersion)
+    monkeypatch.setattr(skill_utils, 'SkillEntityTypes', SkillEntityTypes)
     skill_files = load(monkeypatch, 'utils/skill_files.py', f'{PKG}.utils.skill_files')
     monkeypatch.setattr(skill_files, 'resolve_entity_access', access.resolve_entity_access)
     monkeypatch.setattr(skill_files, 'get_public_project_id', lambda: access.public_project_id)

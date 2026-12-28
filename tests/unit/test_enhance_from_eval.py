@@ -217,6 +217,7 @@ def _install_package():
 
     utils_utils = types.ModuleType(f'{PKG}.utils.utils')
     utils_utils.extract_json_from_text = _extract_json_from_text
+    utils_utils.get_public_project_id = lambda: 1  # draft_llm_utils imports it (EL-7889)
 
     constants = types.ModuleType(f'{PKG}.utils.constants')
     constants.PROMPT_LIB_MODE = 'prompt_lib'
@@ -271,6 +272,8 @@ def _install_package():
     )
     tools.register_openapi = lambda *a, **k: (lambda f: f)
     tools.rpc_tools = rpc_tools
+    # enhancement_guardrail_utils reads the admin guardrail from the descriptor; empty = every fix kind allowed
+    tools.this = types.SimpleNamespace(descriptor=types.SimpleNamespace(config={}))
 
     for name, mod in {
         PKG: pkg,
@@ -705,3 +708,140 @@ def test_unknown_eval_fix_kind_returns_422(api):
 
     assert status == 422
     assert 'details' in payload
+
+
+# EL-7889: the proposal is asked for through the structured path and read from the result channel
+
+def test_el_7889_output_schema_is_the_proposal_without_server_fields(api):
+    from jsonschema import Draft202012Validator
+
+    module, *_rest = api
+    handler, (_payload, status) = _post(
+        module, _Handler(predict_result=_thinking_result(json.dumps(_VALID_PROPOSAL))))
+
+    assert status == 200
+    sent = handler.module.calls[0]
+    assert set(sent['output_schema']['properties']) == {'diagnosis', 'agent_fixes', 'eval_fixes'}
+    assert sent['return_chat_history'] is True
+    Draft202012Validator.check_schema(sent['output_schema'])
+    Draft202012Validator(sent['output_schema']).validate(_VALID_PROPOSAL)
+
+
+def test_el_7889_a_structured_answer_in_chat_history_is_read(api):
+    """A structured run answers in ``chat_history``; the trace may hold no text at all."""
+    module, *_rest = api
+    result = {'result': {'chat_history': [{'role': 'assistant', 'content': json.dumps(_VALID_PROPOSAL)}],
+                         'thinking_steps': []}}
+    _handler, (payload, status) = _post(module, _Handler(predict_result=result))
+
+    assert status == 200, payload
+    assert payload['diagnosis'] == _VALID_PROPOSAL['diagnosis']
+
+
+def test_el_7889_prose_after_the_retries_keeps_todays_422(api):
+    module, *_rest = api
+    result = {'result': {'chat_history': [{'role': 'assistant', 'content': 'The agent looks fine to me.'}]}}
+    _handler, (payload, status) = _post(module, _Handler(predict_result=result))
+
+    assert status == 422
+    assert payload['error'] == 'LLM returned unparseable output'
+
+
+# ---------------------------------------------------------------------------
+# Analyze with AI: the same model call, with its own answer schema
+# ---------------------------------------------------------------------------
+
+_ANALYSIS = {
+    'diagnosis': 'Users ask for refunds and the agent refuses.',
+    'findings': [{'title': 'Refuses refunds', 'impact': 'high', 'rationale': 'Seen in run 62.',
+                  'cited_turns': [{'run_id': 62, 'case_id': 1}]}],
+    'agent_fixes': [{'old_text': 'Answer support tickets politely.',
+                     'replacement': 'Answer support tickets politely and handle refunds.',
+                     'rationale': 'Run 62.', 'cited_turns': [{'run_id': 62, 'case_id': 1}]}],
+    'dataset_cases': [],
+    'advisory': [],
+}
+
+
+@pytest.fixture
+def analyze(api):
+    """The real Analyze endpoint over a stubbed evidence read; one weak turn, run 62 case 1."""
+    def stub(name, **attrs):
+        module = types.ModuleType(f'{PKG}.{name}')
+        module.__dict__.update(attrs)
+        sys.modules[f'{PKG}.{name}'] = module
+
+    agent = {'application_name': 'Support', 'instructions': 'Answer support tickets politely.',
+             'agent_context': {}, 'version_id': 7, 'version_name': 'base', 'version_status': 'draft',
+             'instructions_sha256': 'b' * 64}
+    stub('utils.eval_auto_service', get_config=lambda: {'monitoring_enabled': True})
+    stub('utils.evaluation_masking', mask_text=lambda text: text)
+    stub('utils.pii_masking', mask_pii=lambda text: text)
+    stub('utils.project_settings_access', require_project_settings_admin=lambda func: func)
+    stub('utils.monitoring_analysis_service',
+         analysis_rate_limit=lambda project_id: None, default_version=lambda *a: agent,
+         is_monitored=lambda *a: True, load_executions=lambda *a: [], recent_items=lambda *a, **k: [object()],
+         load_runs=lambda *a: ([{'run_id': 62}], 0))
+    stub('api.v2.eval_monitoring_agents', MONITORING_READ='read', MONITORING_ROLES={})
+
+    full = f'{PKG}.api.v2.analyze_monitoring'
+    spec = importlib.util.spec_from_file_location(full, PLUGIN_ROOT / 'api' / 'v2' / 'analyze_monitoring.py')
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[full] = module
+    spec.loader.exec_module(module)
+    module.request.is_json = True
+    analysis = module.analysis
+    analysis.select_weak_turns = lambda runs, mask: ([{'run_id': 62, 'case_id': 1}], {})
+    analysis.aggregates = lambda *a: {}
+    analysis.render_coverage = analysis.render_aggregates = analysis.render_turns = lambda *a: ''
+    analysis.turn_conversations = lambda runs: {(62, 1): 900}
+    return module
+
+
+def _analyze(module, result):
+    return _post(module, _Handler(predict_result=result), body={'application_id': 5})
+
+
+def test_analyze_asks_for_its_own_answer_not_the_proposal_of_enhance(analyze):
+    handler, (payload, status) = _analyze(analyze, _thinking_result(json.dumps(_ANALYSIS)))
+
+    assert status == 200, payload
+    sent = handler.module.calls[0]
+    assert set(sent['output_schema']['properties']) == {
+        'diagnosis', 'findings', 'agent_fixes', 'dataset_cases', 'advisory'}
+    # An item without a citation is dropped, so the model must be told that it is required
+    for name in ('Finding', 'MonitoringAgentFix', 'DatasetCaseProposal', 'AdvisoryItem'):
+        assert 'cited_turns' in sent['output_schema']['$defs'][name]['required']
+    assert payload['findings'][0]['cited_turns'] == [{'run_id': 62, 'case_id': 1, 'conversation_id': 900}]
+    assert payload['agent_fixes'][0]['old_text'] == 'Answer support tickets politely.'
+
+
+def test_analyze_never_logs_the_model_text(analyze, monkeypatch):
+    """The answer quotes private chat turns; neither a bad nor an empty one may reach the logs."""
+    logged = []
+    log = sys.modules['pylon.core.tools'].log
+    for level in ('debug', 'info', 'warning', 'exception'):
+        monkeypatch.setattr(log, level, lambda *args, **_kw: logged.append(repr(args)))
+
+    _handler, (payload, status) = _analyze(analyze, _thinking_result('{"diagnosis": "PRIVATE chat'))
+    assert status == 422 and 'max_tokens' in payload['error']
+    _handler, (_payload, status) = _analyze(
+        analyze, {'result': {'thinking_steps': [], 'chat_history': [{'role': 'user', 'content': 'PRIVATE chat'}]}})
+    assert status == 500
+
+    assert len(logged) == 2 and all('analyze_monitoring' in line for line in logged)
+    assert not any('PRIVATE' in line for line in logged)
+
+
+@pytest.mark.parametrize('result, reason', [
+    ({'result': {'error': 'openai.RateLimitError: 429 quota spent', 'thinking_steps': [], 'chat_history': []}}, '429 quota spent'),
+    ({'task_id': 't'}, 'timed out'),
+])
+def test_the_log_says_why_the_model_gave_nothing(analyze, monkeypatch, result, reason):
+    logged = []
+    monkeypatch.setattr(sys.modules['pylon.core.tools'].log, 'warning', lambda *args, **_kw: logged.append(repr(args)))
+
+    _handler, (_payload, status) = _analyze(analyze, result)
+
+    assert status == 500
+    assert len(logged) == 1 and reason in logged[0]

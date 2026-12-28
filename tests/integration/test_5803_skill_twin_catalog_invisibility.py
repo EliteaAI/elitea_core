@@ -197,6 +197,12 @@ def pu():
             if not hasattr(tools_mod, attr):
                 setattr(tools_mod, attr, default)
 
+    switch_spec = importlib.util.spec_from_file_location(
+        'plugins.elitea_core.utils.discovery_switch', PLUGIN_ROOT / 'utils' / 'discovery_switch.py',
+    )
+    sys.modules[switch_spec.name] = importlib.util.module_from_spec(switch_spec)
+    switch_spec.loader.exec_module(sys.modules[switch_spec.name])
+
     spec = importlib.util.spec_from_file_location(
         'plugins.elitea_core.utils.publish_utils',
         PLUGIN_ROOT / 'utils' / 'publish_utils.py',

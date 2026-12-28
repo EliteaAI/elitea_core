@@ -9,7 +9,8 @@ from tools import auth, this, openapi_registry
 from ..models.enums.mappings import ENTITY_TYPE_MAP
 from ..utils.mcp_handler import CommunicationsHandler
 from ..utils.mcp_protocol import validate_session_id, handle_post_request, get_request_method
-from ..utils.mcp_config import is_mcp_exposure_enabled
+from ..utils.mcp_config import is_mcp_exposure_enabled, is_mcp_modern_protocol_enabled
+from ..utils.mcp_modern import handle_modern, parse_modern
 from ..utils.project_access import get_accessible_project
 from ..utils.internal_tools import MCP_SCOPE_PROJECT_QUERY_ARG
 
@@ -60,6 +61,16 @@ def _handle_mcp_request(
 
     # Confines this session's tools to one project; see MCP_PROJECT_SCOPED_SUFFIXES.
     scope_project_id = flask.request.args.get(MCP_SCOPE_PROJECT_QUERY_ARG, type=int)
+
+    # A deployment that streams tool calls keeps the older protocol, the only one with that stream
+    streams = this.descriptor.config.get("sse_tool_calls", False)
+    modern = parse_modern(flask.request.data) if is_mcp_modern_protocol_enabled() and not streams else None
+    if modern is not None:
+        session, error_response = handler.create_http_session(
+            project_id, resource_type=resource_type, resource_id=resource_id,
+            entity_category=entity_category, scope_project_id=scope_project_id
+        )
+        return error_response or handle_modern(modern, flask.request.headers, session)
 
     # Check request type and settings
     request_method = get_request_method(flask.request)

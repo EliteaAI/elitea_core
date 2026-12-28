@@ -51,7 +51,8 @@ from .chat_crypto import (
     ENVELOPE_SUFFIX,
     EnvelopeIntegrityError,
     EnvelopeKeyMismatch,
-    chat_master_key,
+    BackupKeyError,
+    chat_import_key,
     iter_file_chunks,
 )
 from .chat_constants import CONVERSATION_NAME_MAX_LENGTH
@@ -82,6 +83,8 @@ _IMPORT_ID_RE = re.compile(r'^[0-9a-f]{32}$')
 _EXPORT_SUFFIX_RE = re.compile(r'_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}(-\d{2})?$')
 _FILE_EXTENSIONS = ('.json', '.zip')
 _ZIP_MAGIC = b'PK\x03\x04'
+# magic + header line of the envelope; enough to read the key fingerprint
+_HEADER_SCAN_BYTES = 16384
 _CANVAS_TYPES = {t.value for t in CanvasTypes}
 _THUMBNAIL_MAX_PX = 512
 _THUMBNAIL_JPEG_QUALITY = 75
@@ -298,16 +301,24 @@ def discard_user_staging(import_id: str, project_id: int, user_id: int) -> None:
 # ---------- prepare ----------
 
 def _decrypt_upload(encrypted_path: Path, target: Path) -> None:
-    master_key = chat_master_key()
     with open(encrypted_path, 'rb') as source:
-        head = source.read(len(CHAT_ENVELOPE.magic))
+        head = source.read(_HEADER_SCAN_BYTES)
         if not CHAT_ENVELOPE.is_encrypted(head):
             raise ChatImportError(MSG_NOT_ENCRYPTED)
-        if master_key is None:
-            raise ChatImportError(MSG_NO_KEY)
+        try:
+            key = chat_import_key(head)
+        except EnvelopeKeyMismatch as exc:
+            raise ChatImportError(MSG_OTHER_SETUP) from exc
+        except EnvelopeIntegrityError as exc:
+            raise ChatImportError(MSG_TAMPERED) from exc
+        except BackupKeyError as exc:
+            log.error("Chat import: %s", exc)
+            raise ChatImportError(MSG_NO_KEY) from exc
+        except ValueError as exc:
+            raise ChatImportError(MSG_NO_KEY) from exc
         try:
             with open(target, 'wb') as output:
-                for chunk in CHAT_ENVELOPE.iter_decrypt(iter_file_chunks(source), master_key):
+                for chunk in CHAT_ENVELOPE.iter_decrypt(iter_file_chunks(source), key):
                     output.write(chunk)
         except EnvelopeKeyMismatch as exc:
             raise ChatImportError(MSG_OTHER_SETUP) from exc

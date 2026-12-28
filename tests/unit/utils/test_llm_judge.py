@@ -90,6 +90,7 @@ def test_invocation_is_toolless_and_temp_pinned(judge_env):
     assert sent['stream_id'].startswith('publish_validate_5_')
     assert sent['message_id'].startswith('publish_validate_5_')
     assert calls['predict'][0]['skip_expansion'] is True
+    assert calls['predict'][0]['artifact_files'] is False
     assert calls['predict'][0]['await_task_timeout'] == 45
 
 
@@ -147,6 +148,7 @@ def test_predict_exception_captured(judge_env):
     out = mod.run_llm_judge(1, {}, 's', '{}', 10)
     assert out['status'] == 'predict_exception' and out['raw'] is None
     assert 'boom' in out['error']
+    assert out['error_type'] == 'RuntimeError'
 
 
 def test_predict_error_envelope(judge_env):

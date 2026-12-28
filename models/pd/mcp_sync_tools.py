@@ -20,6 +20,17 @@ from typing import Dict, Any, Optional, List
 from pydantic import BaseModel, Field, ConfigDict
 
 
+class McpLoginReference(BaseModel):
+    """Names a saved MCP login; Main loads the login itself, so nothing else is accepted from the caller"""
+
+    model_config = ConfigDict(extra='ignore')
+
+    elitea_title: Optional[str] = None
+    private: Optional[bool] = None
+    configuration_uuid: Optional[str] = None
+    configuration_project_id: Optional[int] = None
+
+
 class McpSyncToolsInputModel(BaseModel):
     """Input model for syncing/fetching tools from a remote MCP server"""
 
@@ -51,6 +62,15 @@ class McpSyncToolsInputModel(BaseModel):
     toolkit_type: Optional[str] = Field(
         None,
         description="Type of the toolkit (used for pre-built MCP)"
+    )
+    mcp_login_configuration: Optional[McpLoginReference] = Field(
+        None,
+        description="Saved MCP login to use when mcp_tokens holds no working token for the server"
+    )
+    toolkit_id: Optional[int] = Field(
+        None,
+        description="Saved toolkit whose list of available tools is replaced with the discovered one, if its URL, "
+                    "headers and login are the requested ones and the caller may edit it. Needs await_response=true."
     )
 
     model_config = ConfigDict(
@@ -93,4 +113,8 @@ class McpSyncToolsResponseModel(BaseModel):
     task_id: Optional[str] = Field(
         default=None,
         description="Task ID for async operations"
+    )
+    tools_stored: Optional[bool] = Field(
+        default=None,
+        description="Whether the tools were stored on the toolkit named by toolkit_id"
     )

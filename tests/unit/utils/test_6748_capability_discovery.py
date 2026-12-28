@@ -74,8 +74,9 @@ def sub_agent(app_id, version_id):
 
 class FakeVersion:
     def __init__(self, version_id, name='base', agent_type='openai', tools=(), variables=(), toolkits=(),
-                 author_id=SENDER_ID, internal_tools=()):
+                 author_id=SENDER_ID, internal_tools=(), meta=None, status='draft'):
         self.id, self.name, self.agent_type, self.author_id = version_id, name, agent_type, author_id
+        self.meta, self.status = meta or {}, status
         self.tools, self.variables, self.toolkits = list(tools), list(variables), list(toolkits)
         self.internal_tools = list(internal_tools)
 
@@ -166,6 +167,7 @@ def world():
         authors={AUTHOR_ID: {'id': AUTHOR_ID, 'name': 'Anna K.'}}, author_calls=[], authors_error=None,
         personal_project=None, personal_project_error=None, personal_project_lookups=[], shared_lookup=False,
         embedding_model=None, mcp_exposed=True, prebuilt_mcp={},
+        checks={'rows': {}, 'filled': False}, checks_error=None, public_project_id=None, used_skills=set(),
     )
     state.versions = lambda: {v.id: v for app in state.applications for v in app.versions} | {
         v.id: v for v in getattr(state, 'loose_versions', [])}
@@ -230,7 +232,7 @@ def cap(isolated_sys_modules, world, monkeypatch):
                            'one_folder_lookup_per_turn': lambda: shared_folder_lookup(world)},
         'create_utils': {'create_application': None, 'create_version': None},
         'llm_judge': {'run_llm_judge': None},
-        'utils': {'get_public_project_id': None},
+        'utils': {'get_public_project_id': None, 'get_public_project_id_or_none': lambda: world.public_project_id},
         'category_utils': {'apply_category_to_tag_dicts': None, 'is_valid_category': None},
         'application_utils': {'build_skill_mappings_list': None},
         'skill_export_import': {'build_skill_fork_payload': None},
@@ -265,6 +267,12 @@ def cap(isolated_sys_modules, world, monkeypatch):
     _load('utils/credential_decision.py', f'{PACKAGE}.utils.credential_decision')
     _load('utils/credential_slots.py', f'{PACKAGE}.utils.credential_slots')
     _load('utils/project_settings_access.py', f'{PACKAGE}.utils.project_settings_access')
+    switch = _load('utils/discovery_switch.py', f'{PACKAGE}.utils.discovery_switch')
+    _stub(f'{PACKAGE}.utils.discovery_switch_store', off_version_ids=lambda session, ids: {
+        vid for vid in ids if switch.is_discovery_off(world.versions()[vid].meta)},
+        listed_version_switches=lambda session, ids: {vid: {
+            'discovery_off': switch.is_discovery_off(world.versions()[vid].meta),
+            'frozen': world.versions()[vid].status == 'published'} for vid in ids})
     publish_utils = _load('utils/publish_utils.py', f'{PACKAGE}.utils.publish_utils')
     publish_utils.selectinload = lambda *a, **k: None
     _load('utils/capability_discovery_switch.py', f'{PACKAGE}.utils.capability_discovery_switch')
@@ -275,6 +283,16 @@ def cap(isolated_sys_modules, world, monkeypatch):
           and (config['settings'] or {}).get('url') is None
           and world.prebuilt_mcp.get(config['type'], '').startswith('http://platform/app/'))
     _load('utils/capability_vectors.py', f'{PACKAGE}.utils.capability_vectors')
+    _stub(f'{PACKAGE}.models.entity_discovery_check', EntityDiscoveryCheck=object, EntityDiscoveryFill=object)
+    checks = _load('utils/discovery_checks.py', f'{PACKAGE}.utils.discovery_checks')
+
+    def read_project_checks(project_id):
+        if world.checks_error:
+            raise world.checks_error
+        return world.checks
+
+    monkeypatch.setattr(checks, 'read_project_checks', read_project_checks)
+    monkeypatch.setattr(checks, 'read_used_skill_names', lambda project_id, conversation_id: world.used_skills)
     module = _load('utils/project_capabilities.py', f'{PACKAGE}.utils.project_capabilities')
 
     monkeypatch.setattr(module, 'load_only', lambda *a: None)

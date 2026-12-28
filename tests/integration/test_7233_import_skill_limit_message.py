@@ -63,6 +63,7 @@ def wizard():
     _module(f'{PKG}.models.pd.import_wizard', IMPORT_MODEL_ENTITY_MAPPER={}, DEPRECATED_ENTITIES=())
     _module(f'{PKG}.models.pd.skill', SkillImportResultModel=None)
     _module(f'{PKG}.models.pd.tool', local_mcp_claim_holds=lambda *args: False)
+    _module(f'{PKG}.utils.application_tools', wrap_provider_hub_secret_fields=None)
     _module(f'{PKG}.utils.toolkit_meta', is_local_mcp=lambda meta: False, with_local_mcp=lambda meta, local_mcp: dict(meta or {}))
     _module(
         f'{PKG}.utils.skill_utils', attach_skill_to_agent=attach_skill_to_agent,
@@ -108,9 +109,8 @@ def _import(module, skill_count):
     errors = {'skills': []}
     module._attach_imported_skills(
         project_id=2,
-        agents_with_skills=[(0, 'my-agent', {'import_uuid': 'agent-uuid', 'versions': [{'name': 'base', 'skills': refs}]})],
+        agents_with_skills=[(0, 'my-agent', {'base': 11}, {'import_uuid': 'agent-uuid', 'versions': [{'name': 'base', 'skills': refs}]})],
         skill_id_mapper=mapper,
-        application_version_mapper={('my-agent', 'base'): (1, 11)},
         errors=errors,
     )
     return errors['skills']

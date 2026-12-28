@@ -101,6 +101,12 @@ def mcp_service_module(monkeypatch):
     pipeline_execution.TriggerType = types.SimpleNamespace(MCP="mcp", API="api")   # imported by mcp_service (agent calls)
     monkeypatch.setitem(sys.modules, pipeline_execution.__name__, pipeline_execution)
 
+    raw_spec = importlib.util.spec_from_file_location(
+        "plugins.elitea_core.utils.mcp_raw_file", PLUGIN_ROOT / "utils" / "mcp_raw_file.py")
+    raw_module = importlib.util.module_from_spec(raw_spec)
+    monkeypatch.setitem(sys.modules, raw_spec.name, raw_module)
+    raw_spec.loader.exec_module(raw_module)
+
     spec = importlib.util.spec_from_file_location(
         "plugins.elitea_core.utils.mcp_service",
         PLUGIN_ROOT / "utils" / "mcp_service.py",
@@ -149,12 +155,12 @@ def service(mcp_service_module, monkeypatch):
             "MATERIAL_IN", "MATERIAL_OUT", "MATERIAL_NONE", "MATERIAL_PER_REQUEST", "DECLARED_MATERIAL",
             "MAX_SCHEMA_WALK", "_MATERIALS", "PER_REQUEST_FIELDS", "MATERIAL_UNREVIEWED", "MATERIAL_UNKNOWN",
             "TOOLKIT_WRITES", "VERSION_WRITES", "PIPELINE_SECRET_KEYS", "SECRET_REFERENCE", "SECRET_NAME",
-            "REVIEWED_FIELD_NAMES", "MAX_REDACT_NODES", "HEADER_MAP", "MAX_SETTINGS_DEPTH")
+            "REVIEWED_FIELD_NAMES", "EXTERNAL_ARGUMENT_FIELDS", "MAX_REDACT_NODES", "HEADER_MAP", "MAX_SETTINGS_DEPTH")
             for t in node.targets))
         or (isinstance(node, ast.FunctionDef) and node.name in (
             "endpoint_key", "operation_of", "projects_named_in", "material_of", "material_of_call", "listed_for_run",
             "_registry_materials", "schema_material", "_secret_typed", "_operation_schemas", "_secret_named",
-            "_plain_value", "_pipeline_holds_secret", "_version_holds_secret", "redact_for_run"))]
+            "_plain_value", "platform_arguments", "_pipeline_holds_secret", "_version_holds_secret", "redact_for_run"))]
     namespace = {"Optional": __import__("typing").Optional, "json": __import__("json"), "re": __import__("re"),
                  "log": sys.modules["pylon.core.tools"].log}
     exec(compile(ast.Module(wanted, []), "internal_obo.py", "exec"), namespace)  # pylint: disable=W0122
@@ -174,6 +180,7 @@ def service(mcp_service_module, monkeypatch):
     obo.operation_of = namespace["operation_of"]
     obo.material_of_call = namespace["material_of_call"]
     obo.listed_for_run = namespace["listed_for_run"]
+    obo.platform_arguments = namespace["platform_arguments"]
     obo.redact_for_run = namespace["redact_for_run"]
 
     def check_targets(arguments, target, tool_name):
@@ -246,6 +253,36 @@ def test_a_participant_from_a_project_outside_the_targets_is_refused_before_the_
     assert ok == {"result": {}} and len(service.sent) == 1
 
 
+@pytest.fixture()
+def save_index(service):
+    service.flask.g.internal_obo = dict(CLAIMS)
+    index = tool("PUT", "/api/v2/elitea_core/index_config/{mode}/{project_id}/{toolkit_id}/{index_name}")
+    index["parameters"] += [{"name": "toolkit_id", "in": "path", "schema": {"type": "integer"}},
+                            {"name": "index_name", "in": "path", "schema": {"type": "string"}}]
+
+    def save(**body):
+        return service.executor.execute(index, {"project_id": 1, "toolkit_id": 3, "index_name": "docs", **body})
+    return save
+
+
+@pytest.mark.parametrize("configuration", [{"project_id": "99", "suite_id": "4"}, '{"project_id": "99"}', {"project_id": "P-1"}])
+def test_the_project_of_an_external_system_in_an_index_configuration_is_not_an_elitea_one(service, save_index, configuration):
+    assert save_index(configuration=configuration) == {"result": {}}
+    assert len(service.sent) == 1
+
+
+def test_a_foreign_project_next_to_an_index_configuration_is_still_refused(service, save_index):
+    assert save_index(configuration={}, extra={"project_id": 99}) == {"error": "INTERNAL_TARGET_DENIED: readable text"}
+    assert service.sent == []
+
+
+def test_only_the_index_configuration_route_has_an_external_field(service):
+    service.flask.g.internal_obo = dict(CLAIMS)
+    result = service.executor.execute(tool("POST", "/api/v2/elitea_core/applications/{mode}/{project_id}"),
+                                      {"project_id": 1, "configuration": {"project_id": 99}})
+    assert result == {"error": "INTERNAL_TARGET_DENIED: readable text"} and service.sent == []
+
+
 @pytest.mark.parametrize("value", ["../secrets", "a/b", "..", ".", "x\\y", "x?y", "x#y", "x\ny", "x\r\ny", ""])
 def test_a_path_parameter_cannot_leave_its_segment(service, value):
     tool_ = tool("PUT", "/api/v2/elitea_core/tool/{mode}/{project_id}/{tool_id}")
@@ -264,6 +301,36 @@ def test_a_filename_may_hold_folders_but_no_dot_segment(service):
     assert service.sent[0]["PATH_INFO"] == "/api/v2/artifacts/artifact/prompt_lib/1/b/dir/report.md"
     refused = service.executor.execute(artifact, {"project_id": 1, "bucket": "b", "filename": "dir/../../x"})
     assert "plain path segment" in refused["error"] and len(service.sent) == 1
+
+
+def skill_file_tool(method):
+    tool_ = tool(method, "/api/v2/elitea_core/skill_file/{mode}/{project_id}/{skill_id}/{version_id}/{path}")
+    tool_["parameters"] += [{"name": "skill_id", "in": "path", "schema": {"type": "integer"}},
+                            {"name": "version_id", "in": "path", "schema": {"type": "integer"}},
+                            {"name": "path", "in": "path", "schema": {"type": "string"}}]
+    return tool_
+
+
+@pytest.mark.parametrize("path", ["NOTES.md", "references/guide.md"])
+@pytest.mark.parametrize("method,body,under_run_token", [
+    ("PUT", {"content": "hi"}, True), ("PUT", {"content": "hi"}, False),
+    ("PATCH", {"new_path": "b.md"}, True), ("PATCH", {"new_path": "b.md"}, False), ("DELETE", {}, False)])
+def test_a_skill_file_write_reaches_its_route_in_any_folder(service, method, body, path, under_run_token):
+    if under_run_token:
+        service.flask.g.internal_obo = dict(CLAIMS)
+    arguments = {"project_id": 1, "skill_id": 2, "version_id": 3, "path": path, **body}
+    assert service.executor.execute(skill_file_tool(method), arguments) == {"result": {}}
+    [environ] = service.sent
+    assert environ["REQUEST_METHOD"] == method
+    assert environ["PATH_INFO"] == f"/api/v2/elitea_core/skill_file/prompt_lib/1/2/3/{path}"
+    assert [check[0] for check in service.checks] == (["build"] if under_run_token else [])
+
+
+def test_a_skill_file_write_without_the_build_operation_is_refused(service):
+    service.flask.g.internal_obo = dict(CLAIMS, scope=["read"])
+    result = service.executor.execute(skill_file_tool("PUT"), {
+        "project_id": 1, "skill_id": 2, "version_id": 3, "path": "references/guide.md"})
+    assert result["error"].startswith("INTERNAL_SCOPE_DENIED") and service.sent == []
 
 
 def test_without_a_run_token_nothing_is_checked_or_marked(service):
@@ -459,6 +526,13 @@ def test_a_build_write_with_a_typed_secret_is_refused_and_nothing_is_written(ser
     result = service.executor.execute(secret_tool(method, path, *extra), {"project_id": 1, **arguments})
     assert result["error"].startswith("CREDENTIALS_VIA_FORM") and service.sent == []
     assert service.checks[0][0] == "build" and service.checks[0][-1] == "material"
+
+
+def test_a_typed_secret_sent_as_a_json_string_is_refused_too(service):
+    service.flask.g.internal_obo = dict(CLAIMS)
+    result = service.executor.execute(secret_tool("POST", "/api/v2/elitea_core/tools/{mode}/{project_id}"), {
+        "project_id": 1, "type": "github", "name": "gh", "settings": '{"token": "made-up-not-a-secret"}'})
+    assert result["error"].startswith("CREDENTIALS_VIA_FORM") and service.sent == []
 
 
 def test_a_toolkit_selecting_a_stored_credential_is_built_as_before(service):

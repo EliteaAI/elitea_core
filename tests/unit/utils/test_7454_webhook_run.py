@@ -193,11 +193,16 @@ def test_a_cron_run_keeps_its_schedule_path(world):
     assert "delivery" not in world.events[0]["text"]
 
 
-# A signed body may be hostile: nesting json.loads rejects, or accepts but json.dumps cannot write back
-@pytest.mark.parametrize("depth", [3000, 50000])
+# A signed body may be hostile: nesting past the limit is kept raw, never indented (output grows as depth squared)
+@pytest.mark.parametrize("depth", [101, 3000, 50000])
 def test_a_too_deeply_nested_body_is_kept_as_raw_payload(webhook_input, depth):
     payload = ("[" * depth + "]" * depth).encode()
     assert json.loads(webhook_input.parse_body(payload)) == {"raw_payload": payload.decode()}
+
+
+def test_a_body_at_the_nesting_limit_is_still_indented(webhook_input):
+    payload = "[" * webhook_input.MAX_NESTING + "]" * webhook_input.MAX_NESTING
+    assert json.loads(webhook_input.parse_body(payload.encode())) == json.loads(payload)
 
 
 def test_a_deeply_nested_delivery_runs_with_the_raw_body(world):

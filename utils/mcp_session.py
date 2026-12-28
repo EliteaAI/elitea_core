@@ -32,6 +32,8 @@ class SseSession:
         # Distinct from project_id: the builder endpoints are served from the user's private
         # project while acting on the project the conversation is in.
         self.scope_project_id = scope_project_id
+        self.sign_in_wait = None     # seconds to wait for the user's sign-in before the tool runs; None: just run it
+        self.sign_in_needed = None   # the sign-in a toolkit tool call stopped for
 
     def process_event_queue(self) -> callable:
         if not self.one_time:

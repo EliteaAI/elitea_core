@@ -102,7 +102,12 @@ class PromptLibAPI(api_tools.APIModeHandler):
         parameters=PATH_PARAMETERS,
         path_suffix_override=FILE_PATH,
         tags=["elitea_core/skills"],
-        mcp_tool=False,
+        mcp_tool=True,
+        mcp_description="""
+        USE to read one file of a skill version by its path under the skill root, such as references/guide.md.
+        List the paths with get_elitea_core_skill_files. A text file comes back as its text; any other file as an
+        attached resource with its type, size and sha256. SKILL.md is the version's instructions: read it with
+        get_elitea_core_skill.""",
         available_to_users=True,
     )
     @auth.decorators.check_api({
@@ -172,7 +177,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
         request_body=SkillFileRenameModel,
         path_suffix_override=FILE_PATH,
         tags=["elitea_core/skills"],
-        mcp_tool=False,
+        mcp_tool=True,
         available_to_users=True,
     )
     @auth.decorators.check_api({

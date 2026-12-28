@@ -215,7 +215,8 @@ def modules():
         'plugins.elitea_core.utils.authors': {'get_authors_data': AUTHOR_LOOKUP},
         'plugins.elitea_core.utils.toolkits_utils': {'get_mcp_schemas': lambda *a, **k: {}},
         'plugins.elitea_core.utils.toolkit_meta': {'is_local_mcp': lambda meta: False,
-                                                    'with_local_mcp': lambda meta, local_mcp: dict(meta or {})},
+                                                    'with_local_mcp': lambda meta, local_mcp: dict(meta or {}),
+                                                    'without_own_oauth_client': lambda settings: settings},
         'plugins.elitea_core.utils.application_tools': {
             'expand_toolkit_settings': lambda type_, settings, project_id, user_id: settings,
             'ValidatorNotSupportedError': type('ValidatorNotSupportedError', (Exception,), {}),
@@ -253,6 +254,7 @@ def modules():
     _load('plugins.elitea_core.utils.export_import_utils', 'utils/export_import_utils.py')
     _load('plugins.elitea_core.utils.toolkit_meta', 'utils/toolkit_meta.py')
     _load('plugins.elitea_core.utils.trigger_write_rule', 'utils/trigger_write_rule.py')
+    _load('plugins.elitea_core.utils.discovery_switch', 'utils/discovery_switch.py')
     export_import = _load('plugins.elitea_core.utils.export_import', 'utils/export_import.py')
     publish_utils = _load('plugins.elitea_core.utils.publish_utils', 'utils/publish_utils.py')
     export_import.selectinload = lambda *a, **k: _Loader()

@@ -75,6 +75,14 @@ def test_payload_gets_the_marker_on_every_list_the_runtime_reads(config):
     assert payload['application']['version_details']['meta']['internal_tools'] == ['artifact_files_disabled']
 
 
+def test_a_run_not_allowed_the_tool_gets_it_off_while_the_platform_has_it_on(config):
+    payload = {'internal_tools': ['planner'], 'meta': {'internal_tools': []}}
+    cf.apply_artifact_files_settings(payload, allowed=False)
+    assert payload == {
+        'internal_tools': ['planner', 'artifact_files_disabled'], 'meta': {'internal_tools': ['artifact_files_disabled']},
+    }
+
+
 def test_payload_without_metas_still_gets_the_root_list(config):
     payload = {}
     cf.apply_artifact_files_settings(payload)
@@ -83,8 +91,8 @@ def test_payload_without_metas_still_gets_the_root_list(config):
 
 def test_predict_payload_applies_the_settings_after_the_internal_tools_are_built():
     source = (PLUGIN_ROOT / 'utils' / 'predict_utils.py').read_text()
-    assert 'apply_artifact_files_settings(payload)' in source
-    assert source.index('apply_artifact_files_settings(payload)') > source.index("'internal_tools': strip_code_mode(")
+    assert 'apply_artifact_files_settings(payload, artifact_files)' in source
+    assert source.index('apply_artifact_files_settings(payload, artifact_files)') > source.index("'internal_tools': strip_code_mode(")
 
 
 def test_admin_schema_declares_both_settings_with_the_defaults():

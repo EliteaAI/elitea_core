@@ -49,15 +49,16 @@ def read_project_choice(project_id: int):
     return False if replaced_project_choice(project_id) is False else None
 
 
-def read_capability_discovery_enabled(project_id: int) -> bool:
-    """On when the platform makes it available and the project did not turn it off; a failed read is off."""
+def read_capability_discovery_enabled(project_id: int, unreadable=False):
+    """On when the platform makes it available and the project did not turn it off; a failed read is off, or
+    ``unreadable`` for a caller that must tell the two apart."""
     if not read_platform_capability_discovery_settings()['available']:
         return False
     try:
         project_choice = read_project_choice(project_id)
     except Exception as exc:  # pylint: disable=W0718
         log.warning('Could not read the capability discovery setting of project %s: %s', project_id, exc)
-        return False
+        return unreadable
     return project_choice is None or project_choice is True
 
 

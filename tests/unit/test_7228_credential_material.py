@@ -111,10 +111,7 @@ def test_the_startup_guard_finds_nothing_on_the_live_registry(ns, registry):
     # the Builder's pipeline validator reads, a folder create under its item path builds (both MCP-exposed since #7383)
     assert obo(ns).operation_of("POST", "/api/v2/elitea_core/validate_pipeline/{mode}/{project_id}") == "read"
     assert obo(ns).operation_of("POST", "/api/v2/elitea_core/folder/{mode}/{project_id}/{folder_id}") == "build"
-    # pre-existing (#7185, not this change): the skill file writes are not in the operation map, so a run is refused them
-    assert obo(ns).unmapped_writes(tools) == [
-        "DELETE elitea_core/skill_file/{mode}/{project_id}/{skill_id}/{version_id}/{path}",
-        "PUT elitea_core/skill_file/{mode}/{project_id}/{skill_id}/{version_id}/{path}"]
+    assert obo(ns).unmapped_writes(tools) == []
 
 
 def test_a_schema_too_large_to_walk_counts_as_material(ns):

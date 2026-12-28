@@ -24,9 +24,11 @@ from .skill_scratch import skill_scratch_for_run
 from .skill_utils import SkillInvocationLimitError, consume_message_skills, merge_invoked_skills, resolve_runtime_skills
 from .stored_login_store import load_login
 from .credential_slots import STORED_LOGIN_USER_MARK
+from .stored_login_grant import GRANTABLE_MARK
 from .governance import is_governed
 from .stored_oauth_tokens import (
-    collect_payload_tools, inject_stored_oauth_tokens, make_rotation_saver, strip_mcp_login_secrets,
+    MCP_LOGIN_KEY, canonical_resource, collect_payload_tools, inject_stored_oauth_tokens, make_rotation_saver,
+    saved_login_supported, strip_mcp_login_secrets,
 )
 from .subagent_prefetch import attach_subagent_prefetch, expand_version_for_runtime
 from ..models.elitea_tools import EliteATool
@@ -351,6 +353,38 @@ def inject_stored_logins(payload: dict, project_id: int, expansion_user_id: int,
         log.warning("Stored OAuth token injection skipped: %s", type(e).__name__)
 
 
+def inject_toolkit_run_logins(data: dict, project_id: int, user_id: int) -> None:
+    """Stored logins for a run of one toolkit tool. Call it after `strip_platform_fields`, which removes the marks."""
+    if not isinstance(data.get('toolkit_config'), dict):
+        return
+    login_payload = {'project_id': project_id, 'tools': [data['toolkit_config']],
+                     'mcp_tokens': dict(data.get('mcp_tokens') or {})}
+    inject_stored_logins(login_payload, project_id, user_id)
+    for key in ('mcp_tokens', STORED_LOGIN_USER_MARK, GRANTABLE_MARK):
+        if key in login_payload:
+            data[key] = login_payload[key]
+
+
+def mcp_tokens_with_saved_login(url: str, login_reference: dict, mcp_tokens: Optional[dict], project_id: int,
+                                user_id: int, toolkit_type: Optional[str] = None) -> dict:
+    """Browser tokens plus the saved login's token for this server; without a usable login, the browser tokens alone."""
+    if toolkit_type and not saved_login_supported({'type': toolkit_type}):
+        return mcp_tokens or {}
+    try:
+        settings = expand_toolkit_settings(
+            'mcp', {'url': url, MCP_LOGIN_KEY: login_reference}, project_id=project_id, user_id=user_id)
+    except Exception as e:  # pylint: disable=W0703
+        log.warning("Saved MCP login not used to load tools: %s", type(e).__name__)
+        return mcp_tokens or {}
+    tokens = dict(mcp_tokens or {})
+    if toolkit_type and tokens.get(toolkit_type):
+        # The browser keeps a pre-configured server's token by type; by URL it gets the saved login as its fallback
+        tokens[canonical_resource(url)] = tokens.pop(toolkit_type)
+    payload = {'tools': [{'type': 'mcp', 'settings': settings}], 'mcp_tokens': tokens}
+    inject_stored_logins(payload, project_id, user_id, defer=False)
+    return payload['mcp_tokens']
+
+
 def generate_predict_payload(
     parsed: Union[LLMChatRequest, ApplicationChatRequest],
     user_id: int, sid: str = None, is_system_user: bool = False,
@@ -364,10 +398,13 @@ def generate_predict_payload(
     auto_approve_sensitive_actions: bool | list[tuple[str, str]] = False,
     mandate_run: bool = False,
     prefetch_participants: bool = False,
+    artifact_files: bool = True,
 ) -> dict:
     """
-    :param prefetch_participants: (#7228 follow-up) a plain chat under enforce: its participants are prefetched as an
-        agent's sub-agents are, so admission decides each with the run and leaves out one that cannot run
+    :param artifact_files: the run may offer the model the built-in Artifact Files tool, if the platform allows it
+    :param prefetch_participants: a plain chat: its participants are prefetched as an agent's sub-agents are, so
+        admission decides each with the run and leaves out one that cannot run (#7228 follow-up), and the stored logins
+        of the credentials nested in them get their access tokens
     :param mandate_run: the run is admitted under an autonomous mandate (its ticket was taken): under enforce no token
         of its owner is looked up or put on the payload; the run token is its identity
     :param parsed: payload
@@ -727,7 +764,7 @@ def generate_predict_payload(
         )}
 
     # elitea_issues#7590: the platform's Artifact Files settings (admin configuration) travel with the run
-    apply_artifact_files_settings(payload)
+    apply_artifact_files_settings(payload, artifact_files)
 
     if isinstance(parsed, ApplicationChatRequest):
         attach_subagent_prefetch(payload, parsed.project_id, expansion_user_id)

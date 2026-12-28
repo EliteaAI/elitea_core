@@ -23,7 +23,7 @@ POST /elitea_core/configure_pipeline_node/prompt_lib/<project_id>
 import json
 
 from flask import request
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from pylon.core.tools import log
 from tools import api_tools, auth, config as c, register_openapi
@@ -36,6 +36,7 @@ from ...utils.draft_llm_utils import (
     describe_parse_failure,
     describe_predict_failure,
     extract_answer,
+    llm_schema,
     resolve_draft_llm_settings,
     timeout_response,
 )
@@ -51,6 +52,15 @@ _SERVICE_PROMPT_KEY_REFERENCE = "pipeline_authoring_reference"
 _AWAIT_TASK_TIMEOUT = 60
 _DEFAULT_MAX_TOKENS = 4096
 _DEFAULT_TEMPERATURE = 0.3
+
+
+class _ConfigureNodeAnswer(BaseModel):
+    """What the model answers (EL-7889): one object of node fields, with an optional ``summary`` among them.
+
+    No field is declared: an object with declared properties goes to Anthropic's ``json_schema``, which
+    forces ``additionalProperties: false`` and would drop the node fields.
+    """
+    model_config = ConfigDict(extra='allow')
 
 
 class PromptLibAPI(api_tools.APIModeHandler):
@@ -146,6 +156,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
                     "await_task_timeout": _AWAIT_TASK_TIMEOUT,
                 },
                 await_task_timeout=_AWAIT_TASK_TIMEOUT,
+                output_schema=llm_schema(_ConfigureNodeAnswer),
                 user_id=user_id,
                 skip_expansion=True,
                 return_chat_history=True,

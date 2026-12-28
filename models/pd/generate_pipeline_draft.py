@@ -19,10 +19,11 @@
 
 from typing import Optional, List
 
-from pydantic import BaseModel, ConfigDict, Field, constr, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, constr, field_validator, model_validator
 
 from .predict_llm import LLMSettingsRequest
 from .generate_application_draft import (
+    DEFAULT_MAX_CONVERSATION_STARTERS,
     ApplicationSuggestion,
     SkillSuggestion,
     ToolkitSuggestion,
@@ -95,6 +96,10 @@ class GeneratePipelineDraftResponse(BaseModel):
     pipeline_yaml: str = Field(
         description="Complete, validated YAML string for the pipeline nodes."
     )
+    welcome_message: Optional[str] = Field(
+        default=None, max_length=768, description="Welcome message (≤ 768 characters)"
+    )
+    conversation_starters: Optional[List[str]] = None
     validation_result: PipelineValidationResult = Field(
         description="Structural validation result for the generated pipeline_yaml."
     )
@@ -105,6 +110,16 @@ class GeneratePipelineDraftResponse(BaseModel):
     suggested_agents: List[ApplicationSuggestion] = Field(default_factory=list)
     suggested_pipelines: List[ApplicationSuggestion] = Field(default_factory=list)
     suggested_skills: List[SkillSuggestion] = Field(default_factory=list)
+
+    @field_validator("conversation_starters", mode="before")
+    @classmethod
+    def limit_conversation_starters(cls, v, info: ValidationInfo):
+        if v is None:
+            return v
+        v = [s.strip() for s in v if s and s.strip()]
+        # The caller passes the admin limit; extra suggestions are dropped rather than failing the draft.
+        limit = (info.context or {}).get("max_conversation_starters", DEFAULT_MAX_CONVERSATION_STARTERS)
+        return [s[:768] for s in v[:limit]]
 
     @field_validator("suggested_mcp", mode="before")
     @classmethod

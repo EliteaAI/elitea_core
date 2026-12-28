@@ -6,6 +6,7 @@ from pydantic import ValidationError
 
 from tools import api_tools, config as c, db, auth, serialize, register_openapi, rpc_tools
 
+from ...models.enums.events import ApplicationEvents
 from ...models.pd.skill import (
     SkillCreateModel,
     MultipleSkillListModel,
@@ -150,6 +151,9 @@ class PromptLibAPI(api_tools.APIModeHandler):
                 return {"error": str(e)}, e.http_status
             session.commit()
             session.refresh(skill)
+            self.module.context.event_manager.fire_event(
+                ApplicationEvents.skill_created.value, {'id': skill.id, 'owner_id': project_id},
+            )
 
             return build_skill_detail(skill).model_dump(mode='json'), 201
 

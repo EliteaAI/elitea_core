@@ -26,6 +26,11 @@ class SkillFileTextWriteModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class SkillImportTextModel(BaseModel):
+    content: str = Field(
+        min_length=1, description="The whole SKILL.md: YAML frontmatter with name and description, then instructions.")
+
+
 class SkillFileRenameModel(BaseModel):
     new_path: str = Field(min_length=1, max_length=1024, description="New path under the skill root.")
 

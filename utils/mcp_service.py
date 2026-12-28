@@ -15,12 +15,13 @@ from ..utils.exceptions import AdmissionDenied, InputGuardrailBlockedError, Pool
 from .internal_tools import MCP_CURRENT_PROJECT_SUFFIXES, MCP_PROJECT_SCOPED_SUFFIXES
 from .mcp_session import SseSession
 from .mcp_versioning import INTERNAL_MCP_ENVIRON_KEY
+from . import mcp_raw_file
 from .pipeline_execution import TriggerType
 
 
 # Path parameters an API declares as ``<path:...>`` (an artifact's ``filename`` in a folder): several segments, each
 # of them checked as one
-MULTI_SEGMENT_PATH_PARAMS = frozenset({"filename"})
+MULTI_SEGMENT_PATH_PARAMS = frozenset({"filename", "path"})
 
 
 def _path_segment(name, value) -> str:
@@ -152,12 +153,15 @@ class McpApiToolExecutor:
             path_params, query_params, body_params = McpApiToolExecutor._parse_arguments(
                 arguments, parameters, default_path_params, scoped_path_params
             )
+            if method in ("POST", "PUT", "PATCH"):
+                # before the checks below, so they read the same values the endpoint gets
+                body_params = McpApiToolExecutor._decode_json_strings(body_params, api_tool.get("args_schema"))
             url_path = McpApiToolExecutor._build_url_path(path, path_params)
             if _run_token_claims() is not None:
-                from .internal_obo import material_of_call, operation_of  # pylint: disable=C0415
+                from .internal_obo import material_of_call, operation_of, platform_arguments  # pylint: disable=C0415
                 refused = _refused_by_run_token(   # classified by the tool's own path template, not the call's values
                     operation_of(method, path), f"{method} {url_path}", api_tool.get("label", ""),
-                    {**query_params, **body_params},
+                    platform_arguments(method, path, {**query_params, **body_params}),
                     material=lambda: material_of_call(method, path, path_params, body_params,
                                                       _run_token_claims().get("uid")))
                 if refused:
@@ -274,11 +278,7 @@ class McpApiToolExecutor:
         if unresolved:
             raise ValueError(f"Missing required path parameter(s): {', '.join(unresolved)}")
 
-        url_path = path_template
-        for param_name, param_value in path_params.items():
-            url_path = url_path.replace(f"{{{param_name}}}", _path_segment(param_name, param_value))
-
-        return url_path
+        return re.sub(r"{([^}]+)}", lambda found: _path_segment(found[1], path_params[found[1]]), path_template)
 
     @staticmethod
     def _build_wsgi_environ(method: str, url_path: str, query_params: dict, body_params: dict) -> dict:
@@ -293,7 +293,7 @@ class McpApiToolExecutor:
 
         environ = {
             'REQUEST_METHOD': method,
-            'PATH_INFO': url_path,
+            'PATH_INFO': url_path.encode('utf-8').decode('latin-1'),
             # doseq repeats the key for list values ("fname[]=a&fname[]=b"), which is what
             # request.args.getlist() on the receiving endpoint expects.
             'QUERY_STRING': urlencode(query_params, doseq=True) if query_params else '',
@@ -344,22 +344,28 @@ class McpApiToolExecutor:
             log.debug(f"Forwarding {len(flask_request.cookies)} cookies for session auth")
 
     @staticmethod
+    def _decode_json_strings(body_params: dict, args_schema: dict = None) -> dict:
+        """Nested values an MCP client sent as JSON strings, decoded back. A field published as text stays text."""
+        properties = (args_schema or {}).get("properties") or {}
+        decoded = {}
+        for key, value in body_params.items():
+            is_text = (properties.get(key) or {}).get("type") == "string"
+            if not is_text and isinstance(value, str) and len(value) > 1 and value[0] in ('{', '['):
+                try:
+                    value = json.loads(value)
+                except (ValueError, TypeError):
+                    pass
+            decoded[key] = value
+        return decoded
+
+    @staticmethod
     def _add_request_body(environ: dict, method: str, body_params: dict) -> None:
         """Add request body to WSGI environ for POST/PUT/PATCH requests."""
         from io import BytesIO
 
-        if method in ("POST", "PUT", "PATCH") and body_params:
-            # MCP clients may send nested objects as JSON strings; decode them back.
-            decoded = {}
-            for k, v in body_params.items():
-                if isinstance(v, str) and len(v) > 1 and v[0] in ('{', '['):
-                    try:
-                        decoded[k] = json.loads(v)
-                    except (ValueError, TypeError):
-                        decoded[k] = v
-                else:
-                    decoded[k] = v
-            body_json = json.dumps(decoded)
+        # a write without arguments still sends {}: the endpoints read request.json, which refuses a missing body
+        if method in ("POST", "PUT", "PATCH"):
+            body_json = json.dumps(body_params)
             body_bytes = body_json.encode('utf-8')
             environ['CONTENT_TYPE'] = 'application/json'
             environ['CONTENT_LENGTH'] = str(len(body_bytes))
@@ -375,10 +381,12 @@ class McpApiToolExecutor:
             raise RuntimeError("API app not found in context")
 
         response_status = [None]
+        response_headers = []
         response_body = []
 
-        def start_response(status, _headers, _exc_info=None):
+        def start_response(status, headers, _exc_info=None):
             response_status[0] = status
+            response_headers[:] = headers
             return response_body.append
 
         app_iter = api_app(environ, start_response)
@@ -390,13 +398,29 @@ class McpApiToolExecutor:
                 app_iter.close()
 
         status_code = int(response_status[0].split()[0]) if response_status[0] else 500
-        body_data = b''.join(response_body).decode('utf-8')
+        raw_body = b''.join(response_body)
+        # (#8053) a file keeps its bytes; only an answer that is not a file is text. Under a run token the answer takes
+        # the text path as before: redact_for_run reads it as JSON, and a file must not skip that redaction.
+        if 200 <= status_code < 300 and mcp_raw_file.is_file_response(response_headers) \
+                and _run_token_claims() is None:
+            url_path = environ['PATH_INFO'].encode('latin-1').decode('utf-8')
+            return status_code, mcp_raw_file.file_from_response(response_headers, raw_body, url_path)
+        try:
+            body_data = raw_body.decode('utf-8')
+        except UnicodeDecodeError:
+            if 200 <= status_code < 300 and mcp_raw_file.is_file_response(response_headers):
+                # a binary file under a run token: not returned (redaction reads text); a readable refusal, not a crash
+                return 415, ("This file is binary, so it is not returned to a governed run. "
+                             "Download it outside the run.")
+            raise
 
         return status_code, body_data
 
     @staticmethod
-    def _parse_response(status_code: int, body_data: str) -> dict:
+    def _parse_response(status_code: int, body_data) -> dict:
         """Parse API response body and return result or error dict."""
+        if isinstance(body_data, mcp_raw_file.RawFile):
+            return {"result": body_data}
         if 200 <= status_code < 300:
             try:
                 result_data = json.loads(body_data) if body_data else {}
@@ -447,6 +471,8 @@ class McpService:
 
     def __handle_call_tool_request(self, request: types.CallToolRequest):
         response_content = ""
+        file_content = None
+        login_tools, agent = None, False   # set once a run ended: whose saved logins to check if it failed
         try:
             exposed = self.__get_exposed_version_by_tool_name(request.params.name)
             toolkit_claim = None if self.__is_dispatched_to_agent_first(exposed) \
@@ -469,6 +495,8 @@ class McpService:
                     return_chat_history=True,
                     trigger_source=TriggerType.MCP,
                 )
+                login_tools, agent = self.__version_login_tools(exposed), True
+                result = _paused_for_sign_in(result) or result
                 #
                 if "error" not in result or result["error"] is None:
                     chat_history = result.get("chat_history", [])
@@ -484,14 +512,19 @@ class McpService:
                 if refused:
                     raise _RunTokenRefusal(refused)
                 #
-                result = this.module.do_runtool(
-                    project_id=self.session.project_id,
-                    user_id=auth.current_user()["id"],
-                    toolkit_id=toolkit['id'],
-                    tool_name=tool_name,
-                    tool_params=tool_params,
-                    webhook_signature=None
-                )
+                toolkit_tools = self.__toolkit_login_tools(toolkit['id'])
+                if self.__still_needs_sign_in(toolkit_tools):
+                    result = {"error": self.session.sign_in_needed.text()}
+                else:
+                    result = this.module.do_runtool(
+                        project_id=self.session.project_id,
+                        user_id=auth.current_user()["id"],
+                        toolkit_id=toolkit['id'],
+                        tool_name=tool_name,
+                        tool_params=tool_params,
+                        webhook_signature=None
+                    )
+                    login_tools = toolkit_tools
                 #
                 if "error" not in result:
                     response_content = json.dumps(result["result"])
@@ -502,7 +535,14 @@ class McpService:
                     self.__session_scoped_path_params()
                 )
                 if "error" not in result:
-                    response_content = json.dumps(_with_governance(result))
+                    answer = result.get("result")
+                    if isinstance(answer, mcp_raw_file.RawFile):
+                        if refusal := mcp_raw_file.too_large_error(answer):
+                            result = {"error": refusal}
+                        else:
+                            file_content = mcp_raw_file.to_content(answer)
+                    else:
+                        response_content = json.dumps(_with_governance(result))
             else:
                 result = {"error": f"Version matching failure for {request.params.name}"}
         except _RunTokenRefusal as e:
@@ -525,20 +565,65 @@ class McpService:
             log.error(traceback.format_exc())
             result = {"error": f"Prediction failure for {request.params.name}"}
 
-        log.info("Tool result: %s", result)
-        #
         is_error = "error" in result and result["error"] is not None
+        # The answer itself may be large and hold user data, so only its outcome and size are logged
+        log.info("Tool %s: %s, %s characters", request.params.name, "error" if is_error else "ok", len(response_content or ""))
         if is_error:
             err = result["error"]
             response_content = err if isinstance(err, str) else json.dumps(err)
+            response_content = self.__sign_in_text(login_tools, result, agent) or response_content
         #
         # Without isError the client cannot tell a failure from output (#6401).
         call_tool_result = _jrpc_server_response(request.id, types.CallToolResult(
-            content=[types.TextContent(type="text", text=response_content)],
+            content=file_content if file_content is not None and not is_error
+            else [types.TextContent(type="text", text=response_content)],
             isError=is_error,
         ))
         #
         self.session.dispatch_message(call_tool_result.model_dump_json())
+
+    def __toolkit_login_tools(self, toolkit_id: int):
+        user_id = auth.current_user()["id"]
+
+        def load() -> list:
+            from .predict_utils import get_toolkit_config  # pylint: disable=C0415
+            return [get_toolkit_config(self.session.project_id, user_id, toolkit_id)]
+        return load
+
+    def __version_login_tools(self, exposed):
+        user_id = auth.current_user()["id"]
+
+        def load() -> list:
+            from .schedule_prerun import version_tools  # pylint: disable=C0415
+            return version_tools(self.session.project_id, exposed.application_id, exposed.version_id, user_id)
+        return load
+
+    def __still_needs_sign_in(self, load_tools) -> bool:
+        """A call sent again after a sign-in prompt (#8007): give the user time to finish before the tool runs."""
+        if getattr(self.session, 'sign_in_wait', None) is None:
+            return False
+        from .mcp_sign_in import wait_for_sign_in  # pylint: disable=C0415
+        self.session.sign_in_needed = wait_for_sign_in(
+            self.session.project_id, auth.current_user()["id"], load_tools, self.session.sign_in_wait)
+        return self.session.sign_in_needed is not None
+
+    def __sign_in_text(self, load_tools, result: dict, agent: bool):
+        """The error of a run that failed for a missing or dead saved login (#8007), else None."""
+        if load_tools is None or result.get("code") or result.get("reason_code"):   # a governance refusal stays as is
+            return None
+        from .mcp_sign_in import find_sign_in_needed  # pylint: disable=C0415
+        needed = find_sign_in_needed(self.session.project_id, auth.current_user()["id"], load_tools,
+                                     fresh=bool(result.get("requires_authorization")), server_url=result.get("server_url"))
+        if needed is None:
+            return None
+        if not agent:   # an agent is never prompted for: sending its call again would repeat what it already did
+            self.session.sign_in_needed = needed
+            return needed.text()
+        if result.get("requires_authorization"):
+            return needed.text(agent=True)
+        # The run may have failed for another reason: its own error stays first (the last line of a traceback)
+        failure = str(result["error"]).strip().splitlines() or ["unknown error"]
+        return f"The agent run failed: {failure[-1]}\n\n{needed.text(agent=True)}"
 
     def __handle_list_tools_request(self, request: types.ListToolsRequest):
         log.info("Processing request: %s", request.model_dump())
@@ -835,6 +920,22 @@ class McpService:
         if scope_project_id is not None and self.session.entity_category in MCP_PROJECT_SCOPED_SUFFIXES:
             return {'project_id': scope_project_id}
         return {}
+
+
+def _paused_for_sign_in(result: dict) -> dict | None:
+    """An agent run waiting for an MCP sign-in as an error: nobody can answer that pause from an MCP client."""
+    waiting = [result.get("hitl_interrupt"), *(result.get("hitl_interrupts") or [])] if result.get("paused") else []
+    asked = next((item for item in waiting if isinstance(item, dict) and item.get("guardrail_type") == "mcp_auth"), None)
+    if asked is None:
+        return None
+    return {"error": asked.get("message") or "This agent needs a sign-in.", "requires_authorization": True,
+            "server_url": asked.get("server_url")}
+
+
+def server_identity(session: SseSession) -> tuple:
+    """(serverInfo, instructions) of the session's scope, the same in every protocol revision."""
+    result = _build_initialize_result("", session.resource_type, session.resource_id).result
+    return result["serverInfo"], result["instructions"]
 
 
 def _build_initialize_result(id: str, resource_type: str = None, resource_id: int = None) -> types.JSONRPCResponse:

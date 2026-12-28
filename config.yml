@@ -32,8 +32,6 @@ run_progress:
   enabled: false
   max_armed: 100
   max_armed_per_project: 0
-  first_call_wait_s: 3
-  push_interval_s: 2
 
 chat_history:
   # Replay recent turns' tool calls as compact tool_call/tool_result stubs so models don't fake tool success (#7460)

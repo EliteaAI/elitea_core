@@ -39,6 +39,9 @@ class _Session:
 def toolkits(proxy, monkeypatch):
     """Serve one toolkit row; ``permissions`` is what the caller holds in the project."""
     state = types.SimpleNamespace(settings={}, permissions=[])
+    # #7917 refuses this browser exchange for saved-login types (covered there); the endpoint pinning is tested here
+    harness._module(monkeypatch, f'{harness.ROOT}.elitea_core.utils.stored_login_exchange', BROWSER_TOKEN_TYPES=frozenset(),
+            is_server_saved=lambda _type: False)
 
     @contextlib.contextmanager
     def project_session(_project_id):

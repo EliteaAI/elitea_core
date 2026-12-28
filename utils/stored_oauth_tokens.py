@@ -11,6 +11,7 @@ from pylon.core.tools import log
 ENTRA_AUTHORITY = "https://login.microsoftonline.com/"
 GRAPH_DEFAULT_SCOPE = "https://graph.microsoft.com/.default"
 CACHE_PREFIX = "oauth:stored:at:"
+SCOPE_REFUSED_PREFIX = "oauth:stored:scoperefused:"
 LOCK_PREFIX = "oauth:stored:lock:"
 LOCK_SECONDS = 30
 LOCK_WAIT_SECONDS = 5
@@ -18,11 +19,15 @@ LOCK_POLL_SECONDS = 0.25
 EXPIRY_MARGIN_SECONDS = 120
 GRAPH_CONFIGURATION_KEYS = ("sharepoint_configuration", "outlook_configuration", "teams_configuration",
                             "ms_graph_configuration")
+SAVED_LOGIN_BACKS_BROWSER_TOKEN = frozenset({"sharepoint"})
 # The login can never be refreshed again (revoked, expired, or its app is gone); anything else is transient.
 # GitHub names a revoked or expired refresh token `bad_refresh_token` and a wrong app secret
 # `incorrect_client_credentials`, both with HTTP 200 (#7859)
 EXPIRED_ERRORS = frozenset({"invalid_grant", "invalid_client", "unauthorized_client",
                             "bad_refresh_token", "incorrect_client_credentials"})
+
+
+CLIENT_ERRORS = frozenset({"invalid_client", "unauthorized_client", "incorrect_client_credentials"})
 
 
 class StoredLoginExpired(Exception):
@@ -31,6 +36,10 @@ class StoredLoginExpired(Exception):
     def __init__(self, configuration_uuid: str, error: str):
         super().__init__(f"stored login of {configuration_uuid} expired: {error}")
         self.configuration_uuid, self.error = configuration_uuid, error
+
+
+class StoredLoginScopeRefused(Exception):
+    """The saved login stands, but the provider refuses it the extra scope its login asked for (#7753)."""
 
 
 def _graph_login(config: dict) -> Optional[dict]:
@@ -76,10 +85,62 @@ def _mcp_login(config: dict) -> Optional[dict]:
 MCP_LOGIN_KEY = "mcp_login_configuration"
 
 
+def _catalogue_servers() -> dict:
+    """MCP servers of the admin config, as the indexer last reported them; empty until its first report."""
+    try:
+        from tools import this  # pylint: disable=C0415,E0401
+        return getattr(this.module, "mcp_prebuilt_configs", None) or {}
+    except Exception:  # pylint: disable=W0703
+        return {}
+
+
+def _catalogue_server(tool: dict) -> Optional[dict]:
+    """The admin config of a pre-configured toolkit ({} when it is gone); None for any other toolkit."""
+    settings, type_ = (tool or {}).get("settings") or {}, (tool or {}).get("type") or ""
+    if not type_.startswith("mcp_"):
+        return None
+    name = str(settings.get("server_name") or type_.removeprefix("mcp_"))
+    return _catalogue_servers().get(name.lower().replace(" ", "_").strip()) or {}
+
+
+def mcp_server_url(tool: dict) -> Optional[str]:
+    """The URL the runtime connects an MCP toolkit to; a pre-configured one never uses a URL from its own settings."""
+    server = _catalogue_server(tool)
+    return (((tool or {}).get("settings") or {}) if server is None else server).get("url")
+
+
+def saved_login_supported(tool: dict) -> bool:
+    """False when the admin marked the server as giving no refresh token: only a browser sign-in works there."""
+    return (_catalogue_server(tool) or {}).get("refresh_supported", True) is not False
+
+
+def is_catalogue_url(server_url: Optional[str]) -> bool:
+    return bool(server_url) and any(
+        server.get("url") and canonical_resource(server["url"]) == canonical_resource(server_url)
+        for server in _catalogue_servers().values())
+
+
+def catalogue_client(server_url: Optional[str]) -> Optional[dict]:
+    """The OAuth client the admin config holds for this server. Its secret stays in Main and is never saved."""
+    for server in _catalogue_servers().values():
+        if server_url and server.get("client_id") and server.get("url") \
+                and canonical_resource(server["url"]) == canonical_resource(server_url):
+            return {"client_id": server["client_id"], "client_secret": server.get("client_secret") or None,
+                    "scopes": server.get("scopes") or server.get("scope")}
+    return None
+
+
+def with_effective_client(config: dict) -> dict:
+    """A login saved without a client was made with the admin's one, which is read again at each use."""
+    client = None if config.get("client_id") else catalogue_client(config.get("url"))
+    return {**config, "client_id": client["client_id"], "client_secret": client["client_secret"]} if client else config
+
+
 def mcp_login_fits_tool(tool: dict, login_url: Optional[str]) -> bool:
     """A saved MCP login serves only the server it was made for; the SDK keys tokens by the toolkit's URL."""
-    tool_url = ((tool or {}).get("settings") or {}).get("url")
-    return bool(tool_url and login_url) and canonical_resource(tool_url) == canonical_resource(login_url)
+    tool_url = mcp_server_url(tool)
+    return bool(tool_url and login_url) and saved_login_supported(tool) \
+        and canonical_resource(tool_url) == canonical_resource(login_url)
 
 
 def _provider_login(config: dict) -> Optional[dict]:
@@ -88,8 +149,10 @@ def _provider_login(config: dict) -> Optional[dict]:
     endpoint = (oauth.get("token_endpoint") or "").strip() if isinstance(oauth, dict) else ""
     if not endpoint.startswith(("https://", "http://")):
         return None
+    # An Entra login names its resource on refresh, or Entra returns a Graph token (#7922)
+    scopes = [s for s in (oauth.get("scopes") or []) if s and s != "offline_access"]
     return {"authority": endpoint, "token_endpoint": endpoint, "token_key": oauth.get("provider") or endpoint,
-            "scope": None, "expired_errors": tuple(oauth.get("expired_errors") or ())}
+            "scope": " ".join(["offline_access", *scopes]) if scopes else None, "expired_errors": tuple(oauth.get("expired_errors") or ())}
 
 
 STATIC_LOGIN_RESOLVERS = {**{key: _graph_login for key in GRAPH_CONFIGURATION_KEYS},
@@ -189,13 +252,52 @@ def _mcp_endpoint_trusted(redis, login: dict, server_url: str, discover: Callabl
     return trusted
 
 
+def _non_expiring_token(config: dict, rejected_fp: Optional[str], fresh: bool = False,
+                        get: Optional[Callable] = None) -> str:
+    # Nothing to refresh: the provider rejecting this very token means it was revoked
+    token = config["refresh_token"]
+    # Same fingerprint as stored_login_grant.token_fp, which the SDK sends for a rejected token
+    if rejected_fp is not None and hashlib.sha256(token.encode()).hexdigest()[:16] == rejected_fp:
+        raise StoredLoginExpired(config["configuration_uuid"], "revoked")
+    if fresh and _revoked_at_github(config, token, get):
+        raise StoredLoginExpired(config["configuration_uuid"], "revoked")
+    return token
+
+
+def _revoked_at_github(config: dict, token: str, get: Optional[Callable]) -> bool:
+    """A fresh check (pre-run) asks GitHub once; only a 401 counts, any other failure is transient."""
+    base = str(config.get("base_url") or "https://api.github.com").strip().rstrip("/")
+    if get is None:
+        import requests  # pylint: disable=C0415
+        get = requests.get
+    try:
+        reply = get(f"{base}/user", headers={"Authorization": f"Bearer {token}"}, timeout=10)
+    except Exception:  # pylint: disable=W0703
+        return False
+    return getattr(reply, "status_code", None) == 401
+
+
 def get_access_token(redis, config: dict, login: dict, refresh_fn: Callable, sleep: Callable = time.sleep,
                      save_fn: Optional[Callable] = None, discover_fn: Optional[Callable] = None,
                      fresh: bool = False, rejected_fp: Optional[str] = None) -> Optional[str]:
     """Cached access token for the stored login, refreshed at most once per lifetime; None on a transient error.
     `fresh` (#7859) skips the cache; `rejected_fp` (#7916) serves a cached token other than the rejected one."""
+    if config.get("token_kind") == "access":
+        return _non_expiring_token(config, rejected_fp, fresh)
+    uses_admin_client = False
+    if login.get("mcp"):
+        uses_admin_client = not config.get("client_id")
+        config = with_effective_client(config)
+        if not config.get("client_id"):
+            # Asked without a client, the provider would answer invalid_client and the login would be dropped
+            log.warning("Saved MCP login %s: its OAuth client is not in the admin config; not refreshed",
+                        config.get("configuration_uuid"))
+            return None
     suffix = f"{config['configuration_uuid']}:{_login_fingerprint(config, login)}"
     cache_key, lock_key = f"{CACHE_PREFIX}{suffix}", f"{LOCK_PREFIX}{suffix}"
+    refused_key = f"{SCOPE_REFUSED_PREFIX}{suffix}"
+    if login.get("scope_only") and redis.get(refused_key):
+        raise StoredLoginScopeRefused()
     if rejected_fp is not None:
         from .stored_login_grant import token_fp  # pylint: disable=C0415
         cached = redis.get(cache_key)
@@ -251,6 +353,14 @@ def get_access_token(redis, config: dict, login: dict, refresh_fn: Callable, sle
         if getattr(e, "passthrough", False):   # the caller's own refusal (#7916 rate limit), not a provider failure
             raise
         error = getattr(e, "error", None)
+        if uses_admin_client and error in CLIENT_ERRORS:
+            log.warning("Saved MCP login %s: the provider refused the OAuth client of the admin config (%s)",
+                        config.get("configuration_uuid"), error)
+            return None   # the admin's mistake: the users' logins stay and work again once it is fixed
+        if login.get("scope_only") and error == "invalid_grant":
+            redis.delete(cache_key)
+            redis.setex(refused_key, 600, "1")
+            raise StoredLoginScopeRefused() from None
         if error in EXPIRED_ERRORS or error in login.get("expired_errors", ()):
             _forget_tokens(redis, cache_key, config["configuration_uuid"])
             raise StoredLoginExpired(config["configuration_uuid"], error) from None
@@ -336,6 +446,7 @@ def inject_stored_oauth_tokens(payload: dict, redis, refresh_fn: Callable, load_
         if login.get("mcp"):
             if not mcp_login_fits_tool(tool, config.get("url")):
                 log.warning("Saved MCP login %s is for another server than its toolkit; not used", configuration_uuid)
+                seen.discard(configuration_uuid)   # another toolkit of the run may be on the login's own server
                 continue
             # The SDK sends a token keyed by canonical URL only to that server, so it cannot leak elsewhere
             token_key = login["token_key"]
@@ -343,6 +454,9 @@ def inject_stored_oauth_tokens(payload: dict, redis, refresh_fn: Callable, load_
         else:
             token_key = f"{configuration_uuid}:{login['token_key']}"
             if token_key in tokens:
+                if grant_scope is not None and credential_type in SAVED_LOGIN_BACKS_BROWSER_TOKEN:
+                    from .stored_login_grant import mark_grantable  # pylint: disable=C0415
+                    mark_grantable(redis, payload, *grant_scope, configuration_uuid, credential_type)
                 continue
         try:
             token = get_access_token(redis, config, login, refresh_fn, save_fn=save_fn, discover_fn=discover_fn)
@@ -354,6 +468,9 @@ def inject_stored_oauth_tokens(payload: dict, redis, refresh_fn: Callable, load_
             entry = tokens[browser_key]
             tokens[browser_key] = {**(entry if isinstance(entry, dict) else {"access_token": entry}),
                                    "fallback_access_token": token}
+            if browser_key != token_key:
+                # Kept under a toolkit type, which names no server: the SDK compares this URL before it uses the login
+                tokens[browser_key]["fallback_server_url"] = token_key
         elif token:
             tokens[token_key] = {"access_token": token}
             added += 1

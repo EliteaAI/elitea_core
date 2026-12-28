@@ -1,5 +1,6 @@
 import json
 import threading
+from hashlib import sha256
 import time
 from collections import OrderedDict
 from copy import deepcopy
@@ -26,6 +27,7 @@ from ..models.enums.all import ToolEntityTypes, AgentTypes
 from ..models.enums.all import InitiatorType
 from ..models.enums.all import IndexDataStatus
 from ..utils.exceptions import PoolSaturationError
+from ..utils.toolkit_meta import MCP_LOGIN_KEY, with_login_oauth_client
 from ..utils.utils import parse_ids_filter
 
 RPC_CALL_TIMEOUT = 3
@@ -51,6 +53,11 @@ class IndexRunInProgressError(Exception):
         super().__init__(
             message or f"Cannot save configuration for index '{index_name}' while indexing is in progress"
         )
+
+
+class IndexConfigurationChangedError(Exception):
+    def __init__(self, index_name: str):
+        super().__init__(f"The configuration of index '{index_name}' changed after it was read. Read it again and retry.")
 
 
 class IndexMetaLockTimeoutError(Exception):
@@ -344,7 +351,23 @@ def expand_toolkit_settings(type_: str, settings: dict, project_id: int, user_id
 
     if errors:
         raise ConfigurationExpandError(errors)
-    return settings
+    settings = with_login_oauth_client(settings)
+    return _with_catalogue_client(settings) if type_ == 'mcp' else settings
+
+
+def _with_catalogue_client(settings: dict) -> dict:
+    """A login on a pre-configured server signs in with the admin's client; its secret shows only as set."""
+    login = settings.get(MCP_LOGIN_KEY)
+    if not isinstance(login, dict) or settings.get('client_id') or login.get('client_id'):
+        return settings
+    from .stored_oauth_tokens import catalogue_client  # pylint: disable=C0415
+    client = catalogue_client(login.get('url'))
+    if not client:
+        return settings
+    scopes = client['scopes'] or []
+    return {**settings, 'client_id': client['client_id'],
+            **({'client_secret': '****'} if client['client_secret'] else {}),
+            'scopes': settings.get('scopes') or (scopes.split() if isinstance(scopes, str) else scopes)}
 
 
 def wrap_provider_hub_secret_fields(type_: str, settings: dict, project_id: int) -> None:
@@ -1899,6 +1922,12 @@ def _as_index_configuration_dict(value) -> dict:
     return dict(value) if isinstance(value, dict) else {}
 
 
+def index_configuration_sha256(configuration) -> str:
+    """The fingerprint a save sends back to show the configuration has not changed since it was read."""
+    stored = _as_index_configuration_dict(configuration)
+    return sha256(json.dumps(stored, sort_keys=True).encode('utf-8')).hexdigest()
+
+
 def build_index_configuration(tool_params, index_name: str = None) -> dict:
     """
     Normalize an index configuration payload into the shape the scheduler expects.
@@ -1922,7 +1951,7 @@ def build_index_configuration(tool_params, index_name: str = None) -> dict:
 
 def save_toolkit_index_configuration(
         connection_string: str, toolkit_name_id: str, index_name: str,
-        tool_params, task_disconnected_timeout: int,
+        tool_params, task_disconnected_timeout: int, expected_sha256: str = None,
 ) -> dict:
     """
     Persist only the index configuration, leaving the rest of the index metadata as-is.
@@ -1952,6 +1981,9 @@ def save_toolkit_index_configuration(
         if state == 'in_progress' and not is_index_stale(
                 current_metadata.get('updated_on', 0), state, task_disconnected_timeout):
             raise IndexRunInProgressError(index_name)
+        if expected_sha256 and expected_sha256.lower() != index_configuration_sha256(
+                current_metadata.get('index_configuration')):
+            raise IndexConfigurationChangedError(index_name)
         #
         configuration = build_index_configuration(tool_params, index_name)
         current_metadata['index_configuration'] = configuration

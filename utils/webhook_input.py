@@ -7,16 +7,31 @@ PREVIEW_LIMIT = 500
 PROMPT_PREVIEW_LIMIT = 2000
 # Redacted before the cut; wider than the guardrail's longest match (16 KB), so no value is cut in half
 REDACT_WINDOW = 32_768
+# Indented output grows with depth squared, so deeper bodies are kept raw
+MAX_NESTING = 100
 
 
 def parse_body(payload: bytes) -> str:
     """The body as indented JSON; `{"raw_payload": text}` when it is not JSON or too deeply nested to write back."""
     text = (payload or b'').decode('utf-8', errors='replace')
     try:
-        # The indented (pure Python) writer overflows on nesting json.loads accepts
-        return json.dumps(json.loads(text), indent=2)
+        value = json.loads(text)
+        if not _too_deep(value):
+            return json.dumps(value, indent=2)
     except (ValueError, RecursionError):
-        return json.dumps({'raw_payload': text}, indent=2)
+        pass
+    return json.dumps({'raw_payload': text}, indent=2)
+
+
+def _too_deep(value) -> bool:
+    stack = [(value, 1)]
+    while stack:
+        item, depth = stack.pop()
+        if isinstance(item, (dict, list)):
+            if depth > MAX_NESTING:
+                return True
+            stack.extend((child, depth + 1) for child in (item.values() if isinstance(item, dict) else item))
+    return False
 
 
 def shape_input(prompt: str, body_json: str) -> str:

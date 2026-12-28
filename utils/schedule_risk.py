@@ -15,7 +15,7 @@ from ..models.pd.mcp_oauth import VAULT_SECRET_PATTERN
 from .application_tools import ConfigurationExpandError, expand_toolkit_settings
 from .pipeline_utils import validate_yaml_from_str
 from .stored_oauth_tokens import LOGIN_RESOLVERS, MCP_LOGIN_KEY, STATIC_LOGIN_RESOLVERS, mcp_login_fits_tool
-from .toolkit_meta import is_local_mcp
+from .toolkit_meta import is_local_mcp, mcp_runs_unattended
 
 CREDENTIAL_ERRORS = {'private_credential_not_found', 'credential_not_found', 'credential_type_mismatch'}
 HUMAN_NODE_TYPES = {'hitl', 'printer'}
@@ -82,6 +82,8 @@ def _error_types(errors) -> set:
 
 def _has_saved_login(credential: dict) -> bool:
     """A refresh token that is empty, or still a `{{secret.x}}` reference after expansion (its secret is gone), is no login."""
+    if credential.get('saved_login') is True:
+        return True  # platform-refreshed types: expansion swaps the token for this flag (#7918, #7920)
     token = credential.get('refresh_token')
     token = token.strip() if isinstance(token, str) else ''
     return bool(token) and not VAULT_SECRET_PATTERN.match(token)
@@ -91,11 +93,14 @@ def _uses_personal_token(tool, expanded: dict) -> bool:
     # A saved login lets the run sign in without a browser (inject_stored_logins), so only a delegated
     # credential without one needs the owner. The referenced credential is authoritative.
     if tool.type == 'mcp' or (tool.meta or {}).get('mcp') or tool.type.startswith('mcp_'):
+        # The platform's own MCP, or a plain MCP without OAuth, needs nobody; others need a saved login (#7986)
+        if mcp_runs_unattended(tool.type, tool.settings):
+            return False
         # A saved MCP login (#7643) runs as its bot account, so no person needs to be signed in
         login = expanded.get(MCP_LOGIN_KEY) or {}
         usable = (MCP_LOGIN_KEY in (tool.settings or {}) and login.get('saved_login') is True
                   and bool(LOGIN_RESOLVERS[MCP_LOGIN_KEY](login))
-                  and mcp_login_fits_tool({'settings': expanded}, login.get('url')))
+                  and mcp_login_fits_tool({'type': tool.type, 'settings': expanded}, login.get('url')))
         return not usable
     settings_key = f'{tool.type}_configuration'
     if tool.type != 'openapi' and settings_key not in LOGIN_RESOLVERS:

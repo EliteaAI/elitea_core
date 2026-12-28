@@ -13,6 +13,7 @@ from ...models.elitea_tools import EliteATool, EntityToolMapping
 from ...models.pd.tool import ToolDetails, ToolAPIUpdateModel, ToolUpdateRelationModel
 
 from ...utils.constants import PROMPT_LIB_MODE
+from ...utils.discovery_switch import with_stored_discovery_switch
 from ...models.enums.all import ToolEntityTypes
 from ...models.enums.all import AgentTypes
 
@@ -27,6 +28,7 @@ from ...utils.application_tools import (
     wrap_provider_hub_secret_fields,
 )
 from ...utils.folder_access import require_folder_access, entity_access_error, TOOLKIT_ENTITY_TYPES
+from ...utils.mcp_tool_list import keep_stored_available_tools
 from ...utils.permissions import ProjectPermissionChecker
 
 
@@ -96,6 +98,13 @@ class PromptLibAPI(api_tools.APIModeHandler):
 
             return tool_data, 200
 
+    @register_openapi(
+        name="Delete a toolkit",
+        description="Permanently deletes one toolkit instance from the project. This is separate from unlinking it from an agent version, which keeps the toolkit. Cannot be undone.",
+        tags=["elitea_core/toolkits"],
+        mcp_tool=True,
+        available_to_users=True,
+    )
     @auth.decorators.check_api({
         "permissions": ["models.applications.tool.delete"],
         "recommended_roles": {
@@ -107,6 +116,19 @@ class PromptLibAPI(api_tools.APIModeHandler):
     def delete(self, project_id, tool_id):
         with db.with_project_schema_session(project_id) as session:
             if tool := session.query(EliteATool).get(tool_id):
+                # MCP only (#8051): a model may delete an unused toolkit, never a shared or linked one.
+                # The HTTP/UI delete keeps its behaviour. Imported here so a module that loads this handler alone
+                # needs no stub for the guard.
+                from ...utils.mcp_versioning import INTERNAL_MCP_ENVIRON_KEY  # pylint: disable=C0415
+                if request.environ.get(INTERNAL_MCP_ENVIRON_KEY):
+                    from ...utils.mcp_delete_guard import toolkit_delete_refusal  # pylint: disable=C0415
+                    try:
+                        refusal = toolkit_delete_refusal(session, tool)
+                    except Exception:  # pylint: disable=W0703
+                        log.exception("toolkit %s: delete eligibility could not be checked", tool_id)
+                        refusal = "Could not verify that the toolkit is unused, so it was not deleted."
+                    if refusal:
+                        return {"ok": False, "error": refusal}, 409
                 toolkit_data = delete_toolkit(session, project_id, tool)
                 self.module.context.event_manager.fire_event(
                     ApplicationEvents.toolkit_deleted.value, toolkit_data
@@ -216,9 +238,13 @@ class PromptLibAPI(api_tools.APIModeHandler):
         from ...utils.web_search import shared_toolkit_error
         with db.with_project_schema_session(project_id) as session:
             # Read the old flag under a row lock in the same transaction as the update
-            current = session.query(EliteATool.meta).filter(EliteATool.id == tool_id).with_for_update().first()
+            current = session.query(EliteATool.meta, EliteATool.settings).filter(
+                EliteATool.id == tool_id).with_for_update().first()
+            update_data.settings = keep_stored_available_tools(
+                update_data.settings, current.settings if current else None)
             # index schedules are written by the schedule endpoints only (#7305): the stored ones stay as they are
             update_data.meta = keep_stored_index_schedules(update_data.meta, current.meta if current else None)
+            update_data.meta = with_stored_discovery_switch(update_data.meta, current.meta if current else None)
             share_error = shared_toolkit_error(
                 project_id, payload['user_id'], update_data.type, update_data.settings, update_data.meta,
                 was_shared=bool(current and (current.meta or {}).get('shared')),

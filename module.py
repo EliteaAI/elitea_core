@@ -21,6 +21,7 @@ from .utils.binding_api import (
 )
 from .models.skill import SKILL_FILE_TABLES
 from .models.builder_changeset import BUILDER_TABLES
+from .models.entity_discovery_check import DISCOVERY_CHECK_TABLES
 from .utils.agent_identity_schema import apply_tables, project_ids_missing_tables
 from .utils.governance import init_governance
 from .utils.governance_settings import has_live_contexts, record_boot_preflight
@@ -644,6 +645,10 @@ class Module(module.ModuleModel):
                 group="R-2.0.9",
             )
             this.for_module("admin").module.register_admin_task(
+                "add_schedule_run_platform_run_id", self.add_schedule_run_platform_run_id,
+                group="R-2.1.0",
+            )
+            this.for_module("admin").module.register_admin_task(
                 "index_message_groups_by_conversation", self.index_message_groups_by_conversation,
                 group="R-2.0.9",
             )
@@ -668,6 +673,10 @@ class Module(module.ModuleModel):
                 group="R-2.0.9",
             )
             this.for_module("admin").module.register_admin_task(
+                "discovery_check_fill", self.discovery_check_fill,
+                group="R-2.1.0",
+            )
+            this.for_module("admin").module.register_admin_task(
                 "migrate_elitea_builder_keys", self.migrate_elitea_builder_keys,
                 group="R-2.0.9",
             )
@@ -690,6 +699,7 @@ class Module(module.ModuleModel):
         self._ensure_share_token_schema()
         self._ensure_skill_file_schema()
         self._ensure_builder_schema()
+        self._ensure_discovery_check_schema()
         self._ensure_schedule_streak_column()
         self._ensure_agent_identity_schema()
         self._start_governance()
@@ -1023,6 +1033,22 @@ class Module(module.ModuleModel):
 
         Thread(target=_run, daemon=True).start()
 
+    def _ensure_discovery_check_schema(self):
+        """Startup safety net: create the description check's result tables in project schemas that predate them
+        (#6746). Off-thread; a catalog check keeps steady-state boots DDL-free. New projects are covered by
+        create_all."""
+        def _run():
+            try:
+                pending = project_ids_missing_tables(DISCOVERY_CHECK_TABLES)
+                if not pending:
+                    return
+                migrated, failed = apply_tables(pending, DISCOVERY_CHECK_TABLES)
+                log.info("discovery check schema: migrated=%s failed=%s", len(migrated), len(failed))
+            except Exception:  # pylint: disable=W0703
+                log.exception("discovery check schema: auto-migration failed")
+
+        Thread(target=_run, daemon=True).start()
+
     def _ensure_agent_identity_schema(self):
         """Startup safety net: create the agent identity and mandate tables in any project schema that predates
         them (#6756, #6947), and let ``execution_security_context.agent_binding_ref`` (development runs, #7213) and
@@ -1209,6 +1235,7 @@ class Module(module.ModuleModel):
                     from .utils.stored_login_refresh import issue_dispatch_grant  # pylint: disable=C0415
                     issue_dispatch_grant(self, kwargs)   # #7916: after admission, before the worker sees it
                 task_id = _original_start_task(*args, **kwargs)
+                getattr(self, 'log_run_started', lambda *_args: None)(args, kwargs, task_id)
                 if context_ref:
                     track_context(self, task_id, admission.project_id, context_ref, deadline=deadline)
                 return task_id
@@ -1698,6 +1725,9 @@ class Module(module.ModuleModel):
                 "clear_paused_schedule_next_run", self.clear_paused_schedule_next_run
             )
             this.for_module("admin").module.unregister_admin_task(
+                "add_schedule_run_platform_run_id", self.add_schedule_run_platform_run_id
+            )
+            this.for_module("admin").module.unregister_admin_task(
                 "index_message_groups_by_conversation", self.index_message_groups_by_conversation
             )
             this.for_module("admin").module.unregister_admin_task(
@@ -1711,6 +1741,9 @@ class Module(module.ModuleModel):
             )
             this.for_module("admin").module.unregister_admin_task(
                 "index_api_run_retention", self.index_api_run_retention
+            )
+            this.for_module("admin").module.unregister_admin_task(
+                "discovery_check_fill", self.discovery_check_fill
             )
         except Exception as e:
             log.exception("Failed to unregister admin tasks: %s", e)

@@ -33,6 +33,7 @@ from ...utils.mcp_oauth import (
     refresh_token,
     token_endpoint_allowed,
 )
+from ...utils.toolkit_meta import MCP_LOGIN_KEY, without_own_oauth_client
 from ....configurations.utils import expand_configuration
 
 TOKEN_ENDPOINT_REFUSED = "token_endpoint is not the sign-in address of this credential"
@@ -91,6 +92,35 @@ def _may_send_stored_secret(project_id: int, token_endpoint: str, credential_sou
     return "models.applications.tool.patch" in user_permissions
 
 
+def _tokens_withheld(data) -> bool:
+    # Only a refresh of a saved credential is refused: its login stays in Main; a browser-only login still works
+    from ...utils.stored_login_exchange import is_server_saved  # pylint: disable=C0415
+    return data.grant_type == 'refresh_token' and bool(data.configuration_uuid) and is_server_saved(data.credential_type)
+
+
+def _linked_login_client_id(project_id: int, reference: dict) -> str | None:
+    """The client typed into the linked login; the browser does not send the client of a pre-configured server."""
+    login = {key: value for key, value in reference.items() if key in CREDENTIAL_REFERENCE_KEYS}
+    try:
+        expand_configuration(login, current_project_id=project_id, user_id=auth.current_user().get('id'))
+    except Exception as e:  # noqa: BLE001  pylint: disable=W0703
+        log.warning(f"MCP OAuth proxy: linked login client not read ({type(e).__name__})")
+        return None
+    return None if login.get('used_dcr') else login.get('client_id')
+
+
+def _linked_login_secret(project_id: int, reference: dict, client_id: str, data) -> str | None:
+    """The secret of the login linked to a toolkit, when the caller can see that login and signs in with its client."""
+    from ...utils.mcp_saved_login import login_client_secret  # pylint: disable=C0415
+    login = {key: value for key, value in reference.items() if key in CREDENTIAL_REFERENCE_KEYS}
+    try:
+        expand_configuration(login, current_project_id=project_id, user_id=auth.current_user().get('id'))
+        return login_client_secret(login, client_id, data.token_endpoint, data.resource)
+    except Exception as e:  # noqa: BLE001  pylint: disable=W0703
+        log.warning(f"MCP OAuth proxy: linked login secret not read ({type(e).__name__})")
+        return None
+
+
 class ProjectAPI(api_tools.APIModeHandler):
     @register_openapi(
         name="MCP OAuth Token Proxy",
@@ -129,6 +159,13 @@ class ProjectAPI(api_tools.APIModeHandler):
         client_secret = data.client_secret
         scope = data.scope
         saved_login = None
+        admin_client = None
+        named_type = data.credential_type
+        if data.save_login and named_type and named_type != 'mcp_login':
+            return self._sign_in(project_id, data)
+        if not data.save_login and named_type and _tokens_withheld(data):
+            return {"error": "access_denied",
+                    "error_description": "This credential signs in with a saved login only"}, 403
         if data.save_login:
             from ...utils.mcp_saved_login import (  # pylint: disable=C0415
                 SavedLoginRefused, check_login_target, load_login_credential,
@@ -147,11 +184,20 @@ class ProjectAPI(api_tools.APIModeHandler):
             # A client registered by DCR for an earlier login is not a configured one; only typed-in clients pin
             if not data.used_dcr and login_data.get('client_id') and not login_data.get('used_dcr'):
                 client_id, client_secret = login_data['client_id'], login_data.get('client_secret')
-            scope = scope or login_data.get('scopes')
+            elif not data.used_dcr:
+                from ...utils.stored_oauth_tokens import catalogue_client  # pylint: disable=C0415
+                admin_client = catalogue_client(login_url)
+                if client_id and client_id != (admin_client or {}).get('client_id'):
+                    admin_client = None
+            scope = scope or login_data.get('scopes') or (admin_client or {}).get('scopes')
+            if isinstance(scope, list):
+                scope = ' '.join(scope)
             # The client comes only from the credential (or DCR): no toolkit or vault-reference secrets here
             data.toolkit_id, data.oauth_app_id = None, None
             if client_secret and client_secret != login_data.get('client_secret') and not data.used_dcr:
                 client_secret = None
+            if admin_client:
+                client_id, client_secret = admin_client['client_id'], admin_client['client_secret']
 
 
         # Helper function to detect masked secrets (e.g., "*****", "****6afP")
@@ -184,6 +230,7 @@ class ProjectAPI(api_tools.APIModeHandler):
         # it included: the form may have picked another credential than the one the toolkit row still holds
         use_credential = bool(data.configuration_uuid) and saved_login is None and not endpoint_from_app
         toolkit_holds_reference = False
+        linked_login = None
 
         # If toolkit_id is provided, fetch credentials from database
         if data.toolkit_id and not use_credential:
@@ -196,7 +243,8 @@ class ProjectAPI(api_tools.APIModeHandler):
                     if not toolkit:
                         return {"error": "Toolkit not found", "details": f"No toolkit with id {data.toolkit_id}"}, 404
                     
-                    settings = toolkit.settings or {}
+                    settings = without_own_oauth_client(toolkit.settings or {})
+                    linked_login = settings.get(MCP_LOGIN_KEY)
                     server_name = settings.get('server_name', '')
                     # Before the vault is read: a reference the caller sends counts only when the row holds it
                     toolkit_holds_reference = bool(
@@ -213,9 +261,13 @@ class ProjectAPI(api_tools.APIModeHandler):
                     # For pre-built MCP toolkits (type starts with 'mcp_'), resolve settings from pylon config
                     # This merges pylon config defaults with toolkit settings (toolkit settings take priority)
                     if server_name:
+                        if linked_login and not client_id:
+                            client_id = _linked_login_client_id(project_id, linked_login)
                         log.debug(f"MCP OAuth proxy: pre-built mcp settings resolution for server '{server_name}'")
                         settings['toolkit_type'] = data.toolkit_type or server_name  # Add toolkit_type to settings for resolution
                         settings = self.module.resolve_mcp_prebuilt_settings(settings)
+                        if linked_login and client_id and client_id != settings.get('client_id'):
+                            settings.pop('client_secret', None)   # the admin's secret is not of the login's own client
 
                     # Use DB/resolved credentials if not provided in request (or if request value was just a vault reference)
                     # Delegated-OAuth toolkits (SharePoint, OpenAPI, Teams, Outlook) keep the OAuth client
@@ -285,6 +337,14 @@ class ProjectAPI(api_tools.APIModeHandler):
                 log.error(f"MCP OAuth proxy: error fetching toolkit - {e}")
                 return {"error": "Database error", "details": str(e)}, 500
 
+        # A pre-configured server signed in to before its toolkit is saved: only its type names the admin's client
+        if not data.toolkit_id and saved_login is None and not client_id and not data.used_dcr \
+                and (data.toolkit_type or '').startswith('mcp_'):
+            client_id, client_secret = self._catalogue_client(data)
+
+        if linked_login and not client_secret and not data.used_dcr:
+            client_secret = _linked_login_secret(project_id, linked_login, client_id, data)
+
         # The server loads the credential itself, so a vault reference sent next to it is never resolved and the
         # browser's endpoint is checked against the type of the loaded credential
         if use_credential:
@@ -307,13 +367,18 @@ class ProjectAPI(api_tools.APIModeHandler):
             if data.credential_type is not None and data.credential_type != credential_type:
                 return {"error": "invalid_request",
                         "error_description": "credential_type is not the type of this credential"}, 400
+            # A login saves no endpoint: login_client_secret checks the one its MCP server advertises
+            signs_in_with_login = credential_type == 'mcp_login'
             # Before any secret is read: the caller chooses token_endpoint, the credential decides where its secret goes
-            if not credential_token_endpoint_allowed(credential_type, credential, data.token_endpoint):
+            if not signs_in_with_login and not credential_token_endpoint_allowed(credential_type, credential, data.token_endpoint):
                 log.warning(f"MCP OAuth proxy: token_endpoint refused for a {credential_type} credential")
                 return {"error": "access_denied", "error_description": TOKEN_ENDPOINT_REFUSED}, 403
             if not client_id and not data.used_dcr:
                 client_id = credential.get('client_id')
-            if not client_secret and not data.used_dcr:
+            if signs_in_with_login and not client_secret and not data.used_dcr:
+                from ...utils.mcp_saved_login import login_client_secret  # pylint: disable=C0415
+                client_secret = login_client_secret(credential, client_id, data.token_endpoint, data.resource)
+            elif not client_secret and not data.used_dcr:
                 client_secret = credential.get('client_secret')
                 # the wrapper first: a Dataverse credential saves no endpoint, its tenant endpoint counts as the declared one
                 sources = [{f'{credential_type}_configuration': credential}, credential]
@@ -407,6 +472,8 @@ class ProjectAPI(api_tools.APIModeHandler):
                      f"scope={token_data.get('scope')}")
             if saved_login is not None:
                 from ...utils.mcp_saved_login import SavedLoginRefused, save_exchanged_login  # pylint: disable=C0415
+                if admin_client:   # read from the admin config at each use, never copied to the credential
+                    client_id, client_secret = None, None
                 try:
                     return save_exchanged_login(project_id, saved_login, token_data, data,
                                                 client_id=client_id, client_secret=client_secret, scope=scope), 200
@@ -421,6 +488,45 @@ class ProjectAPI(api_tools.APIModeHandler):
             log.error(f"MCP OAuth proxy: unexpected error - {e}")
             return {"error": "internal_error", "error_description": str(e)}, 500
 
+
+    def _catalogue_client(self, data) -> tuple:
+        """The admin's client of the named server, sent only to the token endpoint that server advertises."""
+        from ...utils.mcp_saved_login import SavedLoginRefused, check_login_target  # pylint: disable=C0415
+        server = self.module.get_mcp_prebuilt_config(data.toolkit_type) or {}
+        if not server.get('client_id'):
+            return None, None
+        try:
+            check_login_target(server.get('url'), data.token_endpoint, data.resource or server.get('url'))
+        except SavedLoginRefused as e:
+            log.warning(f"MCP OAuth proxy: admin client withheld ({e.code})")
+            return None, None
+        return server['client_id'], server.get('client_secret')
+
+    def _sign_in(self, project_id: int, data):
+        """#7917 saved sign-in of any provider credential: exchange, post-login, save; returns no token."""
+        from ...utils.mcp_saved_login import SavedLoginRefused  # pylint: disable=C0415
+        from ...utils.stored_login_exchange import (  # pylint: disable=C0415
+            is_server_saved, load_sign_in_target, save_signed_in_login, sign_in_client,
+        )
+        if (data.grant_type or 'authorization_code') != 'authorization_code' or not data.code or not data.redirect_uri:
+            return {"error": "invalid_request", "error_description": "A saved sign-in needs a code and redirect_uri"}, 400
+        if not is_server_saved(data.credential_type):
+            return {"error": "invalid_request", "error_description": "This credential type keeps no saved login"}, 400
+        try:
+            target = load_sign_in_target(project_id, data.configuration_uuid, data.credential_type,
+                                         auth.current_user().get('id'))
+            client = sign_in_client(target, data.token_endpoint)
+            token_data = exchange_token(
+                token_endpoint=client['token_endpoint'], code=data.code, redirect_uri=data.redirect_uri,
+                client_id=client['client_id'], client_secret=client['client_secret'],
+                code_verifier=data.code_verifier, scope=client['scope'], resource=data.resource)
+            return save_signed_in_login(project_id, target, token_data, client['post_login'],
+                                        client.get('account_lookup')), 200
+        except SavedLoginRefused as e:
+            return {"error": e.code, "error_description": str(e)}, e.status
+        except ValueError as e:
+            log.warning(f"Saved sign-in: token exchange failed ({type(e).__name__})")
+            return {"error": "token_exchange_failed", "error_description": str(e)}, 400
 
     @register_openapi(
         name="Log out MCP saved login",
@@ -442,12 +548,19 @@ class ProjectAPI(api_tools.APIModeHandler):
             MCP_LOGIN_TYPE, SavedLoginRefused, forget_cached_tokens, load_login_credential,
         )
         configuration_uuid = request.args.get('configuration_uuid')
+        credential_type = request.args.get('credential_type') or MCP_LOGIN_TYPE
         try:
-            load_login_credential(project_id, configuration_uuid, auth.current_user().get('id'))
+            if credential_type == MCP_LOGIN_TYPE:
+                load_login_credential(project_id, configuration_uuid, auth.current_user().get('id'))
+            else:
+                from ...utils.stored_login_exchange import is_server_saved, load_sign_in_target  # pylint: disable=C0415
+                if not is_server_saved(credential_type):
+                    return {"error": "invalid_request", "error_description": "No saved login for this type"}, 400
+                load_sign_in_target(project_id, configuration_uuid, credential_type, auth.current_user().get('id'))
         except SavedLoginRefused as e:
             return {"error": e.code, "error_description": str(e)}, e.status
         self.module.context.rpc_manager.timeout(10).configurations_clear_stored_login(
-            project_id=project_id, configuration_uuid=configuration_uuid, expected_type=MCP_LOGIN_TYPE)
+            project_id=project_id, configuration_uuid=configuration_uuid, expected_type=credential_type)
         forget_cached_tokens(configuration_uuid)
         return {"ok": True}, 200
 

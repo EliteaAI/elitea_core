@@ -128,6 +128,27 @@
       "default": true,
       "requires_restart": false
     },
+    "mcp_protocol_2026_07_28": {
+      "type": "boolean",
+      "title": "MCP 2026-07-28 Protocol",
+      "description": "Lets MCP clients connect with protocol version 2026-07-28, which can show a sign-in prompt when a saved login is missing. When disabled, clients use the older protocol and get the sign-in link as text.",
+      "path": "mcp_exposure.protocol_2026_07_28",
+      "section": "guardrails",
+      "default": true,
+      "requires_restart": false,
+      "visible_when": { "field": "mcp_enabled", "value": true }
+    },
+    "mcp_internal_hosts": {
+      "type": "array",
+      "items": { "type": "string" },
+      "title": "Allowed Internal MCP Hosts",
+      "description": "Host names or IP addresses in your own network that Elitea may contact when an MCP client asks it to load the tools of a saved MCP toolkit. Public servers need no entry. Enter one host per entry. A scheme or port is ignored.",
+      "path": "mcp_exposure.internal_hosts",
+      "section": "guardrails",
+      "default": [],
+      "requires_restart": false,
+      "visible_when": { "field": "mcp_enabled", "value": true }
+    },
     "mcp_in_menu": {
       "type": "boolean",
       "title": "Show MCPs in UI",
@@ -752,7 +773,7 @@
     },
     "run_progress_enabled": {
       "type": "boolean",
-      "title": "Run Progress API (beta)",
+      "title": "Run Progress API",
       "description": "Lets API, webhook and schedule callers ask what a running agent or pipeline is doing now (GET run_progress/<run_id>). Off by default. Runs nobody asks about cost nothing; tool arguments and outputs are never returned.",
       "path": "run_progress.enabled",
       "section": "runtime",
@@ -769,6 +790,7 @@
       "default": 100,
       "minimum": 1,
       "maximum": 10000,
+      "visible_when": { "field": "run_progress_enabled", "value": true },
       "requires_restart": false,
       "value_schema": {"type": "integer", "minimum": 1, "maximum": 10000}
     },
@@ -781,32 +803,9 @@
       "default": 0,
       "minimum": 0,
       "maximum": 10000,
+      "visible_when": { "field": "run_progress_enabled", "value": true },
       "requires_restart": false,
       "value_schema": {"type": "integer", "minimum": 0, "maximum": 10000}
-    },
-    "run_progress_first_call_wait_s": {
-      "type": "integer",
-      "title": "Run Progress: First Call Wait (s)",
-      "description": "How long the first call for a run waits for its first snapshot (at most 5 s).",
-      "path": "run_progress.first_call_wait_s",
-      "section": "runtime",
-      "default": 3,
-      "minimum": 0,
-      "maximum": 5,
-      "requires_restart": false,
-      "value_schema": {"type": "integer", "minimum": 0, "maximum": 5}
-    },
-    "run_progress_push_interval_s": {
-      "type": "integer",
-      "title": "Run Progress: Push Interval (s)",
-      "description": "Minimum time between two progress pushes of one task; a change is never held back longer than this.",
-      "path": "run_progress.push_interval_s",
-      "section": "runtime",
-      "default": 2,
-      "minimum": 1,
-      "maximum": 60,
-      "requires_restart": false,
-      "value_schema": {"type": "integer", "minimum": 1, "maximum": 60}
     },
     "subagent_prefetch_max_bytes": {
       "type": "integer",

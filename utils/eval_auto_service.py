@@ -1030,7 +1030,8 @@ def _submit(item: EvalAutoItem, settings: dict, eval_task_node, run_id: int, ver
     judge = snapshot_judge or get_validation_llm_settings(item.project_id, version_id)
     try:
         task_id = launch_run(item.project_id, run_id, eval_task_node=eval_task_node,
-                             judge_llm_settings=judge, case_concurrency=settings['case_concurrency'])
+                             judge_llm_settings=judge, case_concurrency=settings['case_concurrency'],
+                             user_id=item.owner_id)
     except Exception as exc:
         # A start gate refused it (budget, input guardrail): close the run, which nothing else reaps.
         mark_run_unstarted(item.project_id, run_id, str(exc) or 'The evaluation could not be started')

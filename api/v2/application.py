@@ -1,7 +1,7 @@
 from flask import request
 from pydantic import ValidationError
 
-from ...models.pd.application import ApplicationUpdateModel
+from ...models.pd.application import ApplicationMcpUpdateModel, ApplicationUpdateModel
 from ...utils.application_utils import (
     get_application_details,
     application_update,
@@ -16,6 +16,12 @@ from tools import api_tools, auth, config as c, db, register_openapi
 
 from pylon.core.tools import log
 from ...utils.folder_access import require_folder_access, APPLICATION_ENTITY_TYPES
+
+
+def _is_mcp_call() -> bool:
+    """The call came through the internal MCP executor (imported here: a module loading this handler alone needs no stub)."""
+    from ...utils.mcp_versioning import INTERNAL_MCP_ENVIRON_KEY  # pylint: disable=C0415
+    return bool(request.environ.get(INTERNAL_MCP_ENVIRON_KEY))
 
 
 class PromptLibAPI(api_tools.APIModeHandler):
@@ -74,6 +80,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
         return result['data'], 200
 
     @register_openapi(
+        mcp_tool=True,
         name="Delete an agent or pipeline",
         description=(
             "Deletes a specific agent or pipeline version when version_name is provided, "
@@ -108,10 +115,18 @@ class PromptLibAPI(api_tools.APIModeHandler):
                 if not version:
                     return {"ok": False, "error": f"Version '{version_name}' not found"}, 404
                 version_id = version.id
+            if _is_mcp_call():
+                from ...utils.mcp_delete_guard import version_delete_refusal  # pylint: disable=C0415
+                if reason := version_delete_refusal(project_id, version_id):
+                    return {"ok": False, "error": reason}, 409
             result = self.module.delete_application_version(project_id, version_id)
             if isinstance(result, dict) and 'error' in result:
                 return {"ok": False, "error": result['error']}, 400
             return '', 204
+        if _is_mcp_call():
+            from ...utils.mcp_delete_guard import application_delete_refusal  # pylint: disable=C0415
+            if reason := application_delete_refusal(project_id, application_id):
+                return {"ok": False, "error": reason}, 409
         result = self.module.delete_application(project_id, application_id)
         if isinstance(result, dict) and 'error' in result:
             return {"ok": False, "error": result['error']}, 400
@@ -120,30 +135,18 @@ class PromptLibAPI(api_tools.APIModeHandler):
         return {"ok": False, "error": "Application is not found"}, 400
 
     @register_openapi(
+        mcp_tool=True,
         name="Update an agent's or pipeline's top-level metadata and optionally its active version configuration in a single atomic operation",
         description="Updates the agent or pipeline metadata and its active version in a single request. The version referenced in the request body must match the agent or pipeline in the path.",
         mcp_description="""
-        USE when you want to rename an agent/pipeline, change description, or update application + version
-        together in one call.
+        USE to rename an agent/pipeline or change its description. Send only what changes: { 'name': 'My Renamed Agent' }
 
-        DO NOT USE when:
-        - Only updating version config → use update_version
-        - Target version is published or embedded → will fail
-        - Creating a new version → use create_version
-
-        Agent update example:
-        { 'version': { 'id': 101, 'application_id': 7, 'instructions': 'New system prompt...', 'llm_settings': { 'model_name': 'gpt-4o', 'temperature': 0.2 } } }
-
-        Pipeline update example:
-        { 'version': { 'id': 202, 'application_id': 15, 'agent_type': 'pipeline', 'instructions': 'nodes:\n  - id: start\n    type: llm\n...' } }
-        Omit pipeline_settings entirely if not changing the trigger.
-
-        Rename only:
-        { 'name': 'My Renamed Agent' } (no version field needed)
-
-        Error: HTTP 400 'Version is published' → unpublish first, then update.
+        DO NOT USE to change instructions, model or other version settings → use put_elitea_core_version,
+        or post_elitea_core_version_instruction_patch for the instructions.
         """,
         request_body=ApplicationUpdateModel,
+        mcp_request_body=ApplicationMcpUpdateModel,
+        path_suffix_override='<string:mode>/<int:project_id>/<int:application_id>',
         tags=["elitea_core/applications"],
         available_to_users=True,
     )
@@ -160,6 +163,9 @@ class PromptLibAPI(api_tools.APIModeHandler):
     @require_folder_access(APPLICATION_ENTITY_TYPES, 'application_id', write=True)
     def put(self, project_id: int, application_id: int):
         payload = dict(request.json)
+        if payload.get('version') is not None and _is_mcp_call():
+            # A client with an older schema still sends it, and its defaults would blank what the model left out
+            return {'error': "'version' is not accepted here: change version settings with put_elitea_core_version"}, 400
 
         payload['project_id'] = project_id
         payload['user_id'] = auth.current_user()['id']
