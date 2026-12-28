@@ -97,7 +97,8 @@
       "get_elitea_core_toolkit_available_tools",
       "get_elitea_core_toolkits",
       "get_elitea_core_tools",
-      "post_elitea_core_tools"
+      "post_elitea_core_tools",
+      "put_elitea_core_index_config"
     ],
     "notifications": [
       "get_notifications_notification",
@@ -322,6 +323,9 @@
     ],
     "post_elitea_core_skill_import": [
       "POST elitea_core/skill_import/{mode}/{project_id}"
+    ],
+    "put_elitea_core_index_config": [
+      "PUT elitea_core/index_config/{mode}/{project_id}/{toolkit_id}/{index_name}"
     ]
   },
   "builder_dispatched_writes": [
@@ -329,7 +333,7 @@
     "PUT elitea_core/application/{mode}/{project_id}/{application_id}",
     "DELETE elitea_core/skill/{mode}/{project_id}/{skill_id}"
   ],
-  "hand_added": "2026-12-21 (#8044): the 11 tools in write_tools after patch_elitea_core_message... were added by hand from the route definitions, NOT from a live stack; regenerate from a running platform when one is available. 2026-12-22 (#8046): post_elitea_core_skill_import, by hand as well. The six publish and unpublish tools removed: no longer exposed.",
+  "hand_added": "2026-12-21 (#8044): the 11 tools in write_tools after patch_elitea_core_message... were added by hand from the route definitions, NOT from a live stack; regenerate from a running platform when one is available. 2026-12-22 (#8046): post_elitea_core_skill_import, by hand as well. The six publish and unpublish tools removed: no longer exposed. 2026-12-22 (#8049): put_elitea_core_index_config, by hand as well.",
   "refused_for_runs": {
     "delete_elitea_core_skill_file": [
       "DELETE elitea_core/skill_file/{mode}/{project_id}/{skill_id}/{version_id}/{path}"
