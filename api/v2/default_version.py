@@ -20,7 +20,7 @@ class DefaultVersionUpdateModel(BaseModel):
 class PromptLibAPI(api_tools.APIModeHandler):
     @register_openapi(
         name="Set the default version of an agent or pipeline",
-        description="Marks an existing version as the application's default by storing its id in meta.default_version_id. The change applies to the application across conversations. The version must belong to this application.",
+        description="Marks an existing version as the application's default by storing its id in meta.default_version_id. The change applies to the application across conversations. The version must belong to this application. Returns the updated application, with the new id in meta.default_version_id.",
         request_body=DefaultVersionUpdateModel,
         tags=["elitea_core/applications"],
         mcp_tool=True,
