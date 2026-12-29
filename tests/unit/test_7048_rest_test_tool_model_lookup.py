@@ -16,6 +16,7 @@ REQUEST_BODY = {
     "toolkit_config": {"type": "artifact", "toolkit_name": "files", "settings": {}},
     "tool_name": "list_files",
 }
+BUDGET_BODY = {"error": {"type": "budget_exceeded", "code": "project_budget_exceeded"}}
 
 
 def _package(name):
@@ -76,7 +77,8 @@ def endpoint(isolated_sys_modules):
     )
     _module(f"{PACKAGE}.utils.constants", PROMPT_LIB_MODE="prompt_lib")
     _module(f"{PACKAGE}.utils.sio_utils", SioValidationError=type("SioValidationError", (Exception,), {}))
-    _module(f"{PACKAGE}.utils.exceptions", PoolSaturationError=type("PoolSaturationError", (Exception,), {}))
+    _module(f"{PACKAGE}.utils.exceptions", PoolSaturationError=type("PoolSaturationError", (Exception,), {}),
+            BudgetDoorClosedError=type("BudgetDoorClosedError", (Exception,), {"body": lambda self: BUDGET_BODY}))
     _module(f"{PACKAGE}.utils.predict_utils", resolve_test_tool_llm=harness.resolve)
     _module("pylon", __path__=[])
     _module("pylon.core", __path__=[])
@@ -110,3 +112,20 @@ def test_the_resolved_model_is_dispatched(endpoint):
     assert status == 200
     assert harness.dispatched[0]["llm_model"] == "project-default"
     assert harness.dispatched[0]["llm_settings"] == {"model_name": "project-default"}
+
+
+@pytest.mark.parametrize("over_socket", [False, True])
+def test_a_budget_refusal_answers_429_with_the_budget_body(endpoint, over_socket):
+    """#8130: raised as is without a socket, and as the cause of the socket error with one."""
+    post, harness = endpoint
+    refusal = sys.modules[f"{PACKAGE}.utils.exceptions"].BudgetDoorClosedError()
+    if over_socket:
+        wrapped = sys.modules[f"{PACKAGE}.utils.sio_utils"].SioValidationError("budget")
+        wrapped.__cause__, refusal = refusal, wrapped
+
+    def refuse(*args, **kwargs):
+        raise refusal
+
+    harness.test_toolkit_tool_sio = refuse
+
+    assert post() == (BUDGET_BODY, 429)

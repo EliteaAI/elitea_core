@@ -1,6 +1,7 @@
 import json
 import time
 from copy import deepcopy
+from types import SimpleNamespace
 from typing import Optional, Tuple, List
 from uuid import uuid4
 
@@ -2153,6 +2154,18 @@ class RPC:
                         message_id=client_placeholder_id,
                     )
                 raise
+            except BudgetDoorClosedError as budget_error:
+                if not sid:
+                    raise
+                raise SioValidationError(
+                    sio=self.context.sio,
+                    sid=sid,
+                    event=sio_event,
+                    error=budget_error.message,
+                    stream_id=data.get('stream_id'),
+                    message_id=client_placeholder_id,
+                    code=RUN_NOT_STARTED_CODE,
+                ) from budget_error
             except Exception as e:
                 # A meta write that fails stops the worker it already dispatched, so an
                 # unexpected error here aborts the run with no later event to report it.
@@ -2202,6 +2215,26 @@ class RPC:
                 )
             except AdmissionDenied as denied:
                 return _toolkit_run_refused(self, sid, sio_event, data, client_placeholder_id, denied)
+            except BudgetDoorClosedError as budget_error:
+                # REST callers and the attachment read (its chat turn reports the error itself) get the typed refusal
+                if not sid or platform_read:
+                    raise
+                run = SimpleNamespace(
+                    project_id=project_id, stream_id=data['stream_id'], message_id=data['message_id'],
+                    interaction_uuid=data.get('interaction_uuid'),
+                )
+                _report_budget_door_closed(
+                    self, budget_error, run, data, chat_project_id, sio_event, start_event_content,
+                )
+                # sid=None: the client already has the coded exception; still raised so chat_all.py cleans up
+                raise SioValidationError(
+                    sio=self.context.sio,
+                    sid=None,
+                    event=sio_event,
+                    error=budget_error.message,
+                    stream_id=data['stream_id'],
+                    message_id=client_placeholder_id,
+                ) from budget_error
 
         # Handle pool saturation: start_task returns None when no workers available
         if task_id is None:
@@ -2416,6 +2449,7 @@ class RPC:
             pool="agents",
             meta={
                 "task_name": "indexer_test_mcp_connection",
+                "llm_free": True,  # lists the server's tools only, so a used-up budget does not refuse it
                 "project_id": project_id,
                 'chat_project_id': chat_project_id,
                 "message_id": data['message_id'],
@@ -2575,6 +2609,7 @@ class RPC:
             pool="agents",
             meta={
                 "task_name": "indexer_mcp_sync_tools",
+                "llm_free": True,  # lists the server's tools only, so a used-up budget does not refuse it
                 "project_id": project_id,
                 "message_id": data['message_id'],
                 "stream_id": data['stream_id'],
