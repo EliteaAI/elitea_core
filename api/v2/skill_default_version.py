@@ -7,6 +7,7 @@ from tools import api_tools, config as c, db, auth, register_openapi
 from ...models.skill import Skill, SkillVersion
 from ...utils.skill_utils import get_skill_details
 from ...utils.constants import PROMPT_LIB_MODE
+from ...utils.folder_access import require_folder_access
 
 
 class DefaultVersionUpdateModel(BaseModel):
@@ -34,6 +35,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
             c.DEFAULT_MODE: {"admin": True, "editor": True, "viewer": False},
         }})
     @api_tools.endpoint_metrics
+    @require_folder_access('skill', 'skill_id', write=True)
     def patch(self, project_id: int, skill_id: int, **kwargs):
         try:
             data = DefaultVersionUpdateModel.model_validate(request.json)

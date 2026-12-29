@@ -17,6 +17,8 @@ import pathlib
 import sys
 import types
 
+from unittest.mock import MagicMock
+
 import pytest
 
 PLUGIN_ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -123,7 +125,7 @@ def _install_package():
         current_user=lambda: {'id': 1},
     )
     tools.register_openapi = _register_openapi
-    tools.db = types.SimpleNamespace(get_session=lambda pid: None)
+    tools.db = types.SimpleNamespace(get_session=lambda pid: MagicMock())
 
     flask = types.ModuleType('flask')
     flask.request = _Request
@@ -153,7 +155,7 @@ def _install_package():
     pd_icon_meta.UpdateIcon = type('UpdateIcon', (), {})
 
     models_skill = types.ModuleType(f'{PKG}.models.skill')
-    models_skill.SkillVersion = type('SkillVersion', (), {})
+    models_skill.SkillVersion = MagicMock()
 
     skill_utils = types.ModuleType(f'{PKG}.utils.skill_utils')
     for name in ('get_skill_details', 'update_skill', 'delete_skill', 'create_skill_version',
@@ -176,6 +178,8 @@ def _install_package():
 
     folder_access = types.ModuleType(f'{PKG}.utils.folder_access')
     folder_access.require_folder_access = lambda *a, **k: (lambda f: f)
+    folder_access.entity_access_error = folder_access.version_write_refusal = \
+        folder_access.icon_delete_refusal = lambda *a, **k: None
 
     mcp_versioning = types.ModuleType(f'{PKG}.utils.mcp_versioning')
     mcp_versioning.INTERNAL_MCP_ENVIRON_KEY = 'elitea.internal_mcp_request'

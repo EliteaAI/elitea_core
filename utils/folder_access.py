@@ -151,6 +151,16 @@ def application_id_from_version(project_id: int, version_id: int) -> Optional[in
         ).scalar()
 
 
+def version_write_refusal(project_id: int, version_id: int) -> Optional[tuple]:
+    """The folder refusal for changing the agent of this version, or None; a missing version is left to the caller.
+
+    For endpoints that link something to an agent named in the body: links are read by version id, so an agent id
+    sent next to it must not decide.
+    """
+    application_id = application_id_from_version(project_id, version_id)
+    return application_id and entity_access_error(project_id, APPLICATION_ENTITY_TYPES, application_id, write=True)
+
+
 def version_refusal(project_id: int, version_id: int, not_found: tuple, write: bool = False) -> Optional[tuple]:
     """None when the caller may use the version; a missing version and one in a hidden folder both answer
     `not_found`, so a caller cannot tell them apart, and a read-only folder keeps its 403."""
@@ -213,6 +223,18 @@ def entities_access_error(
     if write and any(level == 'read_only' for level in levels.values()):
         return {'ok': False, 'error': READ_ONLY_ERROR}, 403
     return None
+
+
+def icon_delete_refusal(
+        project_id: int, entity_types: Union[str, List[str]], version_model, parent_id, icon_name: str,
+) -> Optional[tuple]:
+    """The folder refusal for deleting an icon, or None: the delete also resets it on every version that uses it."""
+    from tools import db  # pylint: disable=C0415
+    with db.get_session(project_id) as session:
+        rows = session.query(parent_id).filter(
+            version_model.meta['icon_meta']['name'].astext == icon_name
+        ).distinct().all()
+    return entities_access_error(project_id, entity_types, [row[0] for row in rows], write=True)
 
 
 # Payload `entity` values as sent by the fork/import wizard, mapped to folder item types.

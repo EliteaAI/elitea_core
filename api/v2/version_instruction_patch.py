@@ -13,6 +13,7 @@ from ...models.pd.version import (
 from ...utils.application_utils import applications_update_version, VersionNotUpdatableError
 from ...utils.constants import PROMPT_LIB_MODE
 from ...utils.create_utils import clone_persisted_application_version
+from ...utils.folder_access import require_folder_access, APPLICATION_ENTITY_TYPES
 from ...utils.mcp_versioning import (
     InstructionsPatchConflictError,
     apply_instructions_patch,
@@ -86,6 +87,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
         },
     })
     @api_tools.endpoint_metrics
+    @require_folder_access(APPLICATION_ENTITY_TYPES, 'application_id', write=True)
     def post(self, project_id: int, application_id: int, version_id: int, **kwargs):
         try:
             patch_data = ApplicationVersionInstructionsPatchModel.model_validate(

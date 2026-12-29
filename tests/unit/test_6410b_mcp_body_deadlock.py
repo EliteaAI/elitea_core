@@ -191,6 +191,7 @@ def _install_package():
 
     folder_access = types.ModuleType(f'{PKG}.utils.folder_access')
     folder_access.require_folder_access = lambda *a, **k: (lambda f: f)
+    folder_access.entity_access_error = folder_access.version_write_refusal = lambda *a, **k: None
     _register(f'{PKG}.utils.folder_access', folder_access)
 
     mcp_versioning = types.ModuleType(f'{PKG}.utils.mcp_versioning')

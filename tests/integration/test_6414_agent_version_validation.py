@@ -299,10 +299,10 @@ class TestBatchAttachIsolatesOneBadAgent:
         monkeypatch.setattr(skill_utils_module, 'attach_skill_to_agent', _attach)
 
         session = _BatchSession([
-            [(146,), (147,)],   # (0) owned agent versions
-            (10, 20),           # (1) local copy of the public skill resolves
-            [(10,)],            # (2) lineage skill ids
-            [],                 # (3) nothing already attached
+            [(146, 1), (147, 2)],  # (0) owned agent versions and their agents
+            [(10,)],            # (1) lineage skill ids
+            [],                 # nothing already attached
+            [(10, 20)],         # (2) local copy of the public skill resolves
         ])
         return skill_utils_module.attach_public_skill_to_agents(
             project_id=2, public_skill_id=99, public_version_id=98,

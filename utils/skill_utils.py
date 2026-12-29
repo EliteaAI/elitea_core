@@ -15,7 +15,7 @@ from tools import db, auth, serialize, rpc_tools, this, context
 from .authors import get_authors_data
 from .utils import set_columns_as_attrs, get_public_project_id, parse_ids_filter
 from .like_utils import add_likes, add_my_liked, add_trending_likes, get_like_model
-from .folder_access import folder_exclusion_clause
+from .folder_access import APPLICATION_ENTITY_TYPES, READ_ONLY_ERROR, folder_exclusion_clause, resolve_entities_access
 from .skill_run_settings import portable_run_settings
 from .skill_file_store import delete_contents
 from .skill_frontmatter import (
@@ -761,7 +761,7 @@ def attach_public_skill_to_agents(
     with _skill_session(session, project_id) as s:
         # (0) Ownership: resolve every id to a CLASSIC agent version in THIS project.
         owned_rows = (
-            s.query(ApplicationVersion.id)
+            s.query(ApplicationVersion.id, ApplicationVersion.application_id)
             .join(Application, ApplicationVersion.application_id == Application.id)
             .filter(
                 ApplicationVersion.id.in_(agent_version_ids),
@@ -769,13 +769,50 @@ def attach_public_skill_to_agents(
             )
             .all()
         )
-        owned_ids = {row[0] for row in owned_rows}
+        access = resolve_entities_access(project_id, APPLICATION_ENTITY_TYPES, list({row[1] for row in owned_rows}))
+        # an agent in a hidden folder answers as a missing one
+        owned = {row[0]: access.get(row[1]) for row in owned_rows if access.get(row[1]) != 'no_access'}
+        # (1) Lineage-dedup: an agent version is already-attached if ANY lineage copy
+        # of the public skill is mapped to it.
+        lineage_skill_ids = [
+            row[0]
+            for row in s.query(SkillVersion.skill_id)
+            .filter(
+                SkillVersion.meta['parent_project_id'].astext == str(public_project_id),
+                SkillVersion.meta['parent_entity_id'].astext == str(public_skill_id),
+            )
+            .distinct()
+            .all()
+        ]
+        already_attached = {
+            row[0]
+            for row in s.query(EntitySkillMapping.entity_version_id)
+            .filter(
+                EntitySkillMapping.entity_version_id.in_(agent_version_ids),
+                EntitySkillMapping.entity_type == entity_type,
+                EntitySkillMapping.skill_id.in_(lineage_skill_ids or [0]),
+            )
+            .all()
+        }
 
-        # (1) Resolve-or-fork ONCE: reuse an existing local copy of exactly this
+        refused = {}
+        for vid in agent_version_ids:
+            if vid not in owned:
+                refused[vid] = {'agent_version_id': vid, 'ok': False, 'http_status': 404, 'error': 'agent not found'}
+            elif owned[vid] == 'read_only':
+                refused[vid] = {'agent_version_id': vid, 'ok': False, 'http_status': 403, 'error': READ_ONLY_ERROR}
+            elif vid in already_attached:
+                refused[vid] = {'agent_version_id': vid, 'ok': False, 'http_status': 409, 'error': 'already attached'}
+        if len(refused) == len(agent_version_ids):
+            return list(refused.values())  # before the fork below, which would leave a skill attached to nothing
+
+        # (2) Resolve-or-fork ONCE: reuse an existing local copy of exactly this
         # public (skill, version); else fork it in. Copies of one public version pile
         # up and each can carry the lineage on several version rows, and their owners
         # may edit them apart, so the pick is ordered rather than left to Postgres.
-        local = (
+        # Attaching needs write access to the skill, as in PATCH skill, so a copy in a
+        # hidden or read-only folder is passed over.
+        copies = (
             s.query(SkillVersion.skill_id, SkillVersion.id)
             .filter(
                 SkillVersion.meta['parent_project_id'].astext == str(public_project_id),
@@ -783,8 +820,10 @@ def attach_public_skill_to_agents(
                 SkillVersion.meta['parent_version_id'].astext == str(public_version_id),
             )
             .order_by(SkillVersion.skill_id, SkillVersion.id)
-            .first()
+            .all()
         )
+        restricted = resolve_entities_access(project_id, 'skill', list({row[0] for row in copies}))
+        local = next((row for row in copies if row[0] not in restricted), None)
         if local:
             local_skill_id, local_version_id = local[0], local[1]
         else:
@@ -830,6 +869,7 @@ def attach_public_skill_to_agents(
             # next attach of the same (skill, version), so no cleanup is required.
             result, _errors = this.module.import_wizard(
                 [payload], project_id, author_id, skill_instructions_already_saved=True,
+                force_new_skills=bool(copies),  # else the import reuses the restricted copy
             )
             imported = (result.get('skills') or [])
             if not imported:
@@ -858,38 +898,10 @@ def attach_public_skill_to_agents(
                 )
             local_version_id = base_version[0] if base_version else None
 
-        # (2) Lineage-dedup: an agent version is already-attached if ANY lineage copy
-        # of the public skill is mapped to it.
-        lineage_skill_ids = [
-            row[0]
-            for row in s.query(SkillVersion.skill_id)
-            .filter(
-                SkillVersion.meta['parent_project_id'].astext == str(public_project_id),
-                SkillVersion.meta['parent_entity_id'].astext == str(public_skill_id),
-            )
-            .distinct()
-            .all()
-        ]
-        already_attached = {
-            row[0]
-            for row in s.query(EntitySkillMapping.entity_version_id)
-            .filter(
-                EntitySkillMapping.entity_version_id.in_(agent_version_ids),
-                EntitySkillMapping.entity_type == entity_type,
-                EntitySkillMapping.skill_id.in_(lineage_skill_ids or [0]),
-            )
-            .all()
-        }
-
         results: List[dict] = []
         for vid in agent_version_ids:
-            if vid not in owned_ids:
-                results.append({'agent_version_id': vid, 'ok': False,
-                                'http_status': 404, 'error': 'agent not found'})
-                continue
-            if vid in already_attached:
-                results.append({'agent_version_id': vid, 'ok': False,
-                                'http_status': 409, 'error': 'already attached'})
+            if vid in refused:
+                results.append(refused[vid])
                 continue
             if not local_version_id:
                 results.append({'agent_version_id': vid, 'ok': False,

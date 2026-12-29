@@ -17,6 +17,7 @@ from ...models.pd.enhance_from_eval import InstructionsForkRequest
 from ...models.pd.version import ApplicationVersionUpdateModel
 from ...utils.application_utils import applications_update_version
 from ...utils.constants import PROMPT_LIB_MODE
+from ...utils.folder_access import require_folder_access, APPLICATION_ENTITY_TYPES
 from ...utils.mcp_versioning import (
     InstructionsPatchConflictError,
     apply_instructions_patch_batch,
@@ -48,6 +49,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
         },
     })
     @api_tools.endpoint_metrics
+    @require_folder_access(APPLICATION_ENTITY_TYPES, 'application_id', write=True)
     def post(self, project_id: int, application_id: int, version_id: int, **kwargs):
         try:
             data = InstructionsForkRequest.model_validate(request.get_json(silent=True) or {})
