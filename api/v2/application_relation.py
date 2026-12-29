@@ -4,6 +4,7 @@ from pydantic.v1 import ValidationError
 from ...models.pd.application import ApplicationRelationModel
 from ...utils.application_tools import application_toolkit_change_relation, ToolkitChangeRelationError
 from ...utils.constants import PROMPT_LIB_MODE
+from ...utils.folder_access import require_folder_access, version_write_refusal, APPLICATION_ENTITY_TYPES
 
 from tools import api_tools, auth, config as c, register_openapi
 
@@ -39,6 +40,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
         }
     )
     @api_tools.endpoint_metrics
+    @require_folder_access(APPLICATION_ENTITY_TYPES, 'application_id')
     def patch(self, project_id: int, application_id: int, version_id: int):
         update_data = dict(request.json)
 
@@ -46,6 +48,9 @@ class PromptLibAPI(api_tools.APIModeHandler):
             return {'error': f"Can not bind same agent to itself: {application_id=}"}, 400
 
         try:
+            parent = ApplicationRelationModel.parse_obj(update_data)
+            if refused := version_write_refusal(project_id, parent.version_id):
+                return refused
             result = application_toolkit_change_relation(
                 project_id=project_id,
                 user_id=auth.current_user().get("id"),

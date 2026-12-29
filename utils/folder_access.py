@@ -151,6 +151,16 @@ def application_id_from_version(project_id: int, version_id: int) -> Optional[in
         ).scalar()
 
 
+def version_write_refusal(project_id: int, version_id: int) -> Optional[tuple]:
+    """The folder refusal for changing the agent of this version, or None; a missing version is left to the caller.
+
+    For endpoints that link something to an agent named in the body: links are read by version id, so an agent id
+    sent next to it must not decide.
+    """
+    application_id = application_id_from_version(project_id, version_id)
+    return application_id and entity_access_error(project_id, APPLICATION_ENTITY_TYPES, application_id, write=True)
+
+
 def version_refusal(project_id: int, version_id: int, not_found: tuple, write: bool = False) -> Optional[tuple]:
     """None when the caller may use the version; a missing version and one in a hidden folder both answer
     `not_found`, so a caller cannot tell them apart, and a read-only folder keeps its 403."""

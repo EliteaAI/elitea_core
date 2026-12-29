@@ -302,7 +302,7 @@ class TestServerCopiesOfSavedSkills:
         monkeypatch.setattr(skill_utils_module, 'this', types.SimpleNamespace(
             module=types.SimpleNamespace(import_wizard=import_wizard),
         ))
-        session = _BatchSession([[(146,)], None, (20,), [(10,)], []])
+        session = _BatchSession([[(146, 1)], None, (20,), [(10,)], []])
 
         results = skill_utils_module.attach_public_skill_to_agents(
             project_id=2, public_skill_id=99, public_version_id=98, agent_version_ids=[146], session=session,

@@ -11,6 +11,7 @@ from ...models.skill import SkillVersion
 from ...models.pd.icon_meta import UpdateIcon
 
 from ...utils.constants import PROMPT_LIB_MODE
+from ...utils.folder_access import entity_access_error
 
 
 # routes/skill_icon
@@ -21,6 +22,13 @@ MAX_ICON_DIMENSION: int = 64
 ICONS_PATH = '<string:mode>/<int:project_id>'
 ICON_VERSION_PATH = '<string:mode>/<int:project_id>/<int:skill_version_id>'
 ICON_NAME_PATH = '<string:mode>/<int:project_id>/<string:icon_name>'
+
+
+def _write_refusal(project_id: int, skill_version_id: int):
+    """The folder refusal for the skill of the version, or None; a missing version is left to the handler."""
+    with db.get_session(project_id) as session:
+        skill_id = session.query(SkillVersion.skill_id).filter(SkillVersion.id == skill_version_id).scalar()
+    return entity_access_error(project_id, 'skill', skill_id, write=True) if skill_id else None
 
 
 def _safe_int(value, default: int) -> int:
@@ -93,6 +101,8 @@ class PromptLibAPI(api_tools.APIModeHandler):
         skill_version_id, error = resolve_version_id(skill_version_id, 'skill_version_id')
         if error:
             return error
+        if skill_version_id and (refused := _write_refusal(project_id, skill_version_id)):
+            return refused
 
         if 'file' not in request.files:
             return {'error': 'No file in request.files'}, 400
@@ -156,6 +166,8 @@ class PromptLibAPI(api_tools.APIModeHandler):
         }})
     @api_tools.endpoint_metrics
     def put(self, project_id, skill_version_id, **kwargs):
+        if refused := _write_refusal(project_id, skill_version_id):
+            return refused
         raw = dict(request.json)
         try:
             update_input = UpdateIcon.parse_obj(raw)

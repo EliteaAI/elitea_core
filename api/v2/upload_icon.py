@@ -10,6 +10,7 @@ from ...models.all import ApplicationVersion
 from ...models.pd.icon_meta import UpdateIcon
 
 from ...utils.constants import PROMPT_LIB_MODE, ICON_PATH_DELIMITER
+from ...utils.folder_access import require_folder_access, APPLICATION_ENTITY_TYPES
 
 
 # routes/application_icon
@@ -40,6 +41,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
             c.DEFAULT_MODE: {"admin": True, "editor": True, "viewer": False},
         }})
     @api_tools.endpoint_metrics
+    @require_folder_access(APPLICATION_ENTITY_TYPES, 'application_version_id', write=True, via_version=True)
     def post(self, project_id: int, application_version_id: Optional[int] = None, **kwargs):
         if 'file' not in request.files:
             return {'error': 'No file in request.files'}, 400
@@ -82,6 +84,7 @@ class PromptLibAPI(api_tools.APIModeHandler):
             c.DEFAULT_MODE: {"admin": True, "editor": True, "viewer": False},
         }})
     @api_tools.endpoint_metrics
+    @require_folder_access(APPLICATION_ENTITY_TYPES, 'application_version_id', write=True, via_version=True)
     def put(self, project_id, application_version_id, **kwargs):
         raw = dict(request.json)
         try:

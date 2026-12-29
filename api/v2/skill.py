@@ -27,7 +27,7 @@ from ...utils.skill_utils import (
     SkillError,
 )
 from ...utils.constants import PROMPT_LIB_MODE
-from ...utils.folder_access import require_folder_access
+from ...utils.folder_access import require_folder_access, version_write_refusal
 from ...utils.mcp_versioning import INTERNAL_MCP_ENVIRON_KEY
 
 
@@ -466,6 +466,9 @@ class PromptLibAPI(api_tools.APIModeHandler):
                 include_context=False,
                 include_input=False,
             ), 400
+
+        if refused := version_write_refusal(project_id, relation_data.entity_version_id):
+            return refused
 
         if relation_data.has_relation:
             try:

@@ -15,7 +15,7 @@ from tools import db, auth, serialize, rpc_tools, this, context
 from .authors import get_authors_data
 from .utils import set_columns_as_attrs, get_public_project_id, parse_ids_filter
 from .like_utils import add_likes, add_my_liked, add_trending_likes, get_like_model
-from .folder_access import folder_exclusion_clause
+from .folder_access import APPLICATION_ENTITY_TYPES, READ_ONLY_ERROR, folder_exclusion_clause, resolve_entities_access
 from .skill_run_settings import portable_run_settings
 from .skill_file_store import delete_contents
 from .skill_frontmatter import (
@@ -761,7 +761,7 @@ def attach_public_skill_to_agents(
     with _skill_session(session, project_id) as s:
         # (0) Ownership: resolve every id to a CLASSIC agent version in THIS project.
         owned_rows = (
-            s.query(ApplicationVersion.id)
+            s.query(ApplicationVersion.id, ApplicationVersion.application_id)
             .join(Application, ApplicationVersion.application_id == Application.id)
             .filter(
                 ApplicationVersion.id.in_(agent_version_ids),
@@ -769,7 +769,9 @@ def attach_public_skill_to_agents(
             )
             .all()
         )
-        owned_ids = {row[0] for row in owned_rows}
+        access = resolve_entities_access(project_id, APPLICATION_ENTITY_TYPES, list({row[1] for row in owned_rows}))
+        # an agent in a hidden folder answers as a missing one
+        owned = {row[0]: access.get(row[1]) for row in owned_rows if access.get(row[1]) != 'no_access'}
 
         # (1) Resolve-or-fork ONCE: reuse an existing local copy of exactly this
         # public (skill, version); else fork it in. Copies of one public version pile
@@ -883,9 +885,13 @@ def attach_public_skill_to_agents(
 
         results: List[dict] = []
         for vid in agent_version_ids:
-            if vid not in owned_ids:
+            if vid not in owned:
                 results.append({'agent_version_id': vid, 'ok': False,
                                 'http_status': 404, 'error': 'agent not found'})
+                continue
+            if owned[vid] == 'read_only':
+                results.append({'agent_version_id': vid, 'ok': False,
+                                'http_status': 403, 'error': READ_ONLY_ERROR})
                 continue
             if vid in already_attached:
                 results.append({'agent_version_id': vid, 'ok': False,

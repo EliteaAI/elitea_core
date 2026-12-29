@@ -27,7 +27,9 @@ from ...utils.application_tools import (
     ConfigurationExpandError,
     wrap_provider_hub_secret_fields,
 )
-from ...utils.folder_access import require_folder_access, entity_access_error, TOOLKIT_ENTITY_TYPES
+from ...utils.folder_access import (
+    require_folder_access, entity_access_error, version_write_refusal, TOOLKIT_ENTITY_TYPES,
+)
 from ...utils.mcp_tool_list import keep_stored_available_tools
 from ...utils.permissions import ProjectPermissionChecker
 
@@ -159,6 +161,9 @@ class PromptLibAPI(api_tools.APIModeHandler):
         update_relation_data = dict(relation_payload or {})
 
         try:
+            parent = ToolUpdateRelationModel.parse_obj(update_relation_data)
+            if refused := version_write_refusal(project_id, parent.entity_version_id):
+                return refused
             result = toolkit_change_relation(
                 project_id=project_id,
                 toolkit_id=tool_id,

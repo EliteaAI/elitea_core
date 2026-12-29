@@ -440,6 +440,8 @@ def skill_utils_module():
 
     folder_access = types.ModuleType("plugins.elitea_core.utils.folder_access")
     folder_access.folder_exclusion_clause = lambda *a, **k: None
+    folder_access.APPLICATION_ENTITY_TYPES, folder_access.READ_ONLY_ERROR = ['agent', 'pipeline'], 'read-only'
+    folder_access.resolve_entities_access = lambda *a, **k: {}
     _register("plugins.elitea_core.utils.folder_access", folder_access)
 
     _heal_sqlalchemy_stubs()
