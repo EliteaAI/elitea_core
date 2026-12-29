@@ -47,7 +47,7 @@ class Finder(importlib.abc.MetaPathFinder, importlib.abc.Loader):
 
 
 @pytest.fixture()
-def env(monkeypatch, plugin_root):
+def env(monkeypatch, plugin_root, isolated_sys_modules):
     for name in [n for n in sys.modules if n == 'plugins' or n.startswith('plugins.')]:
         monkeypatch.delitem(sys.modules, name)
     for name, module in REAL_SQLALCHEMY.items():
