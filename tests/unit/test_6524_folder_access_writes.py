@@ -179,9 +179,9 @@ def attach(env):
     query = env.session.query.return_value
     query.join.return_value.filter.return_value.all.return_value = [(11, 1), (21, 2), (31, 3)]
     query.filter.return_value.distinct.return_value.all.return_value = []
-    query.filter.return_value.all.return_value = []
 
-    def run(version_ids, copies):
+    def run(version_ids, copies, already=()):
+        query.filter.return_value.all.return_value = [(i,) for i in already]
         query.filter.return_value.order_by.return_value.all.return_value = copies
         return utils.attach_public_skill_to_agents(PROJECT, 9, 9, version_ids, session=env.session)
     state.run = run
@@ -203,6 +203,13 @@ def test_a_restricted_copy_of_a_public_skill_is_passed_over(env, attach, level):
     # no other copy: a new one, and the import must not reuse the restricted one either
     assert attach.run([31], copies=[(5, 51)])[0]['ok'] and attach.attached[-1] == (31, 77)
     assert attach.wizard.call_args.kwargs['force_new_skills'] is True
+
+
+def test_a_public_skill_is_not_copied_again_for_an_agent_that_has_it(env, attach):
+    env.levels.update({('skill', 5): 'read_only', ('agent', 1): 'read_only'})
+    results = attach.run([31, 11], copies=[(5, 51)], already=[31])
+    assert [r['http_status'] for r in results] == [409, 403] and attach.attached == []
+    attach.wizard.assert_not_called()
 
 
 def test_a_public_skill_is_attached_only_to_agents_the_user_may_change(env, attach):

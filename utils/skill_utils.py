@@ -772,16 +772,41 @@ def attach_public_skill_to_agents(
         access = resolve_entities_access(project_id, APPLICATION_ENTITY_TYPES, list({row[1] for row in owned_rows}))
         # an agent in a hidden folder answers as a missing one
         owned = {row[0]: access.get(row[1]) for row in owned_rows if access.get(row[1]) != 'no_access'}
+        # (1) Lineage-dedup: an agent version is already-attached if ANY lineage copy
+        # of the public skill is mapped to it.
+        lineage_skill_ids = [
+            row[0]
+            for row in s.query(SkillVersion.skill_id)
+            .filter(
+                SkillVersion.meta['parent_project_id'].astext == str(public_project_id),
+                SkillVersion.meta['parent_entity_id'].astext == str(public_skill_id),
+            )
+            .distinct()
+            .all()
+        ]
+        already_attached = {
+            row[0]
+            for row in s.query(EntitySkillMapping.entity_version_id)
+            .filter(
+                EntitySkillMapping.entity_version_id.in_(agent_version_ids),
+                EntitySkillMapping.entity_type == entity_type,
+                EntitySkillMapping.skill_id.in_(lineage_skill_ids or [0]),
+            )
+            .all()
+        }
+
         refused = {}
         for vid in agent_version_ids:
             if vid not in owned:
                 refused[vid] = {'agent_version_id': vid, 'ok': False, 'http_status': 404, 'error': 'agent not found'}
             elif owned[vid] == 'read_only':
                 refused[vid] = {'agent_version_id': vid, 'ok': False, 'http_status': 403, 'error': READ_ONLY_ERROR}
+            elif vid in already_attached:
+                refused[vid] = {'agent_version_id': vid, 'ok': False, 'http_status': 409, 'error': 'already attached'}
         if len(refused) == len(agent_version_ids):
             return list(refused.values())  # before the fork below, which would leave a skill attached to nothing
 
-        # (1) Resolve-or-fork ONCE: reuse an existing local copy of exactly this
+        # (2) Resolve-or-fork ONCE: reuse an existing local copy of exactly this
         # public (skill, version); else fork it in. Copies of one public version pile
         # up and each can carry the lineage on several version rows, and their owners
         # may edit them apart, so the pick is ordered rather than left to Postgres.
@@ -873,37 +898,10 @@ def attach_public_skill_to_agents(
                 )
             local_version_id = base_version[0] if base_version else None
 
-        # (2) Lineage-dedup: an agent version is already-attached if ANY lineage copy
-        # of the public skill is mapped to it.
-        lineage_skill_ids = [
-            row[0]
-            for row in s.query(SkillVersion.skill_id)
-            .filter(
-                SkillVersion.meta['parent_project_id'].astext == str(public_project_id),
-                SkillVersion.meta['parent_entity_id'].astext == str(public_skill_id),
-            )
-            .distinct()
-            .all()
-        ]
-        already_attached = {
-            row[0]
-            for row in s.query(EntitySkillMapping.entity_version_id)
-            .filter(
-                EntitySkillMapping.entity_version_id.in_(agent_version_ids),
-                EntitySkillMapping.entity_type == entity_type,
-                EntitySkillMapping.skill_id.in_(lineage_skill_ids or [0]),
-            )
-            .all()
-        }
-
         results: List[dict] = []
         for vid in agent_version_ids:
             if vid in refused:
                 results.append(refused[vid])
-                continue
-            if vid in already_attached:
-                results.append({'agent_version_id': vid, 'ok': False,
-                                'http_status': 409, 'error': 'already attached'})
                 continue
             if not local_version_id:
                 results.append({'agent_version_id': vid, 'ok': False,
