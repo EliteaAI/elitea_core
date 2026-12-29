@@ -225,6 +225,18 @@ def entities_access_error(
     return None
 
 
+def icon_delete_refusal(
+        project_id: int, entity_types: Union[str, List[str]], version_model, parent_id, icon_name: str,
+) -> Optional[tuple]:
+    """The folder refusal for deleting an icon, or None: the delete also resets it on every version that uses it."""
+    from tools import db  # pylint: disable=C0415
+    with db.get_session(project_id) as session:
+        rows = session.query(parent_id).filter(
+            version_model.meta['icon_meta']['name'].astext == icon_name
+        ).distinct().all()
+    return entities_access_error(project_id, entity_types, [row[0] for row in rows], write=True)
+
+
 # Payload `entity` values as sent by the fork/import wizard, mapped to folder item types.
 FORK_ENTITY_TYPES = {
     'agents': APPLICATION_ENTITY_TYPES,

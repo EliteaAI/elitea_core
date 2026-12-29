@@ -11,7 +11,7 @@ from ...models.skill import SkillVersion
 from ...models.pd.icon_meta import UpdateIcon
 
 from ...utils.constants import PROMPT_LIB_MODE
-from ...utils.folder_access import entity_access_error
+from ...utils.folder_access import entity_access_error, icon_delete_refusal
 
 
 # routes/skill_icon
@@ -212,6 +212,8 @@ class PromptLibAPI(api_tools.APIModeHandler):
         }})
     @api_tools.endpoint_metrics
     def delete(self, project_id, icon_name, **kwargs):
+        if refused := icon_delete_refusal(project_id, 'skill', SkillVersion, SkillVersion.skill_id, icon_name):
+            return refused
         folder_path: Path = self.module.skill_icon_path.joinpath(str(project_id))
         folder_path.mkdir(parents=True, exist_ok=True)
 

@@ -10,7 +10,7 @@ from ...models.all import ApplicationVersion
 from ...models.pd.icon_meta import UpdateIcon
 
 from ...utils.constants import PROMPT_LIB_MODE, ICON_PATH_DELIMITER
-from ...utils.folder_access import require_folder_access, APPLICATION_ENTITY_TYPES
+from ...utils.folder_access import require_folder_access, icon_delete_refusal, APPLICATION_ENTITY_TYPES
 
 
 # routes/application_icon
@@ -115,6 +115,9 @@ class PromptLibAPI(api_tools.APIModeHandler):
         }})
     @api_tools.endpoint_metrics
     def delete(self, project_id, icon_name, **kwargs):
+        if refused := icon_delete_refusal(
+                project_id, APPLICATION_ENTITY_TYPES, ApplicationVersion, ApplicationVersion.application_id, icon_name):
+            return refused
         folder_path: Path = self.module.application_icon_path.joinpath(str(project_id))
         folder_path.mkdir(parents=True, exist_ok=True)
 

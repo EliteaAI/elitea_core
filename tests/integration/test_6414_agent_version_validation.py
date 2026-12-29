@@ -300,7 +300,7 @@ class TestBatchAttachIsolatesOneBadAgent:
 
         session = _BatchSession([
             [(146, 1), (147, 2)],  # (0) owned agent versions and their agents
-            (10, 20),           # (1) local copy of the public skill resolves
+            [(10, 20)],         # (1) local copy of the public skill resolves
             [(10,)],            # (2) lineage skill ids
             [],                 # (3) nothing already attached
         ])

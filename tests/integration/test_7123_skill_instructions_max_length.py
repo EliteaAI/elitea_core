@@ -308,7 +308,7 @@ class TestServerCopiesOfSavedSkills:
             project_id=2, public_skill_id=99, public_version_id=98, agent_version_ids=[146], session=session,
         )
 
-        assert captured == {'skill_instructions_already_saved': True}
+        assert captured == {'skill_instructions_already_saved': True, 'force_new_skills': False}
         assert [r['ok'] for r in results] == [True]
 
 

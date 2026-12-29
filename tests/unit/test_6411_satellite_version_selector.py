@@ -178,7 +178,8 @@ def _install_package():
 
     folder_access = types.ModuleType(f'{PKG}.utils.folder_access')
     folder_access.require_folder_access = lambda *a, **k: (lambda f: f)
-    folder_access.entity_access_error = folder_access.version_write_refusal = lambda *a, **k: None
+    folder_access.entity_access_error = folder_access.version_write_refusal = \
+        folder_access.icon_delete_refusal = lambda *a, **k: None
 
     mcp_versioning = types.ModuleType(f'{PKG}.utils.mcp_versioning')
     mcp_versioning.INTERNAL_MCP_ENVIRON_KEY = 'elitea.internal_mcp_request'

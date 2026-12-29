@@ -197,7 +197,8 @@ def _install_package(openapi_tools, reverse_url_params=False):
 
     folder_access = types.ModuleType(f'{PKG}.utils.folder_access')
     folder_access.require_folder_access = lambda *a, **k: (lambda f: f)
-    folder_access.entity_access_error = folder_access.version_write_refusal = lambda *a, **k: None
+    folder_access.entity_access_error = folder_access.version_write_refusal = \
+        folder_access.icon_delete_refusal = lambda *a, **k: None
     modules[f'{PKG}.utils.folder_access'] = folder_access
 
     mcp_versioning = types.ModuleType(f'{PKG}.utils.mcp_versioning')

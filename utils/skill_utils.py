@@ -772,12 +772,22 @@ def attach_public_skill_to_agents(
         access = resolve_entities_access(project_id, APPLICATION_ENTITY_TYPES, list({row[1] for row in owned_rows}))
         # an agent in a hidden folder answers as a missing one
         owned = {row[0]: access.get(row[1]) for row in owned_rows if access.get(row[1]) != 'no_access'}
+        refused = {}
+        for vid in agent_version_ids:
+            if vid not in owned:
+                refused[vid] = {'agent_version_id': vid, 'ok': False, 'http_status': 404, 'error': 'agent not found'}
+            elif owned[vid] == 'read_only':
+                refused[vid] = {'agent_version_id': vid, 'ok': False, 'http_status': 403, 'error': READ_ONLY_ERROR}
+        if len(refused) == len(agent_version_ids):
+            return list(refused.values())  # before the fork below, which would leave a skill attached to nothing
 
         # (1) Resolve-or-fork ONCE: reuse an existing local copy of exactly this
         # public (skill, version); else fork it in. Copies of one public version pile
         # up and each can carry the lineage on several version rows, and their owners
         # may edit them apart, so the pick is ordered rather than left to Postgres.
-        local = (
+        # Attaching needs write access to the skill, as in PATCH skill, so a copy in a
+        # hidden or read-only folder is passed over.
+        copies = (
             s.query(SkillVersion.skill_id, SkillVersion.id)
             .filter(
                 SkillVersion.meta['parent_project_id'].astext == str(public_project_id),
@@ -785,8 +795,10 @@ def attach_public_skill_to_agents(
                 SkillVersion.meta['parent_version_id'].astext == str(public_version_id),
             )
             .order_by(SkillVersion.skill_id, SkillVersion.id)
-            .first()
+            .all()
         )
+        restricted = resolve_entities_access(project_id, 'skill', list({row[0] for row in copies}))
+        local = next((row for row in copies if row[0] not in restricted), None)
         if local:
             local_skill_id, local_version_id = local[0], local[1]
         else:
@@ -832,6 +844,7 @@ def attach_public_skill_to_agents(
             # next attach of the same (skill, version), so no cleanup is required.
             result, _errors = this.module.import_wizard(
                 [payload], project_id, author_id, skill_instructions_already_saved=True,
+                force_new_skills=bool(copies),  # else the import reuses the restricted copy
             )
             imported = (result.get('skills') or [])
             if not imported:
@@ -885,13 +898,8 @@ def attach_public_skill_to_agents(
 
         results: List[dict] = []
         for vid in agent_version_ids:
-            if vid not in owned:
-                results.append({'agent_version_id': vid, 'ok': False,
-                                'http_status': 404, 'error': 'agent not found'})
-                continue
-            if owned[vid] == 'read_only':
-                results.append({'agent_version_id': vid, 'ok': False,
-                                'http_status': 403, 'error': READ_ONLY_ERROR})
+            if vid in refused:
+                results.append(refused[vid])
                 continue
             if vid in already_attached:
                 results.append({'agent_version_id': vid, 'ok': False,
