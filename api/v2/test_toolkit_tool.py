@@ -24,7 +24,7 @@ from tools import api_tools, auth, config as c, serialize
 
 from ...utils.constants import PROMPT_LIB_MODE
 from ...utils.sio_utils import SioValidationError
-from ...utils.exceptions import PoolSaturationError
+from ...utils.exceptions import BudgetDoorClosedError, PoolSaturationError
 
 from ...models.pd.test_toolkit_tool import TestToolkitToolInputModel
 from ...utils.predict_utils import resolve_test_tool_llm
@@ -86,7 +86,11 @@ class PromptLibAPI(api_tools.APIModeHandler):
                 test_data.sid, test_data.model_dump(), "test_toolkit_tool",
                 await_task_timeout=timeout
             )
+        except BudgetDoorClosedError as e:
+            return e.body(), 429
         except SioValidationError as e:
+            if isinstance(e.__cause__, BudgetDoorClosedError):
+                return e.__cause__.body(), 429
             if isinstance(e.error, dict) and e.error.get('code'):
                 # refused by governance (#7229): the readable reason and its code
                 return {'code': e.error['code'], 'message': e.error.get('error')}, 403

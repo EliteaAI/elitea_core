@@ -66,22 +66,24 @@ def _can_access_canvas(project_id: int, canvas_uuid, user_id: int) -> bool:
     return can_join_room(project_id, user_id, **facts)
 
 
-class SIO:
-    def _predict_failure(self, sid, event, conversation_uuid, message_id, error) -> SioValidationError:
-        """Tell the sender a send failed; the exception text names internals, so it stays in the log."""
-        message = (
-            'The service is busy processing other requests. Please try again in a few seconds.'
-            if isinstance(error, PoolSaturationError) else SEND_FAILED_MESSAGE
-        )
-        return SioValidationError(
-            sio=self.context.sio,
-            sid=sid,
-            event=event,
-            error=message,
-            stream_id=str(conversation_uuid),
-            message_id=message_id,
-        )
+# Module level: pylon binds only web-decorated class members onto the module
+def _predict_failure(sio, sid, event, conversation_uuid, message_id, error) -> SioValidationError:
+    """Tell the sender a send failed; the exception text names internals, so it stays in the log."""
+    message = (
+        'The service is busy processing other requests. Please try again in a few seconds.'
+        if isinstance(error, PoolSaturationError) else SEND_FAILED_MESSAGE
+    )
+    return SioValidationError(
+        sio=sio,
+        sid=sid,
+        event=event,
+        error=message,
+        stream_id=str(conversation_uuid),
+        message_id=message_id,
+    )
 
+
+class SIO:
     @web.sio(SioEvents.chat_enter_room)
     def enter_room(self, sid: str, data: dict) -> None:
         try:
@@ -260,8 +262,9 @@ class SIO:
             # Pylon only logs an exception raised by a socket handler, so without a reply here
             # the client's reply placeholder spins forever (#7024)
             log.exception("chat_predict failed for sid %s", sid)
-            raise self._predict_failure(
-                sid, SioEvents.chat_predict.value, parsed.conversation_uuid, parsed.question_id, e
+            raise _predict_failure(
+                self.context.sio, sid, SioEvents.chat_predict.value,
+                parsed.conversation_uuid, parsed.question_id, e,
             ) from e
 
     @web.sio(SioEvents.chat_continue_predict)
@@ -293,8 +296,9 @@ class SIO:
             raise
         except Exception as e:  # pylint: disable=W0703
             log.exception("chat_continue_predict failed for sid %s", sid)
-            raise self._predict_failure(
-                sid, SioEvents.chat_continue_predict.value, parsed.conversation_uuid, parsed.message_id, e
+            raise _predict_failure(
+                self.context.sio, sid, SioEvents.chat_continue_predict.value,
+                parsed.conversation_uuid, parsed.message_id, e,
             ) from e
 
     @web.sio(SioEvents.chat_canvas_join)

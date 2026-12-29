@@ -7,7 +7,9 @@ raised while starting the run was only logged by pylon, with the same result.
 
 ``sio/all.py`` is loaded through the shared ``sio_all`` fixture (``fixtures/sio_harness.py``).
 """
+import ast
 import types
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -26,8 +28,6 @@ class _Handler:
         self.context = types.SimpleNamespace(sio=MagicMock())
         self.chat_predict_sio = MagicMock()
         self.chat_continue_predict_sio = MagicMock()
-        # The real helper is a plain method of the SIO class; bind it to this stand-in
-        self._predict_failure = types.MethodType(sio_all.SIO._predict_failure, self)
 
 
 @pytest.fixture
@@ -179,3 +179,13 @@ def test_application_continue_message_anonymous_socket_gets_a_reply(sio_all, han
     assert emitted['data']['event'] == 'application_continue_message'
     assert emitted['data']['code'] == 'socket_unauthenticated'
     assert emitted['data']['message_id'] == 'msg-uuid-1'
+
+
+def test_every_socket_class_function_is_bound_by_pylon():
+    """An undecorated member is not on the module, so calling it from a handler raises AttributeError (#8130)."""
+    tree = ast.parse((Path(__file__).parents[2] / 'sio' / 'all.py').read_text())
+    (handlers,) = [node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == 'SIO']
+
+    unbound = [node.name for node in handlers.body if isinstance(node, ast.FunctionDef) and not node.decorator_list]
+
+    assert unbound == []
