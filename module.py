@@ -1398,7 +1398,7 @@ class Module(module.ModuleModel):
         self._init_publishing_guardrail()
         self._init_skill_publishing_guardrail()
 
-        from .models import all, folder, message_group, message_trace_step, participants, project_budget, user_budget, feature_budget, user_feature_budget
+        from .models import all, folder, message_group, message_trace_step, participants, project_budget, project_budget_override, user_budget, feature_budget, user_feature_budget
         from .models import evaluation, eval_platform_dimension, eval_auto, builder_changeset
         from .models.message_items import base, text, canvas, context
         from .models.all import ConversationShareToken, ConversationShareTokenIndex  # noqa: F401 — ensure tables are created

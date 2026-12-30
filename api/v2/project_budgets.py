@@ -312,6 +312,19 @@ class AdminAPI(api_tools.APIModeHandler):
         except Exception:  # pylint: disable=W0703
             limit_map = {}
         #
+        # Asked for only when a temporary budget is on the page; without one the two are the same
+        normal_map = limit_map
+        if not feature and any(
+                (budgets.get(pid) or budgets.get(str(pid)) or {}).get("temporary_limit") is not None
+                for pid in project_ids
+        ):
+            try:
+                normal_map = rpc.timeout(20).elitea_core_get_effective_project_limits(
+                    project_ids=project_ids, include_temporary=False,
+                ) or {}
+            except Exception:  # pylint: disable=W0703
+                normal_map = limit_map
+        #
         rows = []
         #
         for project in projects:
@@ -319,6 +332,8 @@ class AdminAPI(api_tools.APIModeHandler):
             row = budgets.get(project_id) or budgets.get(str(project_id)) or {}
             #
             effective = limit_map.get(project_id, limit_map.get(str(project_id)))
+            normal = normal_map.get(project_id, normal_map.get(str(project_id)))
+            is_raised = effective is not None and normal is not None and effective > normal
             spend = float(spend_map.get(project_id, spend_map.get(str(project_id), 0)) or 0)
             #
             rows.append({
@@ -327,7 +342,9 @@ class AdminAPI(api_tools.APIModeHandler):
                 # Carried so the edit dialog can prefill it without a second read
                 "member_default_limit": row.get("member_default_limit"),
                 "effective_limit": effective,
-                "limit_source": _limit_source(row, effective),
+                "temporary_limit": row.get("temporary_limit"),
+                "normal_limit": normal,
+                "limit_source": "temporary" if is_raised else _limit_source(row, effective),
                 "currency": row.get("currency", "USD"),
                 "enabled": row.get("enabled", False),
                 "spend": spend,

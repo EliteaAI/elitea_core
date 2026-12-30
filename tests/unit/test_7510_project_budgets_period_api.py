@@ -187,7 +187,7 @@ class TestCurrentMonthUnchanged(unittest.TestCase):
         #
         self.assertEqual(set(row), {
             "project_id", "name", "display_name", "owner_name", "owner_email", "is_personal",
-            "monthly_limit", "member_default_limit", "effective_limit", "limit_source", "currency",
+            "monthly_limit", "member_default_limit", "normal_limit", "temporary_limit", "effective_limit", "limit_source", "currency",
             "enabled", "spend", "remaining", "percent_used",
         })
 
