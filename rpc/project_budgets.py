@@ -1,13 +1,29 @@
 from pylon.core.tools import web, log
 
+from sqlalchemy import null
+from sqlalchemy.exc import ProgrammingError
+
 from tools import db
 
 from ..models.project_budget import ProjectBudget
+from ..models.project_budget_override import ProjectBudgetOverride
 from ..models.user_budget import UserBudget
+from ..utils.budget_periods import current_period
 
 
 # Distinguishes "not sent" from an explicit null, so a caller unaware of a field cannot clear it
 _UNSET = object()
+
+
+def _read_with_temporary(session, read, read_plain):
+    """Run a read that uses the overrides table; without that table the normal budgets still apply."""
+    try:
+        return read()
+    except ProgrammingError as error:
+        session.rollback()
+        log.warning("Temporary project budgets are not readable, using normal limits: %s", error.orig)
+        #
+        return read_plain()
 
 
 class RPC:
@@ -26,16 +42,31 @@ class RPC:
 
     @web.rpc("elitea_core_get_project_budget", "get_project_budget")
     def get_project_budget(self, project_id: int, **kwargs):
-        """Return the stored budget row for a project as a dict, or None."""
+        """Return the stored budget row plus this month's temporary_limit, or None. One query: LLM calls use it."""
         with db.with_project_schema_session(None) as session:
-            budget = session.query(ProjectBudget).filter(
-                ProjectBudget.project_id == project_id,
-            ).first()
+            override = session.query(ProjectBudgetOverride.limit_usd).filter(
+                ProjectBudgetOverride.project_id == ProjectBudget.project_id,
+                ProjectBudgetOverride.period == current_period(),
+            ).order_by(
+                ProjectBudgetOverride.id.desc(),
+            ).limit(1).correlate(ProjectBudget).scalar_subquery()
             #
-            if budget is None:
+            found = _read_with_temporary(
+                session,
+                lambda: session.query(ProjectBudget, override).filter(
+                    ProjectBudget.project_id == project_id,
+                ).first(),
+                lambda: session.query(ProjectBudget, null()).filter(
+                    ProjectBudget.project_id == project_id,
+                ).first(),
+            )
+            #
+            if found is None:
                 return None
             #
-            return budget.to_json()
+            budget, temporary_limit = found
+            #
+            return dict(budget.to_json(), temporary_limit=temporary_limit)
 
     @web.rpc("elitea_core_set_project_budget", "set_project_budget")
     def set_project_budget(  # pylint: disable=R0913
@@ -71,12 +102,50 @@ class RPC:
 
     @web.rpc("elitea_core_list_project_budgets", "list_project_budgets")
     def list_project_budgets(self, **kwargs):
-        """Return all stored budget rows, keyed by project id."""
+        """Return all stored budget rows, keyed by project id, each with this month's temporary_limit."""
         with db.with_project_schema_session(None) as session:
+            # Oldest first, so the newest row of a project is the one left in the dict
+            temporary = dict(_read_with_temporary(
+                session,
+                lambda: session.query(
+                    ProjectBudgetOverride.project_id, ProjectBudgetOverride.limit_usd,
+                ).filter(
+                    ProjectBudgetOverride.period == current_period(),
+                ).order_by(ProjectBudgetOverride.id).all(),
+                lambda: [],
+            ))
+            #
             return {
-                budget.project_id: budget.to_json()
+                budget.project_id: dict(
+                    budget.to_json(), temporary_limit=temporary.get(budget.project_id),
+                )
                 for budget in session.query(ProjectBudget).all()
             }
+
+    @web.rpc("elitea_core_set_project_temporary_budget", "set_project_temporary_budget")
+    def set_project_temporary_budget(  # pylint: disable=R0913
+            self, project_id: int, temporary_limit, period: str, user_id=None, user_email=None, **kwargs
+    ):
+        """Record a project's budget for one month; None removes it. The normal budget is not changed."""
+        with db.with_project_schema_session(None) as session:
+            budget = session.query(ProjectBudget).filter(
+                ProjectBudget.project_id == project_id,
+            ).first()
+            #
+            if budget is None:
+                # Reads start from this row; an empty one still inherits the platform default
+                budget = ProjectBudget(project_id=project_id)
+                session.add(budget)
+            #
+            session.add(ProjectBudgetOverride(
+                project_id=project_id, period=period, limit_usd=temporary_limit,
+                created_by=user_id, created_by_email=user_email,
+            ))
+            # The limit changed, so this month's alerts start again
+            budget.last_alerted_pct = None
+            budget.last_alerted_period = None
+            #
+            session.commit()
 
     @web.rpc("elitea_core_get_user_budget", "get_user_budget")
     def get_user_budget(self, project_id: int, user_id: int, **kwargs):

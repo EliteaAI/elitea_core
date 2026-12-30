@@ -98,8 +98,11 @@ class RPC:
         return defaults.get("project_monthly_limit", None)
 
     @web.rpc("elitea_core_get_effective_project_limit", "get_effective_project_limit")
-    def get_effective_project_limit(self, project_id, project_budget=_UNSET, **kwargs):
+    def get_effective_project_limit(
+            self, project_id, project_budget=_UNSET, include_temporary=True, **kwargs
+    ):
         """Effective monthly limit (USD) for a project, or None if unlimited.
+        A temporary budget can only raise it; include_temporary=False gives the normal limit.
 
         An explicit row with enabled=false means "deliberately exempt" and is honoured as
         unlimited; a project nobody has budgeted falls back to the configured default.
@@ -110,11 +113,15 @@ class RPC:
         if project_budget is not None:
             if not project_budget.get("enabled", True):
                 return None
-            #
-            if project_budget.get("monthly_limit") is not None:
-                return project_budget["monthly_limit"]
         #
-        return self.get_budget_default_limit("project", project_id)
+        limit = (project_budget or {}).get("monthly_limit")
+        #
+        if limit is None:
+            limit = self.get_budget_default_limit("project", project_id)
+        #
+        temporary = (project_budget or {}).get("temporary_limit") if include_temporary else None
+        #
+        return limit if limit is None or temporary is None else max(limit, temporary)
 
     @web.rpc("elitea_core_get_effective_member_default", "get_effective_member_default")
     def get_effective_member_default(
@@ -203,7 +210,7 @@ class RPC:
         }
 
     @web.rpc("elitea_core_get_effective_project_limits", "get_effective_project_limits")
-    def get_effective_project_limits(self, project_ids, **kwargs):
+    def get_effective_project_limits(self, project_ids, include_temporary=True, **kwargs):
         """Effective limits for many projects, keyed by project id.
 
         Reads every stored row in one query: the admin pages list whole environments, where a
@@ -222,6 +229,7 @@ class RPC:
             project_id: self.get_effective_project_limit(
                 project_id,
                 project_budget=budgets.get(project_id, budgets.get(str(project_id))),
+                include_temporary=include_temporary,
             )
             for project_id in project_ids
         }

@@ -14,10 +14,10 @@ from unit._tool_spend_loader import PLUGIN_ROOT, load, load_legacy_ladder
 flim = load("rpc/feature_budget_limits.py")
 legacy = load_legacy_ladder()
 
-# Pinned at branch start (#6980): these files must not change in this story
+# Pinned for #6980, re-pinned by #6603: a feature change must not touch the LLM budget files
 LEGACY_HASHES = {
-    "rpc/budget_limits.py": "fcc8d7ccfcbad92a9436f87a6e64fe8be958e467d723b03e5c36aaafb7987486",
-    "rpc/project_budgets.py": "d7663c146f55f84c1d3caff2ef1c1edcf3f3c2e41a55c993c72591464bffa377",
+    "rpc/budget_limits.py": "06e48d13429e26125d8318437170af9adf6985814fd3618d71975893a90aef91",
+    "rpc/project_budgets.py": "75fd021ee088aa22758360cfbe54571d797a19d9d1286516662e74068b723f66",
     "utils/budget_door.py": "1cd5e26b7909d91074ebb0595f0a86283eb55d451eb3c5b994b45b3cf75348fd",
 }
 

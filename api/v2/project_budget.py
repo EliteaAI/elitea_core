@@ -1,6 +1,9 @@
+import math
+
 from flask import request
 from tools import api_tools, auth, config as c, register_openapi, rpc_tools
 
+from ...utils.budget_periods import current_period
 from ...utils.constants import PROMPT_LIB_MODE
 from ...utils.feature_budget_admin import feature_state, feature_write, request_feature
 
@@ -62,6 +65,22 @@ PROJECT_BUDGET_WRITE_BODY = {
                             "clears it; omit the field to leave it unchanged."
                         ),
                     },
+                    "temporary_limit": {
+                        "type": "number",
+                        "nullable": True,
+                        "description": (
+                            "Raises the limit in USD for the current UTC month only; it must be above "
+                            "the normal limit. Null removes it. Send it alone or with period: the "
+                            "project's normal budget is not changed by such a request."
+                        ),
+                    },
+                    "period": {
+                        "type": "string",
+                        "description": (
+                            "Month temporary_limit is meant for, as YYYYMM. Refused when it is not the "
+                            "current UTC month. Defaults to the current one."
+                        ),
+                    },
                 },
             },
             "example": {
@@ -92,6 +111,22 @@ def _budget_state(project_id: int):
     except Exception:  # pylint: disable=W0703
         limit = budget.get("monthly_limit") if budget.get("enabled", True) else None
     #
+    normal_limit = limit
+    if limit is not None and budget.get("temporary_limit") is not None:
+        try:
+            normal_limit = rpc.timeout(5).elitea_core_get_effective_project_limit(
+                project_id=project_id, include_temporary=False,
+            )
+        except Exception:  # pylint: disable=W0703
+            normal_limit = limit
+    #
+    if normal_limit is not None and limit > normal_limit:
+        limit_source = "temporary"
+    elif budget.get("monthly_limit") is not None:
+        limit_source = "explicit"
+    else:
+        limit_source = "default" if limit is not None else "unlimited"
+    #
     spent = float(spend.get("spend", 0) or 0)
     #
     return {
@@ -99,9 +134,9 @@ def _budget_state(project_id: int):
         "monthly_limit": budget.get("monthly_limit"),
         "member_default_limit": budget.get("member_default_limit"),
         "effective_limit": limit,
-        "limit_source": "explicit" if budget.get("monthly_limit") is not None else (
-            "default" if limit is not None else "unlimited"
-        ),
+        "temporary_limit": budget.get("temporary_limit"),
+        "normal_limit": normal_limit,
+        "limit_source": limit_source,
         "currency": budget.get("currency", "USD"),
         "enabled": budget.get("enabled", False),
         "spend": spent,
@@ -143,6 +178,38 @@ def _parse_payload(raw: dict):
         payload["member_default_limit"] = _parse_limit(raw, "member_default_limit")
     #
     return payload
+
+
+def _write_temporary(project_id: int, raw: dict):
+    """Set or remove this month's temporary budget; raises ValueError with a message safe to show."""
+    if set(raw) - {"temporary_limit", "period"}:
+        raise ValueError("temporary_limit cannot be combined with other budget fields")
+    #
+    period = current_period()
+    if str(raw.get("period") or period) != period:
+        raise ValueError("The month has changed. Reload the page and try again.")
+    #
+    rpc = rpc_tools.RpcMixin().rpc
+    limit = raw["temporary_limit"]
+    #
+    if limit is not None:
+        limit = float(limit)
+        if not math.isfinite(limit):
+            raise ValueError("temporary_limit must be a number")
+        #
+        normal_limit = rpc.timeout(5).elitea_core_get_effective_project_limit(
+            project_id=project_id, include_temporary=False,
+        )
+        if normal_limit is None:
+            raise ValueError("The project is unlimited, so a temporary budget has no effect")
+        if limit <= normal_limit:
+            raise ValueError(f"temporary_limit must be above the normal limit of {normal_limit:,.2f} USD")
+    #
+    user = auth.current_user() or {}
+    rpc.timeout(20).elitea_core_set_project_temporary_budget(
+        project_id=project_id, temporary_limit=limit, period=period,
+        user_id=user.get("id"), user_email=user.get("email"),
+    )
 
 
 class PromptLibAPI(api_tools.APIModeHandler):
@@ -214,7 +281,7 @@ class AdminAPI(api_tools.APIModeHandler):
         request_body=PROJECT_BUDGET_WRITE_BODY,
         responses={
             "200": {"description": "Budget state after the write."},
-            "400": {"description": "monthly_limit was negative or not a number."},
+            "400": {"description": "A limit was not valid, or temporary_limit does not raise the normal one."},
         },
     )
     @auth.decorators.check_api(
@@ -231,6 +298,9 @@ class AdminAPI(api_tools.APIModeHandler):
             feature = request_feature(request)
             if feature:
                 return feature_write(project_id, feature, dict(request.json or {})), 200
+            if "temporary_limit" in (request.json or {}):
+                _write_temporary(project_id, dict(request.json))
+                return _budget_state(project_id), 200
         except (TypeError, ValueError) as error:
             return {"error": str(error)}, 400
         try:
